@@ -99,6 +99,7 @@ Options for run:
     --display-size <W>x<H>   size of the mock display (default 320x240; the Tab5 panel is 720x1280)
     --display-scale <n>      panel pixels per guest pixel on the mock display, 1 to 4 (default 1)
     --touch-script <file>    what the mock touch panel reports, one line per read (`-` or `x,y ...`)
+    --jit / --no-jit         compile at load time, or interpret (default: [runtime] jit, else off)
 
 Common:
     -h, --help               this help
@@ -250,11 +251,14 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
     let mut display_size: Option<(u32, u32)> = None;
     let mut display_scale: Option<u32> = None;
     let mut touch_script: Option<PathBuf> = None;
+    let mut jit: Option<bool> = None;
 
     let mut args = args.peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--trace" => trace_on = true,
+            "--jit" => jit = Some(true),
+            "--no-jit" => jit = Some(false),
             "--i2c-replay" => {
                 let v = args.next().context("--i2c-replay needs a value")?;
                 i2c_replay = Some(PathBuf::from(v));
@@ -323,6 +327,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
         Some(p) => Some(p),
         None => manifest.as_ref().and_then(|m| m.default_i2c_replay.clone()),
     };
+    let jit = jit.unwrap_or_else(|| manifest.as_ref().is_some_and(|m| m.jit));
     let mut assets = manifest.map(|m| m.assets).unwrap_or_default();
     for (name, file) in overrides {
         assets.insert(name, file);
@@ -343,6 +348,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
         display_size,
         display_scale,
         touch_script,
+        jit,
     })
 }
 

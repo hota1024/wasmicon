@@ -44,6 +44,9 @@
 //!
 //! [assets]               # read-only data the app opens; assets write flashes it
 //! "font.psf" = "assets/terminus-12.psf"
+//!
+//! [runtime]
+//! jit = true             # compile at load time instead of interpreting (docs/decisions.md A-14)
 //! ```
 //!
 //! Schema rules (docs/app-workflow.md §4.7):
@@ -103,6 +106,16 @@ struct Raw {
     /// `[assets]`: asset name -> file.
     #[serde(default)]
     assets: BTreeMap<String, PathBuf>,
+    #[serde(default)]
+    runtime: RawRuntime,
+}
+
+/// `[runtime]`: how the firmware runs the app, the same on every board.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawRuntime {
+    #[serde(default)]
+    jit: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -232,6 +245,10 @@ pub struct Manifest {
     /// files are checked by the commands that read them. The map's order
     /// (by name) is the order of the slot's directory.
     pub assets: BTreeMap<String, PathBuf>,
+    /// `[runtime] jit`: the firmware compiles the app with the JIT tier
+    /// before running it (docs/decisions.md A-14). `deploy` writes it to the
+    /// config slot; `run` and `check` follow it unless told otherwise.
+    pub jit: bool,
 }
 
 impl Manifest {
@@ -772,6 +789,7 @@ pub fn load(path: &Path) -> Result<Manifest> {
         board_touch,
         board_buses,
         assets: assets_table,
+        jit: raw.runtime.jit,
     })
 }
 

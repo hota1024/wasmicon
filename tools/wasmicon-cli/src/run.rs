@@ -35,6 +35,8 @@ pub struct Options {
     /// What the mock touch panel reports, one line per read
     /// (docs/device-layer.md §11.4). `None`: nothing touches it.
     pub touch_script: Option<PathBuf>,
+    /// Run through the JIT tier (docs/decisions.md A-14).
+    pub jit: bool,
 }
 
 /// Runs the app. `true` when it finishes without a trap.
@@ -93,6 +95,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         bus_log: false,
         no_touch: false,
         touch_script,
+        jit: opts.jit,
     };
 
     // The entry point that returns the trace even on failure. A trap is
