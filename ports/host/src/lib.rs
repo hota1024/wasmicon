@@ -7,7 +7,7 @@ pub mod assets;
 pub mod hal;
 
 use wasmicon_core::validate::Validated;
-use wasmicon_core::{Arena, Config, Error, Exec, decode, instantiate, invoke, validate};
+use wasmicon_core::{Arena, Config, Error, Exec, decode, instantiate, invoke, jit, validate};
 use wasmicon_port::Hal;
 
 /// Arena size. The remainder becomes linear memory. `profile::HOST` is the source of truth.
@@ -239,6 +239,9 @@ pub struct Options {
     /// What the mock touch panel reports, one entry per read
     /// (`parse_touch_script`). Empty means nothing touches it.
     pub touch_script: hal::TouchScript,
+    /// Compiles the module with the JIT tier before running it, as a board
+    /// does for an app with `[runtime] jit = true` (docs/decisions.md A-14).
+    pub jit: bool,
 }
 
 /// Runs with explicit recorded I2C responses.
@@ -260,6 +263,7 @@ pub fn run_wasm_with(wasm: &[u8], trace: bool, i2c_replay: Vec<Vec<u8>>) -> Resu
             bus_log: false,
             no_touch: false,
             touch_script: Vec::new(),
+            jit: false,
         },
     )
 }
@@ -361,10 +365,20 @@ pub fn run_wasm_capture(wasm: &[u8], opts: Options) -> (Outcome, Result<(), Erro
             Ok(e) => e,
             Err(e) => break 'guest Err(e),
         };
+        // Before `instantiate`, which hands the rest of the arena to memory.
+        let compiled = if opts.jit {
+            match jit::compile(&m, &v, &mut arena, &mut scratch) {
+                Ok(c) => Some(c),
+                Err(e) => break 'guest Err(e),
+            }
+        } else {
+            None
+        };
         let mut inst = match instantiate(m, v, &cfg, &mut arena, &mut hal) {
             Ok(i) => i,
             Err(e) => break 'guest Err(e),
         };
+        inst.jit = compiled;
 
         let ran = 'run: {
             if let Some(start) = inst.module.start

@@ -85,18 +85,27 @@ fn assets_rs_assets() -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// Asserts that the two engines produce identical traces with the same options.
+/// Asserts that the two engines produce identical traces with the same
+/// options, with our interpreter and with our JIT tier (docs/decisions.md A-14).
 fn assert_agrees_with(wasm: &[u8], opts: wasmicon_host::Options, label: &str) {
-    let c = wasmicon_differential::compare_with(wasm, opts)
-        .unwrap_or_else(|e| panic!("{label}: run failed: {e:#}"));
-    if let Some((line, ours, theirs)) = c.first_difference() {
-        panic!("{label}: engines differ at line {line}\n  wasmicon: {ours}\n  wasmtime: {theirs}");
+    for jit in [false, true] {
+        let opts = wasmicon_host::Options {
+            jit,
+            ..opts.clone()
+        };
+        let c = wasmicon_differential::compare_with(wasm, opts)
+            .unwrap_or_else(|e| panic!("{label} (jit={jit}): run failed: {e:#}"));
+        if let Some((line, ours, theirs)) = c.first_difference() {
+            panic!(
+                "{label} (jit={jit}): engines differ at line {line}\n  wasmicon: {ours}\n  wasmtime: {theirs}"
+            );
+        }
+        assert!(c.agrees(), "{label} (jit={jit}): traces mismatch");
+        assert!(
+            !c.wasmicon.is_empty(),
+            "{label} (jit={jit}): trace is empty (nothing was verified)"
+        );
     }
-    assert!(c.agrees(), "{label}: traces mismatch");
-    assert!(
-        !c.wasmicon.is_empty(),
-        "{label}: trace is empty (nothing was verified)"
-    );
 }
 
 /// Asserts that the two engines produce identical traces.

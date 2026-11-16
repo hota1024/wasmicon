@@ -554,6 +554,7 @@ fn sensor_display_agrees_when_spi_is_unsupported() {
         bus_log: false,
         no_touch: false,
         touch_script: Vec::new(),
+        jit: false,
     };
     let go = |wasm: &[u8], label: &str| -> String {
         match wasmicon_host::run_wasm_opts(wasm, opts()) {
@@ -854,4 +855,76 @@ fn touch_demo_rs_draws_the_script_on_host() {
     assert_eq!(at(160, 200), 0xffff, "the dot after CLEAR");
     assert_eq!(at(40, 120), 0x0000, "the stroke before CLEAR is gone");
     assert_eq!(at(319, 0), 0xf800, "the DONE button");
+}
+
+/// Runs `wasm` once interpreted and once through the JIT tier and checks
+/// that the traces, and the pictures when there is a display, are the same
+/// (docs/decisions.md A-14, D-10).
+fn assert_jit_agrees(wasm: &[u8], label: &str, opts: &wasmicon_host::Options) {
+    let go = |jit: bool| {
+        let opts = wasmicon_host::Options {
+            jit,
+            ..opts.clone()
+        };
+        match wasmicon_host::run_wasm_opts(wasm, opts) {
+            Ok(out) => (out.trace, out.frame.map(|f| f.pixels)),
+            Err(e) => panic!(
+                "{label} (jit={jit}) failed: {} [{}]",
+                e.reason(),
+                e.kind().name()
+            ),
+        }
+    };
+    let (trace, frame) = go(false);
+    let (jit_trace, jit_frame) = go(true);
+    assert_traces_equal(&trace, &jit_trace);
+    assert!(frame == jit_frame, "{label}: the pictures differ");
+}
+
+#[test]
+fn every_app_runs_the_same_through_the_jit() {
+    let traced = wasmicon_host::Options {
+        trace: true,
+        ..Default::default()
+    };
+    for pkg in ["blink-rs", "lcd-demo-rs", "display-demo-rs"] {
+        assert_jit_agrees(&build_rust_app(pkg), pkg, &traced);
+    }
+    assert_jit_agrees(
+        &build_as_app("blink-as", "blink_as.wasm"),
+        "blink-as",
+        &traced,
+    );
+    assert_jit_agrees(&build_c_app("blink-c", "blink_c.wasm"), "blink-c", &traced);
+
+    let sensor = wasmicon_host::Options {
+        i2c_replay: sht4x_replay(),
+        ..traced.clone()
+    };
+    assert_jit_agrees(
+        &build_rust_app("sensor-display-rs"),
+        "sensor-display-rs",
+        &sensor,
+    );
+    assert_jit_agrees(
+        &build_as_app("sensor-display-as", "sensor_display_as.wasm"),
+        "sensor-display-as",
+        &sensor,
+    );
+
+    let assets = wasmicon_host::Options {
+        assets: assets_rs_assets(),
+        ..traced
+    };
+    assert_jit_agrees(&build_rust_app("assets-rs"), "assets-rs", &assets);
+    assert_jit_agrees(
+        &build_as_app("assets-as", "assets_as.wasm"),
+        "assets-as",
+        &assets,
+    );
+    assert_jit_agrees(
+        &build_c_app("assets-c", "assets_c.wasm"),
+        "assets-c",
+        &assets,
+    );
 }
