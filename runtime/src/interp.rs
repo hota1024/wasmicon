@@ -15,18 +15,18 @@ use crate::validate::FuncInfo;
 
 /// Call frame.
 #[derive(Clone, Copy, Default)]
-struct Frame {
-    func: u32,
-    pc: u32,
-    locals: u32,
-    ret: u32,
+pub(crate) struct Frame {
+    pub(crate) func: u32,
+    pub(crate) pc: u32,
+    pub(crate) locals: u32,
+    pub(crate) ret: u32,
 }
 
 /// Working memory for execution. The port allocates it from the arena and reuses it.
 pub struct Exec<'a> {
-    stack: &'a mut [u64],
-    frames: &'a mut [Frame],
-    peak: Peak,
+    pub(crate) stack: &'a mut [u64],
+    pub(crate) frames: &'a mut [Frame],
+    pub(crate) peak: Peak,
 }
 
 /// The most of `Exec` that the calls so far needed, in the units of `Config`.
@@ -68,7 +68,7 @@ impl<'a> Exec<'a> {
 /// loop every time cost a little over 10% of run time in a host profile
 /// (docs/TODO.md §4).
 #[inline(always)]
-fn leb_u32(body: &[u8], pc: &mut usize) -> u32 {
+pub(crate) fn leb_u32(body: &[u8], pc: &mut usize) -> u32 {
     match body.get(*pc) {
         Some(&b) if b < 0x80 => {
             *pc += 1;
@@ -79,7 +79,7 @@ fn leb_u32(body: &[u8], pc: &mut usize) -> u32 {
 }
 
 #[inline(always)]
-fn leb_u64(body: &[u8], pc: &mut usize) -> u64 {
+pub(crate) fn leb_u64(body: &[u8], pc: &mut usize) -> u64 {
     match body.get(*pc) {
         Some(&b) if b < 0x80 => {
             *pc += 1;
@@ -91,7 +91,7 @@ fn leb_u64(body: &[u8], pc: &mut usize) -> u64 {
 
 /// A one-byte signed LEB is 7-bit two's complement (bit 6 is the sign).
 #[inline(always)]
-fn leb_i32(body: &[u8], pc: &mut usize) -> i32 {
+pub(crate) fn leb_i32(body: &[u8], pc: &mut usize) -> i32 {
     match body.get(*pc) {
         Some(&b) if b < 0x80 => {
             *pc += 1;
@@ -102,7 +102,7 @@ fn leb_i32(body: &[u8], pc: &mut usize) -> i32 {
 }
 
 #[inline(always)]
-fn leb_i64(body: &[u8], pc: &mut usize) -> i64 {
+pub(crate) fn leb_i64(body: &[u8], pc: &mut usize) -> i64 {
     match body.get(*pc) {
         Some(&b) if b < 0x80 => {
             *pc += 1;
@@ -198,7 +198,7 @@ fn leb_i64_slow(body: &[u8], pc: &mut usize) -> i64 {
 
 /// Skips a block type immediate.
 #[inline]
-fn skip_block_type(body: &[u8], pc: &mut usize) {
+pub(crate) fn skip_block_type(body: &[u8], pc: &mut usize) {
     let b = *body.get(*pc).unwrap_or(&0);
     if b == 0x40 || (0x7c..=0x7f).contains(&b) {
         *pc += 1;
@@ -209,7 +209,7 @@ fn skip_block_type(body: &[u8], pc: &mut usize) {
 
 /// Reads a `memarg`. The alignment is unused and discarded.
 #[inline(always)]
-fn memarg(body: &[u8], pc: &mut usize) -> u32 {
+pub(crate) fn memarg(body: &[u8], pc: &mut usize) -> u32 {
     leb_u32(body, pc);
     leb_u64(body, pc) as u32
 }
@@ -217,7 +217,12 @@ fn memarg(body: &[u8], pc: &mut usize) -> u32 {
 // ---------------------------------------------------------------- memory
 
 #[inline]
-fn load_at<'x>(mem: &'x Memory<'_>, addr: u32, offset: u32, n: usize) -> Result<&'x [u8]> {
+pub(crate) fn load_at<'x>(
+    mem: &'x Memory<'_>,
+    addr: u32,
+    offset: u32,
+    n: usize,
+) -> Result<&'x [u8]> {
     let a = u64::from(addr) + u64::from(offset);
     let end = a + n as u64;
     if end > mem.len() as u64 {
@@ -227,7 +232,7 @@ fn load_at<'x>(mem: &'x Memory<'_>, addr: u32, offset: u32, n: usize) -> Result<
 }
 
 #[inline]
-fn store_at(mem: &mut Memory<'_>, addr: u32, offset: u32, src: &[u8]) -> Result<()> {
+pub(crate) fn store_at(mem: &mut Memory<'_>, addr: u32, offset: u32, src: &[u8]) -> Result<()> {
     let a = u64::from(addr) + u64::from(offset);
     let end = a + src.len() as u64;
     if end > mem.len() as u64 {
@@ -241,7 +246,7 @@ fn store_at(mem: &mut Memory<'_>, addr: u32, offset: u32, src: &[u8]) -> Result<
 /// `lo` is inclusive, `hi` exclusive. The bounds are powers of two, so f64
 /// represents them exactly.
 #[inline]
-fn trunc_check(x: f64, lo: f64, hi: f64) -> Result<f64> {
+pub(crate) fn trunc_check(x: f64, lo: f64, hi: f64) -> Result<f64> {
     if x.is_nan() {
         return Err(Error::Trap(Trap::InvalidConversionToInteger));
     }
@@ -294,6 +299,13 @@ pub fn invoke(
         };
         resolver.call(host, &a[sp - args.len()..], &mut rest[..nres], mem)?;
         results[..nres].copy_from_slice(&rest[..nres]);
+        return Ok(());
+    }
+
+    if let Some(jit) = inst.jit {
+        let n = ty.result_count();
+        crate::jit::invoke(inst, jit, resolver, stack, frames, peak, func, args.len())?;
+        results[..n].copy_from_slice(&stack[..n]);
         return Ok(());
     }
 
@@ -897,7 +909,7 @@ fn finish_return<'m>(
 }
 
 /// Maximum number of host function arguments and results.
-const MAX_HOST_ARITY: usize = 16;
+pub(crate) const MAX_HOST_ARITY: usize = 16;
 
 /// Calls a function: a host function runs inline, a Wasm function pushes a frame.
 #[allow(clippy::too_many_arguments)]
@@ -954,7 +966,7 @@ fn call<'m>(
 
 /// Numeric instructions. They touch only the top of the stack, never the instance.
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
-fn numeric(op: u8, sp: &mut usize, stack: &mut [u64]) -> Result<()> {
+pub(crate) fn numeric(op: u8, sp: &mut usize, stack: &mut [u64]) -> Result<()> {
     macro_rules! pop {
         () => {{
             *sp -= 1;

@@ -22,7 +22,9 @@ use std::process::Command;
 mod support;
 
 use support::{SpecTest, is_trap, parse_arg, parse_expected};
-use wasmicon_core::{Arena, Config, Error, ErrorKind, Exec, decode, instantiate, invoke, validate};
+use wasmicon_core::{
+    Arena, Config, Error, ErrorKind, Exec, decode, instantiate, invoke, jit, validate,
+};
 
 /// The `.wast` files that run. Grows as support grows.
 const FILES: &[&str] = &[
@@ -202,6 +204,8 @@ struct Tally {
     /// Unsupported command kinds such as `register`.
     skip_kind: usize,
     failures: Vec<String>,
+    /// Run every module through the JIT tier (`jit::compile`) instead of the interpreter.
+    jit: bool,
 }
 
 impl Tally {
@@ -231,7 +235,7 @@ fn load(bytes: &[u8]) -> Result<(), Error> {
 }
 
 /// Goes as far as instantiation (for `assert_unlinkable` / `assert_uninstantiable`).
-fn load_and_instantiate(bytes: &[u8]) -> Result<(), Error> {
+fn load_and_instantiate(bytes: &[u8], use_jit: bool) -> Result<(), Error> {
     let mut buf = arena_buf();
     let mut scratch_buf = vec![0u8; 8 << 20];
     let mut arena = Arena::new(&mut buf);
@@ -239,8 +243,14 @@ fn load_and_instantiate(bytes: &[u8]) -> Result<(), Error> {
     let m = decode::decode(bytes, &mut arena)?;
     let v = validate::validate(&m, &cfg(), &mut arena, &mut scratch)?;
     let mut exec = Exec::new(&cfg(), &mut arena)?;
+    let compiled = if use_jit {
+        Some(jit::compile(&m, &v, &mut arena, &mut scratch)?)
+    } else {
+        None
+    };
     let mut r = SpecTest;
     let mut inst = instantiate(m, v, &cfg(), &mut arena, &mut r)?;
+    inst.jit = compiled;
     if let Some(start) = inst.module.start {
         invoke(&mut inst, &mut exec, &mut r, start, &[], &mut [])?;
     }
@@ -258,7 +268,7 @@ fn expect(
     instantiate_too: bool,
 ) {
     let r = if instantiate_too {
-        load_and_instantiate(bytes)
+        load_and_instantiate(bytes, tally.jit)
     } else {
         load(bytes)
     };
@@ -384,6 +394,25 @@ fn run_chunk(
             return;
         }
     };
+    let compiled = if tally.jit {
+        match jit::compile(&m, &v, &mut arena, &mut scratch) {
+            Ok(j) => Some(j),
+            Err(e) => {
+                tally.fail(
+                    wast,
+                    line,
+                    format!(
+                        "JIT compilation failed: {} [{}]",
+                        e.reason(),
+                        e.kind().name()
+                    ),
+                );
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let mut res = SpecTest;
     let mut inst = match instantiate(m, v, &c, &mut arena, &mut res) {
         Ok(i) => i,
@@ -400,6 +429,7 @@ fn run_chunk(
             return;
         }
     };
+    inst.jit = compiled;
     if let Some(start) = inst.module.start {
         if let Err(e) = invoke(&mut inst, &mut exec, &mut res, start, &[], &mut []) {
             tally.fail(wast, line, format!("start function failed: {}", e.reason()));
@@ -575,6 +605,16 @@ fn run_file(root: &Path, wast: &str, tally: &mut Tally) {
 
 #[test]
 fn spec_testsuite() {
+    run_suite(false);
+}
+
+/// The same files and commands through the JIT tier.
+#[test]
+fn spec_testsuite_jit() {
+    run_suite(true);
+}
+
+fn run_suite(use_jit: bool) {
     let root = repo_root();
     if !root.join("third_party/testsuite/binary.wast").exists() {
         // CI runs fetch-testsuite.sh first. Locally, say so and return when it is missing.
@@ -583,12 +623,16 @@ fn spec_testsuite() {
         );
         return;
     }
-    let mut tally = Tally::default();
+    let mut tally = Tally {
+        jit: use_jit,
+        ..Tally::default()
+    };
     for wast in FILES {
         run_file(&root, wast, &mut tally);
     }
     println!(
-        "spec: {} commands run / {} outside the feature set / {} skipped / {} files / {} exclusion groups",
+        "spec{}: {} commands run / {} outside the feature set / {} skipped / {} files / {} exclusion groups",
+        if use_jit { " (jit)" } else { "" },
         tally.ran,
         tally.unsupported,
         tally.skipped,
