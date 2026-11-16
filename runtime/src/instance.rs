@@ -109,6 +109,9 @@ pub struct Instance<'m, 'a> {
     pub host_funcs: &'a [u32],
     /// Whether each data segment has been dropped with `data.drop`.
     pub dropped_data: &'a mut [bool],
+    /// The module compiled by `jit::compile`. When set, `invoke` runs it
+    /// instead of interpreting the bytecode. `instantiate` leaves it unset.
+    pub jit: Option<crate::jit::Compiled<'a>>,
 }
 
 impl<'m> Instance<'m, '_> {
@@ -263,6 +266,7 @@ pub fn instantiate<'m, 'a>(
         table,
         host_funcs,
         dropped_data,
+        jit: None,
     };
 
     // --- element segments ---

@@ -20,6 +20,7 @@ pub mod float;
 pub mod generated;
 pub mod instance;
 pub mod interp;
+pub mod jit;
 pub mod module;
 pub mod reader;
 pub mod types;
