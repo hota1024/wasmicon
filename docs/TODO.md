@@ -683,7 +683,19 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
       Not run yet
     - [ ] **Further portable gains, measured first**: the memory path (`load_at` through
       `Option<Memory>` on every access), i64 fused forms, `select` and `br_table` with
-      constant operands
+      constant operands, and a direct `call` that still looks up the callee's type, its
+      `FuncInfo` and its entry on every call although all three are known at compile
+      time (from the review of PR #28)
+    - [ ] **Left from the review of PR #28** (2026-11-30; the bugs it found are fixed:
+      `local.set` of a local onto itself, bulk memory bounds on 32-bit boards, scratch
+      that the validator and the compiler added up):
+        - `jit::exec` repeats the interpreter's `call_indirect` type check, host call and
+          `trunc_sat`. Bulk memory is shared now (`interp::memory_init` and the like);
+          moving the rest into shared helpers keeps a fix from reaching one tier only
+        - `deploy` compiles a JIT app once more after `check::judge`, which leaves
+          `Verdict::jit` to `check`: one `instantiate_tier` filling the verdict would do
+        - The JIT's `Frame::func` holds the callee, the interpreter's the caller. Nothing
+          reads it in the JIT today; a backtrace built from the frames would be off by one
     - [ ] **Native backend for the ESP32-S3 (Xtensa LX7)**, to make DOOM fast. Constraints
       found before designing it:
         - Generated code has to run from internal SRAM: it is written through the data bus
