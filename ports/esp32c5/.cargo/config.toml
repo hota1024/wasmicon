@@ -7,5 +7,7 @@
 target = "riscv32imac-unknown-none-elf"
 
 [target.riscv32imac-unknown-none-elf]
-runner = "espflash flash --monitor"
+# Checks that the image ends before the app slot, then `espflash flash
+# --monitor` (docs/firmware-manager.md §10).
+runner = ["../../tools/flash-esp.sh", "esp32c5"]
 rustflags = ["-Clink-arg=-Tlinkall.x"]
