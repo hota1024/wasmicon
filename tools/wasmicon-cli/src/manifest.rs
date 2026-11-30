@@ -604,15 +604,19 @@ fn bus_error(e: BusError, over: &Buses, board: &'static Profile) -> anyhow::Erro
                 other.key()
             ),
             PinFault::Shared(other) => {
-                // Name the pin from the table; the other is the default.
+                // Name the pin from the table; the other may be a default.
                 let (here, there) = if moved(signal) {
                     (signal, other)
                 } else {
                     (other, signal)
                 };
-                let kept = if moved(there) { "" } else { "the default " };
+                let (kept, hint) = if moved(there) {
+                    ("", "")
+                } else {
+                    ("the default ", " (move that bus as well)")
+                };
                 anyhow::anyhow!(
-                    "{}: {kept}`{}` of {} bus `0` uses it too (move that bus as well)",
+                    "{}: {kept}`{}` of {} bus `0` uses it too{hint}",
                     at(here, pin),
                     there.key(),
                     there.bus().interface()
@@ -1376,7 +1380,8 @@ driver = "tab5"
                 // the table's pin.
                 "other-bus",
                 "[board.rp2350.spi.0]\nsck = 18\nmosi = 19\nmiso = 4\n",
-                "[board.rp2350.spi.0] miso = 4: the default `sda` of i2c bus `0` uses it too",
+                "[board.rp2350.spi.0] miso = 4: the default `sda` of i2c bus `0` uses it too \
+                 (move that bus as well)",
             ),
             (
                 "both-moved",
@@ -1431,6 +1436,10 @@ driver = "tab5"
             let e = parse(&format!("bus-{tag}"), &format!("version = 1\n{text}")).expect_err(tag);
             let msg = format!("{e:#}");
             assert!(msg.contains(want), "{tag}: {msg}");
+            // Both buses moved: there is no other bus left to move.
+            if tag == "both-moved" {
+                assert!(!msg.contains("move that bus"), "{msg}");
+            }
         }
     }
 }
