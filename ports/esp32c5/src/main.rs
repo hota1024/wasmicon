@@ -27,7 +27,7 @@ use wasmicon_core::{decode, instantiate, invoke, validate, Arena, Config, Exec};
 use wasmicon_port::assets::{self, Directory};
 use wasmicon_port::fmt::Buf;
 use wasmicon_port::identity::{self, Identity};
-use wasmicon_port::roles::{self, Limits, Wiring};
+use wasmicon_port::roles::{self, BusPins, Limits, Wiring};
 use wasmicon_port::{idle, slot, Hal};
 
 use board::EspBoard;
@@ -154,25 +154,23 @@ fn main() -> ! {
     // nor a bus pin: the defaults (GPIO24/23/5 and GPIO27 for the RGB LED,
     // and GPIO8/9) or any pin the config slot may move a bus to
     // (`roles::Limits::with_buses` refuses reserved pins).
-    // Borrowed mutably only for hw-probe.
-    #[cfg_attr(not(feature = "hw-probe"), allow(unused_mut))]
-    let mut board = unsafe { EspBoard::new(serial, storage, ASSETS_SLOT.offset) };
-
-    // Checks whether the port layer reaches the pads (src/probe.rs). The guest
-    // runs right after, so dropping the feature is all it takes afterwards.
-    #[cfg(feature = "hw-probe")]
-    probe::run(&mut board);
+    let board = unsafe { EspBoard::new(serial, storage, ASSETS_SLOT.offset) };
 
     let mut hal = Hal::new(board, cfg!(feature = "trace"));
     // Roles come only from the table in the config slot. The firmware has no
     // default table: an empty or corrupt slot hands out no roles at all
     // (docs/app-workflow.md §3.9).
     let (storage, serial) = hal.board_mut().parts();
-    let wiring = pick_roles(storage, serial);
+    let (wiring, buses) = pick_roles(storage, serial);
     // SAFETY: nothing is open yet, and the pins are the defaults or ones
-    // `roles::Limits::bus_pins` accepted, never reserved, so nothing but
+    // `roles::Limits::check_buses` accepted, never reserved, so nothing but
     // the board holds them (the contract of EspBoard::new above).
-    unsafe { hal.board_mut().set_bus_pins(LIMITS.bus_pins(&wiring)) };
+    unsafe { hal.board_mut().set_bus_pins(buses) };
+    // Checks whether the port layer reaches the pads (src/probe.rs), on the
+    // bus pins the guest will use. The guest runs right after, so dropping
+    // the feature is all it takes afterwards.
+    #[cfg(feature = "hw-probe")]
+    probe::run(hal.board_mut());
     // The display entry selects the display backend (docs/device-layer.md §5.2).
     let mut hal = hal.with_roles(wiring.roles).with_display(wiring.display);
     // Assets come only from the assets slot (docs/app-workflow.md §3.10). The
@@ -344,13 +342,19 @@ fn pick_guest<'a>(
 ///
 /// The body is at most `roles::MAX_BODY` bytes, so it is read onto the
 /// stack.
-fn pick_roles(storage: &mut FlashStorage<'_>, serial: &mut SerialPort<'static>) -> Wiring {
+fn pick_roles(
+    storage: &mut FlashStorage<'_>,
+    serial: &mut SerialPort<'static>,
+) -> (Wiring, BusPins) {
     let result = read_roles(storage);
     let mut line = [0u8; roles::DESCRIBE_LEN];
     let mut out = Buf::new(&mut line);
+    // The bus pins come from the same check as the roles: a table whose
+    // buses the board refuses is refused whole, and the line says so.
+    let (result, wiring, buses) = LIMITS.settle(result);
     roles::describe(&result, &mut out);
     serial.write_line(LineKind::Firmware, &[out.as_bytes()]);
-    result.unwrap_or(Wiring::EMPTY)
+    (wiring, buses)
 }
 
 fn read_roles(storage: &mut FlashStorage<'_>) -> Result<Wiring, roles::RolesError> {

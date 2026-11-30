@@ -28,7 +28,7 @@ use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
 use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
-use wasmicon_port::roles::{BusPins, Wiring};
+use wasmicon_port::roles::BusPins;
 use wasmicon_port::serial::{LineKind, Serial};
 use wasmicon_port::{Board, BoardResult};
 
@@ -131,7 +131,7 @@ impl<S: Serial> Pico2Board<S> {
             sys_clock_hz,
             open_drain: 0,
             assets: None,
-            buses: crate::LIMITS.bus_pins(&Wiring::EMPTY),
+            buses: crate::LIMITS.default_bus_pins(),
         }
     }
 
@@ -746,20 +746,19 @@ impl<S: Serial> Board for Pico2Board<S> {
             i2c.ic_rx_tl().write(|w| w.rx_tl().bits(0));
         }
 
-        // Route SDA / SCL to the pads. As for GPIO / SPI, `write()` starts
-        // from the reset value (ISO=1, PDE=1), so ISO is cleared.
-        //
-        // The internal pull-ups are enabled. I2C is a bus whose lines are held
-        // high by pull-ups, and the RP2350's internal pulls are weak
-        // (50..80 kOhm). On `ports/esp32s3` the `connect_pin` of `esp-hal`
-        // always applies `Pull::Up` to SDA/SCL (`i2c/master/low_level/mod.rs`
-        // in esp-hal 1.2.1), so this keeps the bus conditions the same on
-        // both ports; the pico-sdk i2c example does the same. It is only a
-        // weak aid: an external 10 kOhm pull-up is required (100 kHz over
-        // short wires may work on the internal pulls alone, `fast` /
-        // `fast-plus` do not).
-        // `roles::Limits::bus_pins` checked both pins to be below NUM_GPIO
-        // and to be where FUNCSEL puts I2C0's SDA / SCL.
+        // Route SDA / SCL to the pads. As for GPIO / SPI, `write()` starts from
+        // the reset value (ISO=1, PDE=1), so ISO is cleared. The internal
+        // pull-ups are enabled. I2C is a bus whose lines are held high by
+        // pull-ups, and the RP2350's internal pulls are weak (50..80 kOhm). On
+        // `ports/esp32s3` the `connect_pin` of `esp-hal` always applies
+        // `Pull::Up` to SDA/SCL (`i2c/master/low_level/mod.rs` in esp-hal
+        // 1.2.1), so this keeps the bus conditions the same on both ports; the
+        // pico-sdk i2c example does the same. It is only a weak aid: an
+        // external 10 kOhm pull-up is required (100 kHz over short wires may
+        // work on the internal pulls alone, `fast` / `fast-plus` do not).
+        // `roles::Limits::check_buses` checked (the defaults at compile time,
+        // `profile::PROFILES`) both pins to be below NUM_GPIO and to be where
+        // FUNCSEL puts I2C0's SDA / SCL.
         for n in [pins.sda as usize, pins.scl as usize] {
             p.PADS_BANK0.gpio(n).write(|w| {
                 w.ie().set_bit();
@@ -864,9 +863,9 @@ impl<S: Serial> Board for Pico2Board<S> {
 
         // Route SCK / MOSI / MISO to the pads. As for GPIO, `write()` starts
         // from the reset value (ISO=1, PDE=1); if ISO is not cleared, the pad
-        // stays disconnected.
-        // `roles::Limits::bus_pins` checked the three pins to be below
-        // NUM_GPIO and to be where FUNCSEL puts SPI0's SCK / TX / RX.
+        // stays disconnected. `roles::Limits::check_buses` checked (the
+        // defaults at compile time, `profile::PROFILES`) the three pins to be
+        // below NUM_GPIO and to be where FUNCSEL puts SPI0's SCK / TX / RX.
         for n in [pins.sck as usize, pins.mosi as usize, pins.miso as usize] {
             p.PADS_BANK0.gpio(n).write(|w| {
                 // The input buffer stays on for the outputs too (the PL022

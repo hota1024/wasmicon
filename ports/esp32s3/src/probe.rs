@@ -6,7 +6,8 @@
 //! the port's register setup reaches the pads. This is the one place that can:
 //!
 //! - Read the ILI9341 ID (`0xD3` / `0x04`). With `SDO`/`MISO` wired to
-//!   `GPIO13`, `0xD3` returns `00 00 93 41`; a reply proves that CS / DC /
+//!   the MISO of `spi.bus` 0 (`GPIO13` unless the config slot moves it),
+//!   `0xD3` returns `00 00 93 41`; a reply proves that CS / DC /
 //!   SCK / MOSI / MISO all work. `00 00 00 00` or `ff ff ff ff` means a dead
 //!   path.
 //! - Toggle DC at 1 Hz, so a meter or an LED shows whether the GPIO reaches
@@ -143,14 +144,45 @@ fn fill_screen<S: Serial>(b: &mut EspBoard<S>, color: u16) -> Result<(), ErrorCo
 // `ff ff ff ff` (a floating pad), not the bytes sent. Whether MOSI reaches
 // the pad can only be probed from outside.
 
+/// The SPI pins the probe drives: the board's `spi.bus` 0, which the config
+/// slot may have moved (docs/abi-spec.md §8). Prints them, or why the probe
+/// stops: no bus, or a bus on one of the probe's own CS / DC / RST pins,
+/// which it would otherwise drive as GPIOs under the bus.
+fn bus_or_stop<S: Serial>(b: &mut EspBoard<S>) -> Option<[u8; 3]> {
+    let Some(pins) = b.bus_pins().spi0_u8() else {
+        say(b, "probe: no spi bus 0, stopping");
+        return None;
+    };
+    let mut raw = [0u8; 96];
+    let mut out = Buf::new(&mut raw);
+    out.str("probe: cs=GPIO");
+    out.u32(CS);
+    out.str(" dc=GPIO");
+    out.u32(DC);
+    out.str(" rst=GPIO");
+    out.u32(RST);
+    for (key, pin) in [" sck=GPIO", " mosi=GPIO", " miso=GPIO"]
+        .into_iter()
+        .zip(pins)
+    {
+        out.str(key);
+        out.u32(u32::from(pin));
+    }
+    b.serial().write_line(LineKind::Firmware, &[out.as_bytes()]);
+    if pins.iter().any(|&p| [CS, DC, RST].contains(&u32::from(p))) {
+        say(b, "probe: spi bus 0 is on cs / dc / rst, stopping");
+        return None;
+    }
+    Some(pins)
+}
+
 /// Runs the checks in order and does not stop on failure (the point is to see
 /// how far they get).
 pub fn run<S: Serial>(b: &mut EspBoard<S>) {
     say(b, "probe: start (hw-probe)");
-    say(
-        b,
-        "probe: cs=GPIO10 dc=GPIO14 rst=GPIO15 sck=GPIO12 mosi=GPIO11 miso=GPIO13",
-    );
+    if bus_or_stop(b).is_none() {
+        return;
+    }
 
     let r = b.gpio_configure(CS, PinMode::Output);
     say_result(b, "probe: configure cs", r);

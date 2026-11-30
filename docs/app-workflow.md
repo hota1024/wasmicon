@@ -1205,12 +1205,13 @@ lcd-rst = 15
 
 # The board's display backend (docs/device-layer.md §5.2). deploy writes it to the
 # config slot with the roles. spi defaults to 0, rotation to 90 (320x240),
-# scale to 1 (panel pixels per guest pixel, up to 4)
+# scale to 1 (panel pixels per guest pixel, up to 4). Its pins are its own:
+# no role may share them
 [board.esp32s3.display]
 driver = "ili9341"
-cs = 10
-dc = 14
-rst = 15
+cs = 4
+dc = 5
+rst = 6
 
 # Bus pins in place of the firmware's defaults (docs/abi-spec.md §8). Only
 # spi.bus 0 and i2c.bus 0, all of a bus's pins at once; without the table the
@@ -1377,7 +1378,9 @@ app.wasm -> rp2350  wasm 4088 B, crc32 6d1ca055
 
 `writes N B` is what reaches flash, whole sectors; `used` is the slot image (header +
 wasm) and the config header + body inside them. A table that moves a bus adds a line
-such as `buses: spi0=sck=1 mosi=2 miso=3` under `wiring:`. A UF2 file is twice the size of what it
+such as `buses: spi0=sck=1 mosi=2 miso=3` under `wiring:`, with a note that the firmware
+must be one whose `wasmicon id` line says `roles=v6` or later (an older one boots with no
+roles; docs/abi-spec.md §8). A UF2 file is twice the size of what it
 writes (each 256 bytes take a 512-byte block).
 
 **Rewriting the wiring table changes which pins are actually driven**, which can be

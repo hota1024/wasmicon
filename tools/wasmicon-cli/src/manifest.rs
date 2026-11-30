@@ -79,8 +79,8 @@ use std::path::{Path, PathBuf};
 use wasmicon_port::assets;
 use wasmicon_port::profile::{self, Profile};
 use wasmicon_port::roles::{
-    self, Buses, DisplayConfig, I2cPins, Limits, MAX_SCALE, PinMux, RoleMap, Signal, SpiPins,
-    TouchConfig, Wiring,
+    self, Bus, BusError, Buses, DisplayConfig, I2cPins, Limits, MAX_SCALE, PinFault, RoleMap,
+    Signal, SpiPins, TouchConfig, Wiring,
 };
 
 /// The `version` this CLI can read.
@@ -130,12 +130,14 @@ struct RawBoard {
     display: Option<RawDisplay>,
     /// `[board.<name>.touch]`.
     touch: Option<RawTouch>,
-    /// `[board.<name>.spi.<index>]`: bus index -> pins.
+    /// `[board.<name>.spi.<index>]`: bus index -> pins. Read as plain
+    /// values so that an index other than 0 is refused for that reason, not
+    /// for a key it lacks (`build_buses`).
     #[serde(default)]
-    spi: BTreeMap<String, RawSpi>,
+    spi: BTreeMap<String, toml::Value>,
     /// `[board.<name>.i2c.<index>]`: bus index -> pins.
     #[serde(default)]
-    i2c: BTreeMap<String, RawI2c>,
+    i2c: BTreeMap<String, toml::Value>,
 }
 
 /// `[board.<name>.spi.0]` (docs/abi-spec.md §8). All three pins: an SPI bus
@@ -265,9 +267,7 @@ impl Manifest {
     /// When the bus pins violate the board's constraints (already checked
     /// by `load`).
     pub fn limits(&self, board: &'static Profile) -> Result<Limits<'static>> {
-        Limits::of(board)
-            .with_buses(&self.buses(board))
-            .map_err(|e| anyhow::anyhow!("[board.{}]: {}", board.wiring, e.reason()))
+        bus_limits(board, &self.buses(board))
     }
 
     /// The board's display entry, if `[board.<wiring>.display]` exists.
@@ -494,20 +494,24 @@ fn build_map(
 }
 
 /// Turns `[board.<name>.spi.*]` / `[board.<name>.i2c.*]` into the bus pins
-/// they move and checks them against the board, as the firmware does at
-/// boot (`Limits::with_buses`). Says which pin fails and why, which the
-/// firmware's `BadBus` does not.
+/// they move and checks them with the firmware's own check
+/// (`Limits::with_buses`), so the CLI and the firmware cannot disagree. Says
+/// which pin fails and why (`bus_error`), which the firmware's `BadBus` does
+/// not.
 fn build_buses(
-    spi: &BTreeMap<String, RawSpi>,
-    i2c: &BTreeMap<String, RawI2c>,
+    spi: &BTreeMap<String, toml::Value>,
+    i2c: &BTreeMap<String, toml::Value>,
     board: &'static Profile,
 ) -> Result<Buses> {
     let name = board.wiring;
     let mut buses = Buses::NONE;
     for (index, raw) in spi {
         if index != "0" {
-            bail!("[board.{name}.spi.{index}]: only spi bus 0 can be moved");
+            bail!("[board.{name}.spi.{index}]: only spi bus `0` can be moved");
         }
+        let raw: RawSpi = raw.clone().try_into().with_context(|| {
+            format!("[board.{name}.spi.0]: needs `sck`, `mosi` and `miso` and nothing else")
+        })?;
         buses.spi0 = Some(SpiPins {
             sck: raw.sck,
             mosi: raw.mosi,
@@ -516,81 +520,106 @@ fn build_buses(
     }
     for (index, raw) in i2c {
         if index != "0" {
-            bail!("[board.{name}.i2c.{index}]: only i2c bus 0 can be moved");
+            bail!("[board.{name}.i2c.{index}]: only i2c bus `0` can be moved");
         }
+        let raw: RawI2c = raw.clone().try_into().with_context(|| {
+            format!("[board.{name}.i2c.0]: needs `sda` and `scl` and nothing else")
+        })?;
         buses.i2c0 = Some(I2cPins {
             sda: raw.sda,
             scl: raw.scl,
         });
     }
-    if buses.is_none() {
-        return Ok(buses);
-    }
-    let limits = Limits::of(board);
-    if limits.mux == PinMux::Fixed {
-        bail!(
-            "[board.{name}]: the {} firmware cannot move its bus pins",
-            board.name
-        );
-    }
-    let pins = buses.pins();
-    for (i, pin) in pins.iter().enumerate() {
-        let Some(pin) = *pin else { continue };
-        let signal = Signal::ALL[i];
-        let at = if i < 3 {
-            format!("[board.{name}.spi.0] {}", signal.key())
-        } else {
-            format!("[board.{name}.i2c.0] {}", signal.key())
-        };
-        if pin >= limits.gpio_count {
-            bail!(
-                "{at} = {pin}: out of range (the board has GPIO 0 to {})",
-                limits.gpio_count - 1
-            );
-        }
-        if limits.reserved.contains(&pin) {
-            bail!("{at} = {pin}: the pin is reserved");
-        }
-        if !limits.mux.routes(signal, pin) {
-            let can: Vec<String> = (0..limits.gpio_count)
-                .filter(|&n| limits.mux.routes(signal, n) && !limits.reserved.contains(&n))
-                .map(|n| n.to_string())
-                .collect();
-            bail!(
-                "{at} = {pin}: the {} cannot route {} there (it can: {})",
-                board.name,
-                signal.key(),
-                can.join(", ")
-            );
-        }
-        if pins[..i].contains(&Some(pin)) {
-            bail!("{at} = {pin}: another bus pin uses it too");
-        }
-        if limits.fixed_bus_pins.contains(&pin) {
-            bail!("{at} = {pin}: spi bus 1 uses it, and that pin does not move");
-        }
-    }
-    // A bus that keeps its defaults can still collide with a moved one.
-    let effective = Buses {
-        spi0: buses.spi0.or(limits.buses.spi0),
-        i2c0: buses.i2c0.or(limits.buses.i2c0),
-    };
-    let all = effective.pins();
-    for (i, pin) in all.iter().enumerate() {
-        if let Some(pin) = *pin
-            && all[..i].contains(&Some(pin))
-        {
-            bail!(
-                "[board.{name}]: GPIO {pin} would carry both spi bus 0 and i2c bus 0 \
-                 (move the other bus too)"
-            );
-        }
-    }
-    // The one check the firmware runs; the messages above say which pin.
-    limits
-        .with_buses(&buses)
-        .map_err(|e| anyhow::anyhow!("[board.{name}]: {}", e.reason()))?;
+    bus_limits(board, &buses)?;
     Ok(buses)
+}
+
+/// The board's limits with `buses` in effect.
+///
+/// # Errors
+/// What `bus_error` says about a table the firmware would refuse.
+fn bus_limits(board: &'static Profile, buses: &Buses) -> Result<Limits<'static>> {
+    Limits::of(board)
+        .with_buses(buses)
+        .map_err(|e| bus_error(e, buses, board))
+}
+
+/// The message for a bus table the firmware would refuse. A pin of a bus the
+/// table keeps can be the one that fails (a moved bus landing on it), so the
+/// message then points at the moved bus, the one the table names.
+fn bus_error(e: BusError, over: &Buses, board: &'static Profile) -> anyhow::Error {
+    let name = board.wiring;
+    let moved = |s: Signal| match s.bus() {
+        Bus::Spi0 => over.spi0.is_some(),
+        Bus::I2c0 => over.i2c0.is_some(),
+    };
+    let at = |s: Signal, pin: u32| {
+        format!(
+            "[board.{name}.{}.0] {} = {pin}",
+            s.bus().interface(),
+            s.key()
+        )
+    };
+    let limits = Limits::of(board);
+    match e {
+        BusError::Fixed => {
+            anyhow::anyhow!(
+                "[board.{name}]: the `{}` firmware cannot move its bus pins",
+                board.name
+            )
+        }
+        BusError::NoBus(bus) => anyhow::anyhow!(
+            "[board.{name}.{}.0]: the `{}` firmware has no {} bus `0`",
+            bus.interface(),
+            board.name,
+            bus.interface()
+        ),
+        BusError::Pin { signal, pin, fault } => match fault {
+            PinFault::OutOfRange => anyhow::anyhow!(
+                "{}: out of range (the board has GPIO `0` to `{}`)",
+                at(signal, pin),
+                limits.gpio_count.min(256) - 1
+            ),
+            PinFault::Reserved => anyhow::anyhow!("{}: the pin is reserved", at(signal, pin)),
+            PinFault::Fixed => anyhow::anyhow!(
+                "{}: spi bus `1` uses it, and that pin does not move",
+                at(signal, pin)
+            ),
+            PinFault::NotRoutable => {
+                let can: Vec<String> = (0..limits.gpio_count)
+                    .filter(|&n| limits.mux.routes(signal, n) && !limits.reserved.contains(&n))
+                    .map(|n| format!("`{n}`"))
+                    .collect();
+                anyhow::anyhow!(
+                    "{}: the `{}` cannot route `{}` there (it can: {})",
+                    at(signal, pin),
+                    board.name,
+                    signal.key(),
+                    can.join(", ")
+                )
+            }
+            PinFault::Shared(other) if other.bus() == signal.bus() => anyhow::anyhow!(
+                "{}: `{}` of the same bus uses it too",
+                at(signal, pin),
+                other.key()
+            ),
+            PinFault::Shared(other) => {
+                // Name the pin from the table; the other is the default.
+                let (here, there) = if moved(signal) {
+                    (signal, other)
+                } else {
+                    (other, signal)
+                };
+                let kept = if moved(there) { "" } else { "the default " };
+                anyhow::anyhow!(
+                    "{}: {kept}`{}` of {} bus `0` uses it too (move that bus as well)",
+                    at(here, pin),
+                    there.key(),
+                    there.bus().interface()
+                )
+            }
+        },
+    }
 }
 
 /// Searches upward from `dir` for `wasmicon.toml`.
@@ -684,9 +713,7 @@ pub fn load(path: &Path) -> Result<Manifest> {
         // against the pins in effect, as the firmware does at boot.
         let buses = build_buses(&b.spi, &b.i2c, p)
             .with_context(|| format!("`{}`: invalid bus entry", path.display()))?;
-        let limits = Limits::of(p)
-            .with_buses(&buses)
-            .map_err(|e| anyhow::anyhow!("[board.{board}]: {}", e.reason()))?;
+        let limits = bus_limits(p, &buses)?;
         if !buses.is_none() {
             board_buses.insert(board.clone(), buses);
         }
@@ -1322,7 +1349,7 @@ driver = "tab5"
             (
                 "range",
                 "[board.esp32s3.spi.0]\nsck = 49\nmosi = 2\nmiso = 3\n",
-                "sck = 49: out of range",
+                "[board.esp32s3.spi.0] sck = 49: out of range (the board has GPIO `0` to `48`)",
             ),
             (
                 "reserved",
@@ -1332,37 +1359,56 @@ driver = "tab5"
             (
                 "funcsel",
                 "[board.rp2350.spi.0]\nsck = 10\nmosi = 19\nmiso = 16\n",
-                "cannot route sck there (it can: 2, 6, 18, 22)",
+                "the `rp2350` cannot route `sck` there (it can: `2`, `6`, `18`, `22`)",
             ),
             (
                 "twice",
                 "[board.esp32s3.spi.0]\nsck = 1\nmosi = 1\nmiso = 3\n",
-                "mosi = 1: another bus pin uses it too",
+                "mosi = 1: `sck` of the same bus uses it too",
             ),
             (
                 "led",
                 "[board.esp32c5.spi.0]\nsck = 27\nmosi = 2\nmiso = 3\n",
-                "spi bus 1 uses it",
+                "spi bus `1` uses it",
             ),
             (
+                // The kept default is the pin that fails; the message names
+                // the table's pin.
                 "other-bus",
                 "[board.rp2350.spi.0]\nsck = 18\nmosi = 19\nmiso = 4\n",
-                "GPIO 4 would carry both",
+                "[board.rp2350.spi.0] miso = 4: the default `sda` of i2c bus `0` uses it too",
             ),
             (
+                "both-moved",
+                "[board.esp32s3.spi.0]\nsck = 1\nmosi = 2\nmiso = 3\n\
+                 [board.esp32s3.i2c.0]\nsda = 1\nscl = 5\n",
+                "[board.esp32s3.i2c.0] sda = 1: `sck` of spi bus `0` uses it too",
+            ),
+            (
+                // Refused for the index, not for a key the LED bus lacks.
                 "index",
-                "[board.esp32s3.spi.1]\nsck = 1\nmosi = 2\nmiso = 3\n",
-                "only spi bus 0",
+                "[board.esp32s3.spi.1]\nmosi = 48\n",
+                "only spi bus `0` can be moved",
+            ),
+            (
+                "i2c-index",
+                "[board.esp32s3.i2c.1]\nsda = 1\nscl = 2\n",
+                "only i2c bus `0` can be moved",
             ),
             (
                 "no-miso",
                 "[board.esp32s3.spi.0]\nsck = 1\nmosi = 2\n",
-                "unknown key or wrong type",
+                "needs `sck`, `mosi` and `miso` and nothing else",
+            ),
+            (
+                "extra-key",
+                "[board.esp32s3.i2c.0]\nsda = 1\nscl = 2\nspeed = 3\n",
+                "needs `sda` and `scl` and nothing else",
             ),
             (
                 "fixed",
                 "[board.rp2040.i2c.0]\nsda = 8\nscl = 9\n",
-                "cannot move its bus pins",
+                "the `rp2040` firmware cannot move its bus pins",
             ),
             (
                 "variant",

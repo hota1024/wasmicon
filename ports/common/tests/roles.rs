@@ -10,8 +10,8 @@
 use wasmicon_port::fmt::Buf;
 use wasmicon_port::profile;
 use wasmicon_port::roles::{
-    self, Buses, DisplayConfig, I2cPins, Limits, PinMux, RoleMap, RolesError, SpiPins, TouchConfig,
-    Wiring,
+    self, Bus, BusError, Buses, DisplayConfig, I2cPins, Limits, PinFault, PinMux, RoleMap,
+    RolesError, Signal, SpiPins, TouchConfig, Wiring,
 };
 
 /// Pico 2 W constraints (GP0/1 are the UART, GP4/5 and 16/18/19 are buses).
@@ -331,7 +331,7 @@ fn a_moved_bus_reads_back_as_version_6() {
     assert_eq!(back.buses, w.buses);
     assert_eq!(back.roles.get(b"lcd-cs"), Some(10));
     // The port opens on the moved pins.
-    let pins = s3().bus_pins(&back);
+    let pins = s3().bus_pins(&back).unwrap();
     assert_eq!(pins.spi0(), Some(spi));
     assert_eq!(pins.i2c0(), Some(I2cPins { sda: 4, scl: 5 }));
     // The boot line names them.
@@ -348,7 +348,7 @@ fn a_moved_bus_reads_back_as_version_6() {
 fn a_table_without_bus_lines_keeps_the_defaults() {
     let w = Wiring::EMPTY;
     assert_ne!(w.version(), 6);
-    let pins = s3().bus_pins(&w);
+    let pins = s3().bus_pins(&w).unwrap();
     assert_eq!(
         pins.spi0(),
         Some(SpiPins {
@@ -417,7 +417,7 @@ fn the_rp2350_moves_its_buses_only_where_funcsel_reaches() {
     let ok = "@spi0=sck=6 mosi=7 miso=20\n@i2c0=sda=8 scl=9\n";
     let w = parse_text(ok, &pico()).unwrap_or_else(|e| panic!("{}", e.reason()));
     assert_eq!(
-        pico().bus_pins(&w).spi0(),
+        pico().bus_pins(&w).unwrap().spi0(),
         Some(SpiPins {
             sck: 6,
             mosi: 7,
@@ -448,7 +448,8 @@ fn boards_whose_buses_do_not_move_refuse_a_bus_line() {
     for limits in [rp2040, host] {
         assert!(parse_text("@i2c0=sda=8 scl=9\n", &limits).err() == Some(RolesError::BadBus));
     }
-    // And a refused table leaves the port on its defaults.
+    // And a refused table leaves the port with no roles and on its
+    // defaults, both from the one check.
     let bad = Wiring {
         buses: Buses {
             spi0: Some(SpiPins {
@@ -460,7 +461,104 @@ fn boards_whose_buses_do_not_move_refuse_a_bus_line() {
         },
         ..Wiring::EMPTY
     };
-    assert_eq!(s3().bus_pins(&bad), s3().bus_pins(&Wiring::EMPTY));
+    assert_eq!(
+        s3().bus_pins(&bad).err(),
+        Some(BusError::Pin {
+            signal: Signal::Sck,
+            pin: 36,
+            fault: PinFault::Reserved
+        })
+    );
+    let (result, wiring, pins) = s3().settle(Ok(bad));
+    assert!(result.err() == Some(RolesError::BadBus));
+    assert!(wiring.buses.is_none() && wiring.roles.is_empty());
+    assert_eq!(pins, s3().default_bus_pins());
+    assert_eq!(pins, s3().bus_pins(&Wiring::EMPTY).unwrap());
+    // A table that passes keeps its roles and its moved pins.
+    let w = parse_text("lcd-cs=12\n@spi0=sck=1 mosi=2 miso=3\n", &s3())
+        .unwrap_or_else(|e| panic!("{}", e.reason()));
+    let (result, wiring, pins) = s3().settle(Ok(w));
+    assert!(result.is_ok());
+    assert_eq!(wiring.roles.get(b"lcd-cs"), Some(12));
+    assert_eq!(pins.spi0_u8(), Some([1, 2, 3]));
+    assert_eq!(pins.i2c0_u8(), Some([8, 9]));
+}
+
+#[test]
+fn a_bus_check_names_the_pin_and_the_cause() {
+    // The CLI builds its messages from these, so each cause is its own.
+    let spi = |sck, mosi, miso| Buses {
+        spi0: Some(SpiPins { sck, mosi, miso }),
+        i2c0: None,
+    };
+    let i2c = |sda, scl| Buses {
+        spi0: None,
+        i2c0: Some(I2cPins { sda, scl }),
+    };
+    let fails = |limits: Limits<'_>, over: Buses| limits.with_buses(&over).err();
+    let pin = |signal, pin, fault| Some(BusError::Pin { signal, pin, fault });
+    assert_eq!(
+        fails(s3(), spi(49, 2, 3)),
+        pin(Signal::Sck, 49, PinFault::OutOfRange)
+    );
+    assert_eq!(
+        fails(s3(), spi(1, 2, 37)),
+        pin(Signal::Miso, 37, PinFault::Reserved)
+    );
+    assert_eq!(
+        fails(s3(), spi(1, 48, 3)),
+        pin(Signal::Mosi, 48, PinFault::Fixed)
+    );
+    assert_eq!(
+        fails(s3(), spi(1, 1, 3)),
+        pin(Signal::Mosi, 1, PinFault::Shared(Signal::Sck))
+    );
+    // SPI moved onto the default SDA: the check reaches the kept bus's pin
+    // last, so that is the one it names (the CLI turns it round).
+    assert_eq!(
+        fails(s3(), spi(8, 2, 3)),
+        pin(Signal::Sda, 8, PinFault::Shared(Signal::Sck))
+    );
+    assert_eq!(
+        fails(pico(), spi(10, 11, 12)),
+        pin(Signal::Sck, 10, PinFault::NotRoutable)
+    );
+    for fixed in [&profile::RP2040, &profile::HOST] {
+        assert_eq!(fails(Limits::of(fixed), i2c(4, 5)), Some(BusError::Fixed));
+    }
+    let no_i2c = Limits {
+        buses: Buses {
+            i2c0: None,
+            ..s3().buses
+        },
+        ..s3()
+    };
+    assert_eq!(fails(no_i2c, i2c(4, 5)), Some(BusError::NoBus(Bus::I2c0)));
+    // Above 255 is out of range whatever the GPIO count: a port hands the
+    // pin to a HAL as `u8`.
+    let wide = Limits {
+        gpio_count: 1000,
+        ..s3()
+    };
+    assert_eq!(
+        fails(wide, spi(300, 2, 3)),
+        pin(Signal::Sck, 300, PinFault::OutOfRange)
+    );
+}
+
+#[test]
+fn a_bad_number_on_a_line_names_that_line() {
+    // Not `BadNumber`, which reads as a role's pin.
+    for (text, want) in [
+        ("@spi0=sck=1x mosi=2 miso=3\n", RolesError::BadBus),
+        ("@i2c0=sda=x scl=5\n", RolesError::BadBus),
+        (
+            "@display=ili9341 spi=0 cs=x dc=14 rst=15 rotation=90\n",
+            RolesError::BadDisplay,
+        ),
+    ] {
+        assert!(parse_text(text, &s3()).err() == Some(want), "{text}");
+    }
 }
 
 #[test]

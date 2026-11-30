@@ -423,9 +423,18 @@ scl = 5
   which does not move. The roles, the display entry and the touch entry are then checked against the
   pins in effect: a role may take a default pin the table moved a bus off, and may not take a pin it
   moved a bus to
-- A bad bus line discards the whole table like any bad entry: the firmware boots with no roles and the
-  default bus pins, and prints `wasmicon: bus entry is malformed or names a pin the bus cannot use,
-  no roles`. The CLI says which pin fails and why before anything is flashed
+- A bad bus line discards the whole table like any bad entry, a value that is not a number included:
+  the firmware boots with no roles and the default bus pins, and prints `wasmicon: bus entry is
+  malformed or names a pin the bus cannot use, no roles`. The roles and the bus pins come from one
+  check (`roles::Limits::settle`), so a port never opens a bus on pins its roles were not checked
+  against. The CLI runs the same check (`roles::Limits::with_buses`) and says which pin fails and why
+  before anything is flashed
+- The defaults are checked too: every profile's default bus pins must pass its own board's check, at
+  compile time (`profile::PROFILES`), since a port opens them without a table
+- A firmware built before the bus lines refuses the whole table (`roles format version not
+  supported`): it boots with no roles. `deploy` writes the slot without reading the firmware, so it
+  cannot tell; it prints a note under `buses:` to flash a firmware whose `wasmicon id` line says
+  `roles=v6` or later
 - Traces do not change: a host call names only the bus `index`, never its pins (§9)
 
 The mapping from role names to GPIO numbers that `board.pin-by-role` (§7) answers from (the **wiring table**)

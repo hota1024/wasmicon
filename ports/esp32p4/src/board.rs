@@ -33,7 +33,7 @@ use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_port::fmt::Buf;
-use wasmicon_port::roles::{BusPins, Wiring};
+use wasmicon_port::roles::BusPins;
 use wasmicon_port::serial::{LineKind, Serial};
 use wasmicon_port::{Board, BoardResult, Rect};
 
@@ -118,12 +118,6 @@ const _: () = {
 // No `spi.bus` index 1 here, so no bus pin stays fixed.
 const _: () = assert!(crate::PROFILE.fixed_bus_pins.is_empty());
 
-/// A checked bus pin as the `esp-hal` pin number. `BusPins` holds only
-/// GPIOs below `NUM_GPIO`, so this never fails in practice.
-fn gpio_u8(n: u32) -> BoardResult<u8> {
-    u8::try_from(n).map_err(|_| ErrorCode::Unsupported)
-}
-
 /// An ESP32-P4 board.
 pub struct EspBoard<S: Serial> {
     serial: S,
@@ -179,7 +173,7 @@ impl<S: Serial> EspBoard<S> {
             assets_base,
             spi: None,
             i2c: None,
-            buses: crate::LIMITS.bus_pins(&Wiring::EMPTY),
+            buses: crate::LIMITS.default_bus_pins(),
             tab5: Tab5State::None,
             tab5_touch: false,
         }
@@ -618,13 +612,13 @@ impl<S: Serial> Board for EspBoard<S> {
                 I2C_TIMEOUT_MS,
             )));
 
-        let pins = self.buses.i2c0().ok_or(ErrorCode::Unsupported)?;
-        let (sda, scl) = (gpio_u8(pins.sda)?, gpio_u8(pins.scl)?);
-        // SAFETY: by the contracts of EspBoard::new and set_bus_pins, only
-        // this board touches I2C0 and the pins in self.buses, which
-        // `roles::Limits::bus_pins` checked to exist on the chip and to be
-        // neither reserved nor shared with SPI. self.i2c was set to None
-        // above, so no two drivers refer to the same peripheral at once.
+        let [sda, scl] = self.buses.i2c0_u8().ok_or(ErrorCode::Unsupported)?;
+        // SAFETY: by the contracts of EspBoard::new and set_bus_pins, only this
+        // board touches I2C0 and the pins in self.buses, which
+        // `roles::Limits::check_buses` checked (the defaults at compile time,
+        // `profile::PROFILES`) to exist on the chip and to be neither reserved
+        // nor shared with SPI. self.i2c was set to None above, so no two
+        // drivers refer to the same peripheral at once.
         let (i2c0, sda, scl) = unsafe { (I2C0::steal(), AnyPin::steal(sda), AnyPin::steal(scl)) };
         // `with_sda` / `with_scl` apply open drain and the internal pull-up.
         // The module docs of `ports/esp32s3` say why an external 10 kOhm is
@@ -720,14 +714,13 @@ impl<S: Serial> Board for EspBoard<S> {
                 SpiMode::Mode3 => HalSpiMode::_3,
             });
 
-        let pins = self.buses.spi0().ok_or(ErrorCode::Unsupported)?;
-        let (sck, mosi, miso) = (gpio_u8(pins.sck)?, gpio_u8(pins.mosi)?, gpio_u8(pins.miso)?);
-        // SAFETY: by the contracts of EspBoard::new and set_bus_pins, only
-        // this board touches SPI2 and the pins in self.buses, which
-        // `roles::Limits::bus_pins` checked to exist on the chip and to be
-        // neither reserved nor shared with I2C. self.spi was set to None
-        // above, so no two drivers refer to the same peripheral or pins at
-        // once.
+        let [sck, mosi, miso] = self.buses.spi0_u8().ok_or(ErrorCode::Unsupported)?;
+        // SAFETY: by the contracts of EspBoard::new and set_bus_pins, only this
+        // board touches SPI2 and the pins in self.buses, which
+        // `roles::Limits::check_buses` checked (the defaults at compile time,
+        // `profile::PROFILES`) to exist on the chip and to be neither reserved
+        // nor shared with I2C. self.spi was set to None above, so no two
+        // drivers refer to the same peripheral or pins at once.
         let (spi2, sck, mosi, miso) = unsafe {
             (
                 SPI2::steal(),

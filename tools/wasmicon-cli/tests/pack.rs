@@ -242,7 +242,7 @@ fn the_deploy_image_carries_the_app_and_the_wiring() {
     };
     let moved_limits = limits
         .with_buses(&buses)
-        .unwrap_or_else(|e| panic!("{}", e.reason()));
+        .unwrap_or_else(|e| panic!("{e:?}"));
     let moved = Wiring {
         roles: roles::from_table(&[("status-led", 4)], &moved_limits)
             .unwrap_or_else(|e| panic!("{}", e.reason())),
@@ -254,12 +254,10 @@ fn the_deploy_image_carries_the_app_and_the_wiring() {
     assert_eq!(u16::from_le_bytes([flash[at + 4], flash[at + 5]]), 6);
     let back = roles::parse(&flash[at..], &limits).unwrap_or_else(|e| panic!("{}", e.reason()));
     assert_eq!(back.roles.get(b"status-led"), Some(4));
-    assert_eq!(limits.bus_pins(&back).i2c0(), buses.i2c0);
+    let pins = limits.bus_pins(&back).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(pins.i2c0(), buses.i2c0);
     assert_eq!(
-        limits
-            .bus_pins(&back)
-            .spi0()
-            .map(|s| (s.sck, s.mosi, s.miso)),
+        pins.spi0().map(|s| (s.sck, s.mosi, s.miso)),
         Some((18, 19, 16)),
         "SPI0 keeps its defaults"
     );
