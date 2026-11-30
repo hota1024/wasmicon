@@ -33,6 +33,8 @@ Commands:
     trace diff <a> <b>       compare the traces in two serial captures
     trace replay <log>       extract the I2C responses (or the touch reads) from a hardware trace
     doctor                   report which tools are installed
+    fw release-build <ver>   build a release's firmware files, from a source tree (CI)
+    fw manifest <dir> <ver>  write manifest.toml for the files fw release-build left (CI)
 
 Options for new:
     --lang <rust|as>         language (default: rust)
@@ -167,6 +169,7 @@ fn dispatch() -> Result<bool> {
             AssetsCmd::Write(o) => assets::write(&o),
         },
         "doctor" => doctor::run(),
+        "fw" => fw_cmd(args),
         other if other.starts_with('-') => {
             bail!("unknown option `{other}`\n\n{USAGE}")
         }
@@ -692,6 +695,58 @@ fn parse_assets(mut args: impl Iterator<Item = String>) -> Result<AssetsCmd> {
             ser,
         })
     })
+}
+
+/// `wasmicon fw ...` (docs/firmware-manager.md §11).
+fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
+    let sub = args
+        .next()
+        .context("fw needs a subcommand: release-build or manifest")?;
+    match sub.as_str() {
+        "-h" | "--help" => help(),
+        "release-build" => {
+            let mut version = None;
+            let mut board = None;
+            let mut source = PathBuf::from(".");
+            let mut out = PathBuf::from("dist");
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--board" => board = Some(args.next().context("--board needs a value")?),
+                    "--source" => {
+                        source = PathBuf::from(args.next().context("--source needs a value")?);
+                    }
+                    "-o" => out = PathBuf::from(args.next().context("-o needs a value")?),
+                    other if other.starts_with('-') => {
+                        bail!("unknown option `{other}`\n\n{USAGE}")
+                    }
+                    other if version.is_none() => version = Some(other.to_string()),
+                    other => bail!("unexpected argument `{other}`"),
+                }
+            }
+            wasmicon_cli::fw::release_build(&wasmicon_cli::fw::ReleaseBuild {
+                version: version.context("fw release-build needs the release version")?,
+                board,
+                source,
+                out,
+            })
+        }
+        "manifest" => {
+            let dir = PathBuf::from(args.next().context("fw manifest needs the directory")?);
+            let version = args.next().context("fw manifest needs the version")?;
+            if let Some(extra) = args.next() {
+                bail!("unexpected argument `{extra}`");
+            }
+            let m = wasmicon_cli::fw::manifest::write(&dir, &version)?;
+            println!(
+                "{}  {} builds of {}",
+                dir.join("manifest.toml").display(),
+                m.builds.len(),
+                m.version
+            );
+            Ok(true)
+        }
+        other => bail!("unknown fw subcommand `{other}` (release-build or manifest)"),
+    }
 }
 
 fn help() -> ! {

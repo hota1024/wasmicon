@@ -1,0 +1,342 @@
+//! `wasmicon fw`: the firmware manager (docs/firmware-manager.md,
+//! docs/decisions.md A-15).
+//!
+//! This module names firmware builds and builds them from a source tree;
+//! `fw::manifest` describes a set of builds.
+//!
+//! A build is one board profile in one variant (`trace` / `notrace`, each
+//! with or without `jit`). Its ID is `<version>/<profile>/<variant>`, the
+//! same string the firmware carries in flash (`<profile>/<variant>` and the
+//! build name, `ports/common/build/git.rs`).
+
+pub mod manifest;
+
+use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use wasmicon_port::profile::{self, Flasher, Profile};
+
+/// The trace and JIT features of a build.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Variant {
+    pub trace: bool,
+    pub jit: bool,
+}
+
+impl Variant {
+    /// Every variant a release ships (docs/TODO.md §8-11).
+    pub const ALL: [Variant; 4] = [
+        Variant {
+            trace: true,
+            jit: false,
+        },
+        Variant {
+            trace: true,
+            jit: true,
+        },
+        Variant {
+            trace: false,
+            jit: false,
+        },
+        Variant {
+            trace: false,
+            jit: true,
+        },
+    ];
+
+    /// `trace`, `trace+jit`, `notrace` or `notrace+jit`: the form in build
+    /// IDs and in the firmware's `WASMICON_ID`.
+    #[must_use]
+    pub fn name(self) -> String {
+        let trace = if self.trace { "trace" } else { "notrace" };
+        let jit = if self.jit { "+jit" } else { "" };
+        format!("{trace}{jit}")
+    }
+
+    /// Reads `name`'s form.
+    ///
+    /// # Errors
+    /// When `s` is not one of the four.
+    pub fn parse(s: &str) -> Result<Variant> {
+        Variant::ALL
+            .into_iter()
+            .find(|v| v.name() == s)
+            .with_context(|| {
+                format!("unknown variant `{s}` (trace, trace+jit, notrace or notrace+jit)")
+            })
+    }
+
+    /// The port features that give this variant (with `--no-default-features`).
+    #[must_use]
+    pub fn features(self) -> Vec<&'static str> {
+        let mut f = Vec::new();
+        if self.trace {
+            f.push("trace");
+        }
+        if self.jit {
+            f.push("jit");
+        }
+        f
+    }
+}
+
+/// Where a profile's firmware is built: the port directory under `ports/`
+/// and the feature that selects the profile, if it is a variant of the
+/// port's default one.
+#[must_use]
+pub fn port_of(p: &Profile) -> (&'static str, Option<&'static str>) {
+    match p.name {
+        "esp32s3-psram" => ("esp32s3", Some("psram")),
+        "esp32s3-lcd2" => ("esp32s3", Some("lcd2")),
+        "esp32p4-psram" => ("esp32p4", Some("psram")),
+        name => (name, None),
+    }
+}
+
+/// The profiles that have a firmware (every one but the host mock).
+pub fn firmware_profiles() -> impl Iterator<Item = &'static Profile> {
+    profile::PROFILES
+        .iter()
+        .copied()
+        .filter(|p| p.slot.is_some())
+}
+
+/// A build's ID: `<version>/<profile>/<variant>`.
+#[must_use]
+pub fn build_id(version: &str, p: &Profile, v: Variant) -> String {
+    format!("{version}/{}/{}", p.name, v.name())
+}
+
+/// The file name a release gives a build. Release asset names keep to
+/// `[A-Za-z0-9._-]`, so the variant's `+` becomes `-`.
+#[must_use]
+pub fn file_name(version: &str, p: &Profile, v: Variant) -> String {
+    format!(
+        "wasmicon-{}-{}-{version}.elf",
+        p.name,
+        v.name().replace('+', "-")
+    )
+}
+
+/// The cargo invocation that builds `p` in variant `v` from the source tree
+/// `source`, as an argv (the ESP32-S3 goes through its wrapper,
+/// docs/decisions.md P-10).
+#[must_use]
+pub fn build_argv(p: &Profile, v: Variant) -> (String, Vec<String>) {
+    let (dir, feature) = port_of(p);
+    let mut features: Vec<&str> = v.features();
+    features.extend(feature);
+    let mut args = vec![
+        "build".to_string(),
+        "--release".to_string(),
+        "--no-default-features".to_string(),
+    ];
+    if !features.is_empty() {
+        args.push("--features".to_string());
+        args.push(features.join(","));
+    }
+    if dir == "esp32s3" {
+        let mut argv = vec!["ports/esp32s3/build.sh".to_string()];
+        argv.extend(args);
+        ("sh".to_string(), argv)
+    } else {
+        ("cargo".to_string(), args)
+    }
+}
+
+/// The ELF a port's build leaves, from the target in its
+/// `.cargo/config.toml`.
+///
+/// # Errors
+/// When the config cannot be read or names no target.
+pub fn elf_path(source: &Path, p: &Profile) -> Result<PathBuf> {
+    let (dir, _) = port_of(p);
+    let port = source.join("ports").join(dir);
+    let config = std::fs::read_to_string(port.join(".cargo/config.toml"))
+        .with_context(|| format!("cannot read ports/{dir}/.cargo/config.toml"))?;
+    let target = config
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("target = \""))
+        .map(|t| t.trim_end_matches('"'))
+        .with_context(|| format!("ports/{dir}/.cargo/config.toml names no target"))?;
+    Ok(port
+        .join("target")
+        .join(target)
+        .join("release")
+        .join(format!("wasmicon-{dir}")))
+}
+
+/// The package version of a port, from its `Cargo.toml`.
+///
+/// # Errors
+/// When the file cannot be read or has no version.
+pub fn port_version(source: &Path, p: &Profile) -> Result<String> {
+    let (dir, _) = port_of(p);
+    let text = std::fs::read_to_string(source.join("ports").join(dir).join("Cargo.toml"))
+        .with_context(|| format!("cannot read ports/{dir}/Cargo.toml"))?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("version = \""))
+        .map(|v| v.trim_end_matches('"').to_string())
+        .with_context(|| format!("ports/{dir}/Cargo.toml has no version"))
+}
+
+/// Where a firmware image starts in flash on the ESP chips, the start of the
+/// `factory` partition (docs/firmware-manager.md §10).
+pub const ESP_IMAGE_AT: u32 = 0x1_0000;
+
+/// The size of the image espflash writes for `elf`, from `espflash
+/// save-image`, as `tools/flash-esp.sh` measures it.
+///
+/// # Errors
+/// When espflash cannot be run or fails.
+pub fn esp_image_len(chip: &str, elf: &Path) -> Result<u64> {
+    let dir = std::env::temp_dir().join(format!("wasmicon-fw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let bin = dir.join("app.bin");
+    let out = Command::new("espflash")
+        .args(["save-image", "--chip", chip])
+        .arg(elf)
+        .arg(&bin)
+        .output()
+        .context("cannot start espflash (run `wasmicon doctor`)")?;
+    if !out.status.success() {
+        bail!(
+            "espflash save-image failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let len = std::fs::metadata(&bin)?.len();
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(len)
+}
+
+/// Refuses a firmware that would reach the app slot
+/// (docs/firmware-manager.md §10). The Pico ports fail at link time
+/// already; on the ESP chips the image espflash writes is measured.
+///
+/// # Errors
+/// When the image does not fit, or espflash cannot measure it.
+pub fn check_fits(p: &Profile, elf: &Path) -> Result<()> {
+    let Some(slot) = p.slot else {
+        bail!("{} has no firmware", p.name);
+    };
+    if let Flasher::Espflash { chip } = slot.flasher {
+        let len = esp_image_len(chip, elf)?;
+        let room = u64::from(slot.offset - ESP_IMAGE_AT);
+        if len > room {
+            bail!(
+                "the {} firmware image is {len} B; from {ESP_IMAGE_AT:#x} it reaches the app slot \
+                 at {:#x} (at most {room} B fit)",
+                p.name,
+                slot.offset
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `git describe` of the source tree, as the firmware embeds it.
+#[must_use]
+pub fn git_describe(source: &Path) -> String {
+    Command::new("git")
+        .args(["describe", "--always", "--dirty", "--abbrev=7"])
+        .current_dir(source)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map_or_else(
+            || "unknown".to_string(),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        )
+}
+
+/// The hex SHA-256 of a file.
+///
+/// # Errors
+/// When the file cannot be read.
+pub fn sha256_file(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read `{}`", path.display()))?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+/// Options of `fw release-build`.
+pub struct ReleaseBuild {
+    /// The release version; every port's package version must equal it.
+    pub version: String,
+    /// The profiles to build (`None` = every one with a firmware).
+    pub board: Option<String>,
+    /// The repository to build from.
+    pub source: PathBuf,
+    /// Where the files and their manifest entries go.
+    pub out: PathBuf,
+}
+
+/// Builds the release files of one profile, or of every profile: four
+/// variants each, with the release version as the build name, each checked
+/// against the app slot and described by a fragment that `fw manifest`
+/// gathers (`<file>.toml`).
+///
+/// # Errors
+/// When a port's version differs from the release's, a build fails, or an
+/// image does not fit.
+pub fn release_build(opts: &ReleaseBuild) -> Result<bool> {
+    let profiles: Vec<&'static Profile> = match &opts.board {
+        Some(name) => vec![crate::pack::resolve_board(name)?],
+        None => firmware_profiles().collect(),
+    };
+    std::fs::create_dir_all(&opts.out)
+        .with_context(|| format!("cannot create `{}`", opts.out.display()))?;
+    let git = git_describe(&opts.source);
+    for p in profiles {
+        let have = port_version(&opts.source, p)?;
+        if have != opts.version {
+            bail!(
+                "ports/{}/Cargo.toml is version {have}, not the release's {} \
+                 (one version for every port, docs/TODO.md §8-3)",
+                port_of(p).0,
+                opts.version
+            );
+        }
+        for v in Variant::ALL {
+            let id = build_id(&opts.version, p, v);
+            let (cmd, args) = build_argv(p, v);
+            let dir = if cmd == "sh" {
+                opts.source.clone()
+            } else {
+                opts.source.join("ports").join(port_of(p).0)
+            };
+            eprintln!("-> {id}: {cmd} {}", args.join(" "));
+            let ok = Command::new(&cmd)
+                .args(&args)
+                .current_dir(&dir)
+                .env("WASMICON_BUILD", &opts.version)
+                .status()
+                .with_context(|| format!("cannot start {cmd}"))?
+                .success();
+            if !ok {
+                bail!("the build of {id} failed");
+            }
+            let elf = elf_path(&opts.source, p)?;
+            check_fits(p, &elf)?;
+            let name = file_name(&opts.version, p, v);
+            let dest = opts.out.join(&name);
+            std::fs::copy(&elf, &dest)
+                .with_context(|| format!("cannot copy `{}`", elf.display()))?;
+            let entry = manifest::Entry {
+                id,
+                profile: p.name.to_string(),
+                variant: v.name(),
+                file: name.clone(),
+                sha256: sha256_file(&dest)?,
+                size: std::fs::metadata(&dest)?.len(),
+                git: git.clone(),
+            };
+            let frag = opts.out.join(format!("{name}.toml"));
+            std::fs::write(&frag, toml::to_string(&entry)?)
+                .with_context(|| format!("cannot write `{}`", frag.display()))?;
+        }
+    }
+    Ok(true)
+}

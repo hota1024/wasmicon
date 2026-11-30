@@ -57,3 +57,22 @@ fn every_flashed_board_checks_its_firmware_against_its_slot() {
         }
     }
 }
+
+/// The `version = "..."` line of a manifest's `[package]`, or of the root
+/// `[workspace.package]`.
+fn package_version(toml: &str) -> Option<String> {
+    toml.lines()
+        .find_map(|l| l.strip_prefix("version = \""))
+        .map(|v| v.trim_end_matches('"').to_string())
+}
+
+#[test]
+fn every_port_has_the_workspace_version() {
+    // One version for every port (docs/TODO.md §8-3): the release job builds
+    // all of them under one tag and compares each to it.
+    let want = package_version(&read("Cargo.toml")).expect("workspace version");
+    for port in ["rp2040", "rp2350", "esp32s3", "esp32c5", "esp32p4"] {
+        let got = package_version(&read(&format!("ports/{port}/Cargo.toml")));
+        assert_eq!(got.as_deref(), Some(want.as_str()), "ports/{port}");
+    }
+}
