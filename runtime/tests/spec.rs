@@ -163,13 +163,17 @@ fn repo_root() -> PathBuf {
 }
 
 /// Converts a `.wast` to JSON plus `.wasm` files and returns `(json, wasm directory)`.
-fn convert(root: &Path, wast: &str) -> Option<(serde_json::Value, PathBuf)> {
+///
+/// `tier` names the output directory. The two suites run as parallel tests
+/// and would otherwise rewrite each other's files while reading them.
+fn convert(root: &Path, wast: &str, tier: &str) -> Option<(serde_json::Value, PathBuf)> {
     let src = root.join("third_party/testsuite").join(wast);
     if !src.exists() {
         return None;
     }
     let out_dir = root
         .join("target/spec")
+        .join(tier)
         .join(wast.trim_end_matches(".wast"));
     std::fs::create_dir_all(&out_dir).ok()?;
     let json_path = out_dir.join("cmds.json");
@@ -573,7 +577,8 @@ fn check(
 
 /// Runs the commands of one file. Failures are pushed onto `tally.failures`.
 fn run_file(root: &Path, wast: &str, tally: &mut Tally) {
-    let Some((json, dir)) = convert(root, wast) else {
+    let tier = if tally.jit { "jit" } else { "interp" };
+    let Some((json, dir)) = convert(root, wast, tier) else {
         tally.failures.push(format!(
             "{wast}: cannot convert (not fetched, or syntax outside the subset)"
         ));
