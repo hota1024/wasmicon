@@ -298,3 +298,40 @@ fn a_build_id_is_checked_before_anything_runs() {
     assert!(fw::parse_id("0.3.1/rp2350").is_err());
     assert!(fw::parse_id("../x/rp2350/trace").is_err());
 }
+
+#[test]
+fn the_board_s_build_is_read_from_an_esp_image_head() {
+    use wasmicon_cli::fw::current;
+    let mut head = vec![0u8; current::ESP_HEAD_LEN];
+    head[0] = 0xE9;
+    head[0x20..0x24].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
+    head[0x30..0x35].copy_from_slice(b"0.3.1");
+    head[0x50..0x63].copy_from_slice(b"esp32c5/notrace+jit");
+    let pair = current::parse_esp_head(&head).expect("parses");
+    assert_eq!(
+        current::build_id(pair).expect("a build ID"),
+        "0.3.1/esp32c5/notrace+jit"
+    );
+    // A firmware from before the build ID names its package instead.
+    head[0x50..0x63].fill(0);
+    head[0x50..0x60].copy_from_slice(b"wasmicon-esp32c5");
+    let pair = current::parse_esp_head(&head).expect("parses");
+    let e = current::build_id(pair).expect_err("no build ID");
+    assert!(format!("{e:#}").contains("predates `fw`"), "{e:#}");
+    // Erased flash.
+    assert!(current::parse_esp_head(&[0xff; current::ESP_HEAD_LEN]).is_err());
+}
+
+#[test]
+fn the_board_s_build_is_read_from_picotool_info() {
+    use wasmicon_cli::fw::current;
+    // The shape of `picotool info` (2.x) for a wasmicon firmware.
+    let text = "Program Information\n name:                rp2350/trace+jit\n \
+                version:             0.3.1\n binary start:        0x10000000\n";
+    let pair = current::parse_picotool_info(text).expect("parses");
+    assert_eq!(
+        current::build_id(pair).expect("a build ID"),
+        "0.3.1/rp2350/trace+jit"
+    );
+    assert!(current::parse_picotool_info("Program Information\n none\n").is_err());
+}

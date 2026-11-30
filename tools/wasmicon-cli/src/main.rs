@@ -36,6 +36,7 @@ Commands:
     fw install <ver>         download a release's firmware for a board (see below)
     fw list                  the firmware builds installed on this machine
     fw flash <build>         flash an installed build (the only command that writes firmware)
+    fw current               read the build on the board, with no firmware running
     fw release-build <ver>   build a release's firmware files, from a source tree (CI)
     fw manifest <dir> <ver>  write manifest.toml for the files fw release-build left (CI)
 
@@ -75,7 +76,8 @@ Options for fw install:
     --variant <v>            trace, trace+jit, notrace, notrace+jit or all
                              (default: trace, or trace+jit with [runtime] jit)
 
-Options for fw flash:
+Options for fw flash and fw current:
+    --board <name>           (fw current) the board (default: [defaults] board in wasmicon.toml)
     --port <dev>             serial port of an espflash board
     --ser <serial>           USB serial number of a Pico
 
@@ -711,9 +713,9 @@ fn parse_assets(mut args: impl Iterator<Item = String>) -> Result<AssetsCmd> {
 
 /// `wasmicon fw ...` (docs/firmware-manager.md §11).
 fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
-    let sub = args
-        .next()
-        .context("fw needs a subcommand: install, list, flash, release-build or manifest")?;
+    let sub = args.next().context(
+        "fw needs a subcommand: install, list, flash, current, release-build or manifest",
+    )?;
     match sub.as_str() {
         "-h" | "--help" => help(),
         "install" => {
@@ -755,6 +757,44 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 println!("installed {}  ({} B)", b.entry.id, b.entry.size);
             }
             println!("  flash with: wasmicon fw flash {}", ids[0]);
+            Ok(true)
+        }
+        "current" => {
+            let mut board = None;
+            let mut port = None;
+            let mut ser = None;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--board" => board = Some(args.next().context("--board needs a value")?),
+                    "--port" => {
+                        port = Some(PathBuf::from(args.next().context("--port needs a value")?));
+                    }
+                    "--ser" => ser = Some(args.next().context("--ser needs a value")?),
+                    other => bail!("unknown option `{other}`\n\n{USAGE}"),
+                }
+            }
+            let board = match board {
+                Some(b) => b,
+                None => find_manifest()?
+                    .and_then(|m| m.default_board)
+                    .context("no board: pass --board or set [defaults] board in wasmicon.toml")?,
+            };
+            let id = wasmicon_cli::fw::current::read(&wasmicon_cli::fw::current::Current {
+                board: pack::resolve_board(&board)?,
+                port,
+                ser,
+            })?;
+            let (version, ..) = wasmicon_cli::fw::parse_id(&id)?;
+            let installed =
+                wasmicon_cli::fw::store::manifest(&version)?.is_some_and(|m| m.find(&id).is_some());
+            println!(
+                "{id}{}",
+                if installed {
+                    ""
+                } else {
+                    "  (not installed on this machine)"
+                }
+            );
             Ok(true)
         }
         "list" => {
@@ -840,7 +880,7 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             Ok(true)
         }
         other => bail!(
-            "unknown fw subcommand `{other}` (install, list, flash, release-build or manifest)"
+            "unknown fw subcommand `{other}` (install, list, flash, current, release-build or manifest)"
         ),
     }
 }
