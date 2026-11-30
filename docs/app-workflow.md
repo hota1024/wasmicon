@@ -1292,6 +1292,13 @@ rx = 18
 # `jit` feature; one without it interprets. Default false
 [runtime]
 jit = true
+
+# The release this project runs on (docs/firmware-manager.md §5). Optional. With it,
+# deploy reads the board's build and writes nothing when it is another one, and check
+# judges against that build's limits; fw install / fw flash without arguments take it.
+# variant is notrace (default, docs/decisions.md A-20) or trace; [runtime] jit adds +jit
+[firmware]
+version = "0.1.0"
 ```
 
 #### Sources of truth
@@ -1301,6 +1308,7 @@ jit = true
 | Required role names (`requirements.pin-roles`) | **The toml.** A property of the app | The source itself |
 | Role -> GPIO | **The toml** (`deploy` writes it to the config slot; §3.9) | The source itself. The device only reads it |
 | Interpreter or JIT (`[runtime] jit`) | **The toml** (`deploy` sets the flag in the app slot header; §3.4). A property of the app: the same on every board | The source itself |
+| The firmware release (`[firmware]`) | **The toml** (`deploy` checks the board's build against it; docs/firmware-manager.md §5) | The board, which only reports its build |
 | Bus pins | **The toml** when it has `[board.<name>.spi.0]` / `[board.<name>.i2c.0]`, the firmware's defaults (docs/abi-spec.md §8) otherwise | The source itself where present. The device only reads it |
 | The guest's UART pins | **The toml** (`[board.<name>.uart.1]`); there is no default | The source itself. The device only reads it |
 | Asset name -> file (`[assets]`) | **The toml** (`assets write` writes the slot from it; §3.10). What the app can open on a device is exactly this table, so there is no separate declaration | The source itself. `check` reports a missing file and a slot it does not fit |

@@ -138,8 +138,12 @@ variant = "notrace"   # default (docs/decisions.md A-20)
   take the `+jit` variant for such a project, and `deploy` checks for it (§6).
 - The board profile is not written here; it is the board `deploy` targets.
 - With a pin, `deploy` reads the board's build ID (§6) before writing anything. If
-  it differs, `deploy` stops and names `wasmicon fw flash` as the fix
-  (docs/TODO.md §8-5 asks whether to stop or to warn).
+  it differs, or cannot be read, `deploy` stops and names `wasmicon fw flash` as the
+  fix (docs/TODO.md §8-5). Without a pin or `[runtime] jit`, `deploy` reads nothing
+  and behaves as before (implemented 2026-11-30, `deploy::gate`).
+- **A hand build reads as the release of its version** (`0.1.0/esp32s3/notrace` built
+  from the source tree carries the same ID as the release), so a pin cannot tell them
+  apart; docs/TODO.md §8-13.
 - **Pins name releases.** A local build exists only on the machine that built it, so
   a pin on it cannot be reproduced elsewhere. Whether a project may pin a local build,
   and how a teammate gets the same firmware, is docs/TODO.md §8-4.
