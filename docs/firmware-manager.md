@@ -266,23 +266,23 @@ So:
 | `fw current [--port <path> \| --ser <serial>]` | The project's pin and the board's build ID (§6), side by side |
 | `fw uninstall <build>` | Removes a build from this machine |
 
-Installed firmware lives in the user's data directory, keyed by build ID
-(docs/TODO.md §8-7):
+Installed firmware lives in `~/.wasmicon/firmware/`, one directory per release laid out
+as the release is (docs/TODO.md §8-7; `WASMICON_HOME` replaces `~/.wasmicon`):
 
 ```
 ~/.wasmicon/firmware/
   0.3.1/
     manifest.toml
-    esp32s3/trace/wasmicon-esp32s3.<ext>
-    esp32s3/trace+jit/wasmicon-esp32s3.<ext>
-    esp32s3/notrace/wasmicon-esp32s3.<ext>
-    rp2350/trace/wasmicon-rp2350.uf2
-  0.3.1+local.5c1e0a/
-    manifest.toml
-    esp32s3/trace/wasmicon-esp32s3.<ext>
+    wasmicon-esp32s3-trace-0.3.1.elf
+    wasmicon-esp32s3-trace-jit-0.3.1.elf
+    wasmicon-rp2350-trace-0.3.1.elf
 ```
 
-`<ext>` depends on §8-8 (an ELF for `espflash flash`, or a merged image).
+Every release file is an ELF: the ESP ones by §8-8, and the Pico ones too, because
+`picotool load` takes an ELF and keeps the binary info `fw current` reads, and the CI
+runner has no picotool to make a UF2 (an adopted default, docs/TODO.md §8). A file name
+writes the variant's `+` as `-`, which release asset names need; the build ID keeps
+it.
 
 **What adopting this changed in docs/app-workflow.md** (docs/TODO.md §8-1, done on
 2026-11-30):
