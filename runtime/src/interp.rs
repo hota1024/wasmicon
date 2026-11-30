@@ -302,6 +302,7 @@ pub fn invoke(
         return Ok(());
     }
 
+    #[cfg(feature = "jit")]
     if let Some(jit) = inst.jit {
         let n = ty.result_count();
         crate::jit::invoke(inst, jit, resolver, stack, frames, peak, func, args.len())?;

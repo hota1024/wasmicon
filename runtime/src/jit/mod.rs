@@ -25,20 +25,51 @@
 //! frame_slots`), then the operand stack (`frame_slots + height`). Two slots
 //! share a word as `a | b << 16`. Numeric and memory instructions keep their
 //! Wasm opcode as `op`.
+//!
+//! # The `jit` feature
+//!
+//! Without it, `compile` and `exec` are left out (about 34 KB of firmware
+//! text), `compile` always fails and `AVAILABLE` is false. The types stay,
+//! so a port reads the app's request the same way with or without the tier
+//! and interprets when the tier is not built in.
 
+// Without the feature, the layout below is only kept for its documentation.
+#![cfg_attr(not(feature = "jit"), allow(dead_code))]
+
+#[cfg(feature = "jit")]
 mod compile;
+#[cfg(feature = "jit")]
 mod exec;
 
+#[cfg(feature = "jit")]
 pub use compile::compile;
+#[cfg(feature = "jit")]
 pub(crate) use exec::invoke;
+
+/// Whether this build carries the JIT tier (the `jit` feature).
+pub const AVAILABLE: bool = cfg!(feature = "jit");
+
+/// Without the `jit` feature: the tier is not built in.
+///
+/// # Errors
+/// Always `Unsupported`.
+#[cfg(not(feature = "jit"))]
+pub fn compile<'a>(
+    _m: &crate::Module<'_, '_>,
+    _v: &crate::validate::Validated<'_>,
+    _arena: &mut crate::Arena<'a>,
+    _scratch: &mut crate::Arena<'_>,
+) -> crate::Result<Compiled<'a>> {
+    Err(crate::Error::Unsupported("JIT tier not built in"))
+}
 
 /// Compiled code of every defined function of one module.
 #[derive(Clone, Copy)]
 pub struct Compiled<'a> {
     /// Every function's code, one after another.
-    pub code: &'a [u32],
+    pub(crate) code: &'a [u32],
     /// Start of each defined function in `code`, in function order.
-    pub entry: &'a [u32],
+    pub(crate) entry: &'a [u32],
 }
 
 impl Compiled<'_> {

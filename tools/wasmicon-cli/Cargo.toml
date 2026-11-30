@@ -15,8 +15,9 @@ path = "src/main.rs"
 [dependencies]
 # The check runs the real runtime (docs/app-workflow.md §4.3). An external
 # validator such as wasm-tools sees neither the exact import table nor the
-# per-board Config.
-wasmicon-core.workspace = true
+# per-board Config. With the JIT tier, `check` also compiles a `[runtime] jit`
+# app in each board's arena (docs/decisions.md A-14).
+wasmicon-core = { workspace = true, features = ["jit"] }
 wasmicon-port.workspace = true
 # run calls the host port as a library (the crate stays; docs/app-workflow.md §4.2).
 wasmicon-host = { path = "../../ports/host" }
