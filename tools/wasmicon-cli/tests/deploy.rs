@@ -76,6 +76,7 @@ fn opts(path: PathBuf, board: Option<&str>) -> deploy::Options {
         flash_baud: None,
         idle: None,
         timeout: None,
+        ser: None,
     }
 }
 
@@ -270,7 +271,7 @@ fn picotool_loads_the_uf2_file_and_leaves_the_start_to_a_reboot() {
     // `-x` cannot start an app from a UF2 without an executable image, so
     // the board stays in BOOTSEL and `picotool reboot` starts it once.
     assert_eq!(
-        deploy::picotool_load_uf2_args("app.uf2"),
+        deploy::picotool_load_uf2_args("app.uf2", None),
         ["load", "app.uf2", "-t", "uf2", "-F"]
     );
 }
@@ -332,6 +333,7 @@ fn mode_opts(no_run: bool, monitor: bool) -> deploy::Options {
         flash_baud: None,
         idle: None,
         timeout: None,
+        ser: None,
     }
 }
 
@@ -363,7 +365,7 @@ fn picotool_starts_the_app_once_or_not_at_all() {
     // was in BOOTSEL; `-F` leaves either in BOOTSEL. A separate
     // `picotool reboot` after `-f` would start the app twice, and a
     // `--monitor` capture would hold two runs.
-    let run = deploy::picotool_load_args("app.bin", 0x1010_0000, false);
+    let run = deploy::picotool_load_args("app.bin", 0x1010_0000, false, None);
     assert_eq!(
         run,
         [
@@ -377,7 +379,7 @@ fn picotool_starts_the_app_once_or_not_at_all() {
             "-x"
         ]
     );
-    let halt = deploy::picotool_load_args("app.bin", 0x1010_0000, true);
+    let halt = deploy::picotool_load_args("app.bin", 0x1010_0000, true, None);
     assert_eq!(
         halt,
         ["load", "app.bin", "-t", "bin", "-o", "0x10100000", "-F"]
@@ -516,4 +518,38 @@ fn the_bus_note_names_the_version_bus_lines_need() {
     };
     let want = format!("`roles=v{}` or later", w.version());
     assert!(deploy::BUS_FIRMWARE_NOTE.contains(&want), "{want}");
+}
+
+#[test]
+fn ser_picks_the_pico_for_every_picotool_call() {
+    // Two Picos connected: `--ser` names one, in BOOTSEL and running alike
+    // (docs/firmware-manager.md §2).
+    let ser = Some("E66164084319392A");
+    assert_eq!(
+        deploy::picotool_load_uf2_args("app.uf2", ser),
+        [
+            "load",
+            "app.uf2",
+            "-t",
+            "uf2",
+            "-F",
+            "--ser",
+            "E66164084319392A"
+        ]
+    );
+    let args = deploy::picotool_load_args("app.bin", 0x1010_0000, false, ser);
+    assert_eq!(args[args.len() - 2..], ["--ser", "E66164084319392A"]);
+}
+
+#[test]
+fn ser_is_refused_for_an_espflash_board() {
+    let dir = tmp("ser-esp");
+    let app = dir.join("blink.wasm");
+    std::fs::write(&app, build("blink-rs")).expect("cannot write");
+    let mut o = opts(app.clone(), Some("esp32s3"));
+    o.ser = Some("E66164084319392A".to_string());
+    assert!(refused(&o, "--ser on espflash").contains("--port"));
+    let mut o = opts(app, Some("rp2350"));
+    o.ser = Some("E66164084319392A".to_string());
+    prepared(&o);
 }

@@ -60,6 +60,8 @@ Options for deploy:
     --port <dev>             serial port (default: pick from /dev/cu.usb*)
     --flash-baud <n>         flashing speed for espflash boards
                              (default: espflash's, 115200 unless ESPFLASH_BAUD is set)
+    --ser <serial>           the Pico to write, by USB serial number (picotool boards;
+                             default: the one picotool finds)
     --idle <secs>            --monitor stops after this much silence (default: 3; 0 disables)
     --timeout <secs>         --monitor overall limit (default: none)
 
@@ -72,6 +74,8 @@ Options for assets write:
     --port <dev>             serial port (default: pick from /dev/cu.usb*)
     --flash-baud <n>         flashing speed for espflash boards
                              (default: espflash's, 115200 unless ESPFLASH_BAUD is set)
+    --ser <serial>           the Pico to write, by USB serial number (picotool boards;
+                             default: the one picotool finds)
 
 Options for monitor:
     --port <dev>             serial port (default: pick from /dev/cu.usb*; the
@@ -389,6 +393,7 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
     let mut out: Option<PathBuf> = None;
     let mut port: Option<PathBuf> = None;
     let mut flash_baud = None;
+    let mut ser = None;
     let mut idle = Some(monitor::DEFAULT_IDLE);
     let mut timeout = None;
     // The options that only shape the `--monitor` capture, by name.
@@ -398,6 +403,7 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--flash-baud" => flash_baud = Some(parse_flash_baud(args.next())?),
+            "--ser" => ser = Some(args.next().context("--ser needs a value")?),
             "--idle" => {
                 idle = parse_secs("--idle", args.next())?;
                 capture_only.push("--idle");
@@ -444,6 +450,7 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
         flash_baud,
         idle,
         timeout,
+        ser,
     })
 }
 
@@ -647,10 +654,12 @@ fn parse_assets(mut args: impl Iterator<Item = String>) -> Result<AssetsCmd> {
     let mut out: Option<PathBuf> = None;
     let mut port: Option<PathBuf> = None;
     let mut flash_baud = None;
+    let mut ser = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-h" | "--help" => help(),
             "--flash-baud" if sub == "write" => flash_baud = Some(parse_flash_baud(args.next())?),
+            "--ser" if sub == "write" => ser = Some(args.next().context("--ser needs a value")?),
             "--board" => board = Some(args.next().context("--board needs a value")?),
             "-o" if sub == "pack" => {
                 out = Some(PathBuf::from(args.next().context("-o needs a value")?));
@@ -680,6 +689,7 @@ fn parse_assets(mut args: impl Iterator<Item = String>) -> Result<AssetsCmd> {
             board,
             port,
             flash_baud,
+            ser,
         })
     })
 }
