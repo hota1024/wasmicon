@@ -509,9 +509,6 @@ comes back, expect "blink does not light" as the first outcome.
   - #5 keep `spi.transfer` in v0.1 -> kept (implemented)
 - [ ] **JIT tier: should a native ESP32-S3 tier be chosen per function?** (2026-11-16),
       recorded with the item in §4: whole-DOOM native code does not fit internal SRAM
-- [ ] **JIT tier: may `deploy` go on with a note for a `[runtime] jit` app?** (2026-11-30),
-      recorded with the item in §4: the CLI cannot read the board's firmware, so it cannot
-      stop only when the firmware lacks the JIT
 
 ### 2.1 Open questions from the SPI implementation (`/code-review xhigh` findings, 2026-09-26)
 
@@ -667,10 +664,11 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     - [ ] **Getting a JIT firmware from the CLI** (owner, 2026-11-30): waits for the
       firmware manager proposal (PR #14), which downloads release builds and builds
       local ones, with `jit` as one more build axis; `deploy` does not build or flash a
-      firmware itself. The owner asked `deploy` to stop and name the command when the
-      firmware lacks the JIT, but nothing reads the board's firmware yet, so `deploy` and
-      `pack` print how to build one and go on. **Owner: keep this note, or stop every JIT
-      deploy until the firmware can be read**
+      firmware itself. Nothing reads the board's firmware before flashing yet, so (owner,
+      2026-11-30) `deploy` and `pack` print the board's build command, and `deploy
+      --monitor` fails, with the same command, when the boot log has `this firmware has
+      none`. Once the firmware manager reads the firmware in the flasher session (its
+      §6), `deploy` should stop before writing instead
     - [x] **ESP32-S3 numbers** (2026-11-18, trace off, no PSRAM, bench-rs twice each; the
       two rounds differ by under 0.1%). Measured on this branch while the flag still went
       in the config slot; the compiler and executor have not changed since. Interpreter ->

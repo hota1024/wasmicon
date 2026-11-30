@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use wasmicon_cli::{deploy, manifest};
+use wasmicon_cli::{deploy, manifest, monitor};
 use wasmicon_port::slot;
 
 fn repo_root() -> PathBuf {
@@ -141,6 +141,57 @@ fn runtime_jit_sets_the_flag_in_the_app_slot_header() {
         assert_eq!(h.jit(), jit);
         assert_eq!(wasm.len(), plan.wasm_len);
     }
+}
+
+#[test]
+fn a_jit_app_on_a_firmware_without_the_tier_fails_the_capture() {
+    // `deploy` cannot read the firmware before flashing, so the boot log of
+    // `--monitor` decides (docs/decisions.md A-14).
+    let dir = tmp("jit-capture");
+    let app = dir.join("blink.wasm");
+    std::fs::write(&app, build("blink-rs")).expect("cannot write");
+    let manifest = dir.join("wasmicon.toml");
+    std::fs::write(&manifest, "version = 1\n[runtime]\njit = true\n").expect("cannot write");
+    let mut o = opts(app.clone(), Some("rp2350"));
+    o.manifest = Some(manifest::load(&manifest).expect("loads"));
+    let jit = prepared(&o);
+    let plain = prepared(&opts(app, Some("rp2350")));
+    let stats = |no_jit| monitor::Stats {
+        bytes: 100,
+        trace_lines: 3,
+        no_jit,
+        stopped: monitor::Stopped::Idle,
+    };
+    let judge =
+        |plan: &deploy::Plan, no_jit| deploy::judge_capture(plan, &stats(no_jit)).expect("judges");
+    assert!(
+        !judge(&jit, true),
+        "interpreted although the app asks for the JIT"
+    );
+    assert!(judge(&jit, false));
+    // An interpreted app never sees the line, and is not judged by it.
+    assert!(judge(&plain, true));
+}
+
+#[test]
+fn the_jit_build_command_names_the_port_and_its_variant() {
+    use wasmicon_port::profile;
+    assert_eq!(
+        deploy::jit_build_command(&profile::RP2350),
+        "cd ports/rp2350 && cargo build --release --features jit"
+    );
+    assert_eq!(
+        deploy::jit_build_command(&profile::ESP32S3_PSRAM),
+        "sh ports/esp32s3/build.sh build --release --features jit,psram"
+    );
+    assert_eq!(
+        deploy::jit_build_command(&profile::ESP32S3_LCD2),
+        "sh ports/esp32s3/build.sh build --release --features jit,lcd2"
+    );
+    assert_eq!(
+        deploy::jit_build_command(&profile::ESP32P4_PSRAM),
+        "cd ports/esp32p4 && cargo build --release --features jit,psram"
+    );
 }
 
 #[test]
