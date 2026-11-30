@@ -494,12 +494,16 @@ fn parse_pack(args: impl Iterator<Item = String>) -> Result<pack::Options> {
     let path = path.context("pass the .wasm to pack\n\n".to_string() + USAGE)?;
     // Without `--board`, use the manifest default (docs/app-workflow.md §4.7).
     // An unreadable manifest is an error, for the reason given in `parse_run`.
-    let manifest = find_manifest()?;
-    let jit = jit.unwrap_or_else(|| manifest.as_ref().is_some_and(|m| m.jit));
-    let board = match board {
-        Some(b) => Some(b),
-        None => manifest.and_then(|m| m.default_board),
+    // The manifest is read only for what the command line leaves open, so
+    // `--board` with `--jit` / `--no-jit` works next to an unreadable one, as
+    // `--board` alone did before the flag.
+    let manifest = if board.is_none() || jit.is_none() {
+        find_manifest()?
+    } else {
+        None
     };
+    let jit = jit.unwrap_or_else(|| manifest.as_ref().is_some_and(|m| m.jit));
+    let board = board.or_else(|| manifest.and_then(|m| m.default_board));
     Ok(pack::Options {
         path,
         out,
