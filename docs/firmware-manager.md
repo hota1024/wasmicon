@@ -2,9 +2,10 @@
 
 Created: 2026-10-29. Brought up to date with main on 2026-11-30 (the JIT tier, the boards
 added since, `picotool load -F`).
-Status: **proposal; waiting for the owner** (docs/TODO.md §8-1 ... §8-11). Nothing here is
-implemented. The remaining work and the stages live in docs/TODO.md §8 only. If §8-1 is
-adopted, docs/app-workflow.md changes in the places listed in §11.
+Status: **adopted by the owner on 2026-11-30, with every question of docs/TODO.md §8-1 ...
+§8-11 decided as recommended** (docs/decisions.md A-15). Nothing here is implemented. The
+remaining work and the stages live in docs/TODO.md §8 only. docs/app-workflow.md was
+changed in the places listed in §11.
 Related: docs/app-workflow.md §3.8, §4.3, §4.5, docs/device-layer.md §5.1,
 docs/verification-report.md §10, docs/decisions.md A-14, docs/TODO.md §5-7, §5-8
 
@@ -276,7 +277,8 @@ Installed firmware lives in the user's data directory, keyed by build ID
 
 `<ext>` depends on §8-8 (an ELF for `espflash flash`, or a merged image).
 
-**What adopting this changes in docs/app-workflow.md** (docs/TODO.md §8-1):
+**What adopting this changed in docs/app-workflow.md** (docs/TODO.md §8-1, done on
+2026-11-30):
 
 - §3.8: the sentence "What is needed is not a firmware package manager", and under
   Uses, `flash --fw` and `fw list` showing the version on the device (here that is

@@ -662,8 +662,8 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
       the core without it, and the tier's choice test without it (`cargo test -p
       wasmicon-port`); the ESP32-S3 is checked locally both ways
     - [ ] **Getting a JIT firmware from the CLI** (owner, 2026-11-30): waits for the
-      firmware manager proposal (docs/firmware-manager.md, §8-11), which downloads
-      release builds and builds local ones, with `jit` as one more build axis; `deploy` does not build or flash a
+      firmware manager (adopted 2026-11-30; docs/firmware-manager.md, §8-11), which
+      downloads release builds and builds local ones, with `jit` as one more build axis; `deploy` does not build or flash a
       firmware itself. Nothing reads the board's firmware before flashing yet, so (owner,
       2026-11-30) `deploy` and `pack` print the board's build command, and `deploy
       --monitor` fails, with the same command, when the boot log has `this firmware has
@@ -872,18 +872,19 @@ change.**
         was not tried
       - **Do not assume an arbitrary offset is XIP-mapped on the ESP32-S3.** The design
         reads into RAM through `esp-storage`
-- [ ] **§5-7 Build the ESP32-S3 firmware as a release deliverable in CI?** Not run in CI
+- [x] **§5-7 Build the ESP32-S3 firmware as a release deliverable in CI?** -> **Yes**, in
+      the firmware manager's release job (§8-1, decided 2026-11-30). Not run in CI
       today because of Xtensa (the comment in `.github/workflows/ci.yml`). If app authors
       are not to build firmware (docs/app-workflow.md §4.5), a job that installs espup is
-      needed. The firmware manager proposal builds every release in CI from the tag
-      (docs/firmware-manager.md §9)
-- [ ] **§5-8 How firmware versions are assigned.** One version shared by the three ports
+      needed. The firmware manager (adopted 2026-11-30, §8) builds every release in CI
+      from the tag (docs/firmware-manager.md §9), so this is now part of its stage (3)
+- [x] **§5-8 How firmware versions are assigned.** -> **One version for every port**
+      (§8-3, decided 2026-11-30). One version shared by the three ports
       (all `0.1.0`) or independent per port. **The ABI version (`wasmicon:hal@0.1.0`) comes
       from `wit/` and is a different thing from the firmware version.** Do not bump it on
       your own (docs/decisions.md D-05). Compatibility is judged per axis, not by one
       version (docs/app-workflow.md §3.8), so the firmware version is only a provenance
-      record. The firmware manager proposal answers it with one version for every port
-      (§8-3, docs/firmware-manager.md §4)
+      record. Answered by the firmware manager (docs/firmware-manager.md §4)
 - [x] **§5-9 Make the role map a device-side setting? When?** -> **Yes. The minimal stage-1
       version was implemented on 2026-10-07** (owner decision). Decided: **role names are
       not the firmware's vocabulary** (`ROLE_NAMES` removed; names are free-form) / **the
@@ -1352,7 +1353,7 @@ change.**
 - [ ] **Firmware distribution** (release manifest and `flash --fw` / `fw list`).
       Attach a manifest (file + sha256 + the 5 axes of docs/app-workflow.md §3.8) to the
       board x version deliverables. Pairs with §5-7. Superseded by the firmware manager
-      proposal if §8-1 is adopted (§8, docs/firmware-manager.md)
+      (§8-1 adopted 2026-11-30; §8, docs/firmware-manager.md)
 - [x] **Read `wasmicon.toml`** (done 2026-10-04. docs/app-workflow.md §4.7). It holds
       `[requirements] pin-roles` (the role names this app looks up), the default board,
       the replay path and the intended wiring.
@@ -2088,63 +2089,64 @@ recommended option.**
 **The design is owned by `docs/firmware-manager.md`. Only remaining work and open questions live here.**
 Proposed on 2026-10-29 from a discussion with the owner: a firmware manager in the CLI in
 the style of `mise` / `nvm`, common firmware on GitHub Releases, firmware with chosen
-backends built locally and managed the same way, and a build pin per project. Nothing is
-decided or implemented yet. Brought up to date with main on 2026-11-30: the JIT tier made
+backends built locally and managed the same way, and a build pin per project. **The owner
+adopted it on 2026-11-30 and decided §8-1 ... §8-11 as recommended** (docs/decisions.md
+A-15). Nothing is implemented yet. Brought up to date with main on 2026-11-30: the JIT tier made
 `jit` a second variant feature (§8-11), and getting a JIT firmware from the CLI waits for
 this manager (the owner, 2026-11-30; §4).
 
-### Open questions (owner decisions; the text cites them as §8-1 ... §8-11)
+### Decisions (the owner, 2026-11-30; the text cites them as §8-1 ... §8-11)
 
-- [ ] **§8-1 Adopt a firmware manager?** docs/app-workflow.md §3.8 says "What is needed is
+- [x] **§8-1 Adopt a firmware manager?** docs/app-workflow.md §3.8 says "What is needed is
       not a firmware package manager". The proposal keeps its reasoning (compatibility is
       judged per axis; the version is never an input to it) and adds install, flash and
       pin on top (docs/firmware-manager.md §3). Adopting it changes docs/app-workflow.md
       §3.8, §4.2, §4.5, §4.6 and §5 (listed in docs/firmware-manager.md §11).
-      Recommended: adopt
-- [ ] **§8-2 A pin names one release build exactly.** `[firmware] version` and `variant` in
+      -> **Adopted**
+- [x] **§8-2 A pin names one release build exactly.** `[firmware] version` and `variant` in
       `wasmicon.toml`, optional, no ranges; it is compared as a build ID (board x version x
       variant x backends x source, docs/firmware-manager.md §4, §5), never used to judge
-      compatibility. Recommended: as proposed
-- [ ] **§8-3 One version for every port, enforced.** Answers §5-8. Each port's
+      compatibility. -> **Decided:** as proposed
+- [x] **§8-3 One version for every port, enforced.** Answers §5-8. Each port's
       `Cargo.toml` carries its own version; the release job fails when any differs from
       the tag. The firmware reports a build name embedded at build time instead of the bare
-      `CARGO_PKG_VERSION` (docs/firmware-manager.md §4). Recommended: yes
-- [ ] **§8-4 May a project pin a local build?** A local build exists only on the machine
+      `CARGO_PKG_VERSION` (docs/firmware-manager.md §4). -> **Decided:** yes
+- [x] **§8-4 May a project pin a local build?** A local build exists only on the machine
       that built it, so a teammate cannot get it from the pin. Options: (a) pins name
       releases only; (b) a local pin is allowed and `wasmicon.toml` also records the
-      backend set and commit, so `fw build` can rebuild it elsewhere. Recommended: (a) first
-- [ ] **§8-5 `deploy` when the board's build differs from the pin: stop or warn?**
-      Recommended: stop before writing anything and name `wasmicon fw flash`; never flash
+      backend set and commit, so `fw build` can rebuild it elsewhere. -> **Decided:** (a) first
+- [x] **§8-5 `deploy` when the board's build differs from the pin: stop or warn?**
+      -> **Decided:** stop before writing anything and name `wasmicon fw flash`; never flash
       firmware as a side effect (docs/firmware-manager.md §2, §5)
-- [ ] **§8-6 How the CLI reads the board's build ID** (docs/firmware-manager.md §6). The
+- [x] **§8-6 How the CLI reads the board's build ID** (docs/firmware-manager.md §6). The
       identity line is printed once at boot on the trace UART, which on the Pico family is
       a separate adapter and silent in BOOTSEL; `info` is stage 2. Options: (a) read the
       image in the flasher session (`esp_app_desc` through `espflash read-flash`, picotool
       binary info); (b) wait for `info`; (c) reset and read the identity line. Also: what
-      `deploy` does with a pin when the ID cannot be read. Recommended: (a), and stop
-- [ ] **§8-7 Where installed firmware lives.** `~/.wasmicon/firmware/`, keyed by build ID
+      `deploy` does with a pin when the ID cannot be read. -> **Decided:** (a), and stop
+- [x] **§8-7 Where installed firmware lives.** `~/.wasmicon/firmware/`, keyed by build ID
       (docs/firmware-manager.md §11), or the platform's data directory (XDG on Linux,
-      `~/Library/Application Support` on macOS). Recommended: `~/.wasmicon`, one place on
+      `~/Library/Application Support` on macOS). -> **Decided:** `~/.wasmicon`, one place on
       every OS, as `mise` and `nvm` do
-- [ ] **§8-8 What an ESP release file holds.** It must carry the bootloader and the
+- [x] **§8-8 What an ESP release file holds.** It must carry the bootloader and the
       partition table for a new board, and must not pad to the end of flash, or it erases
       the slots (docs/firmware-manager.md §10). Options: the ELF, flashed with
       `espflash flash` (the case docs/verification-report.md §10 checked), or a merged image
-      with `--skip-padding` (not checked). Recommended: the ELF
-- [ ] **§8-9 Backends as Cargo features** (`backend-ili9341`, `backend-tab5`, default on).
+      with `--skip-padding` (not checked). -> **Decided:** the ELF
+- [x] **§8-9 Backends as Cargo features** (`backend-ili9341`, `backend-tab5`, default on).
       `fw build` passes `--no-default-features` plus the variant and the chosen backends;
       `psram` stays a board profile and the diagnostic features stay out of `fw`
-      (docs/firmware-manager.md §8). Recommended: as proposed
-- [ ] **§8-10 Dirty source trees get no build ID.** `fw build --source` of a dirty tree can be
-      flashed but is not stored or pinnable (docs/firmware-manager.md §8). Recommended: as
+      (docs/firmware-manager.md §8). -> **Decided:** as proposed
+- [x] **§8-10 Dirty source trees get no build ID.** `fw build --source` of a dirty tree can be
+      flashed but is not stored or pinnable (docs/firmware-manager.md §8). -> **Decided:** as
       proposed
-- [ ] **§8-11 Which JIT variants does a release ship?** The JIT is the `jit` feature, off by
+- [x] **§8-11 Which JIT variants does a release ship?** The JIT is the `jit` feature, off by
       default (docs/decisions.md A-14), and the owner asked that the CLI download or build a
       firmware with it when an app sets `[runtime] jit = true`. Options: (a) every board
       ships `trace`, `trace+jit`, `notrace` and `notrace+jit`, and `fw install` picks the
       `+jit` one for a JIT project; (b) every release firmware carries the JIT (about 34 KB
       of text each; the feature stays for local builds only), so releases split by trace
-      alone. Recommended: (a), as the owner described it
+      alone. -> **Decided:** (a), as the owner described it
 
 ### Implementation (no stage has started)
 
