@@ -51,6 +51,9 @@ pub struct Options {
     pub idle: Option<std::time::Duration>,
     /// `--timeout`: overall limit of the `--monitor` capture (`None` = none).
     pub timeout: Option<std::time::Duration>,
+    /// `--ser`: the USB serial number of the Pico to write (`None` = the one
+    /// picotool finds; it refuses when it finds several).
+    pub ser: Option<String>,
 }
 
 /// Everything decided before flashing. The only side effect is writing the
@@ -198,6 +201,7 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
     let app = pack::build(&wasm, jit);
     let slot = pack::fits(board, app.len())?;
     check_flash_baud(opts.flash_baud, slot.flasher)?;
+    check_ser(opts.ser.as_deref(), slot.flasher)?;
     // The wiring table (docs/app-workflow.md §3.9). The firmware has no
     // default table, so it is written every time.
     let wiring = match &opts.manifest {
@@ -364,7 +368,14 @@ pub fn run(opts: &Options) -> Result<bool> {
 
     // Stage 1 uses an external flasher (docs/app-workflow.md §3.5). The tool
     // differs per board.
-    if !write_slot(&plan, port.as_deref(), mode.keep_halted, opts.flash_baud)? {
+    let ser = opts.ser.as_deref();
+    if !write_slot(
+        &plan,
+        port.as_deref(),
+        ser,
+        mode.keep_halted,
+        opts.flash_baud,
+    )? {
         return Ok(false);
     }
 
@@ -530,6 +541,7 @@ impl Plan {
 fn write_slot(
     plan: &Plan,
     port: Option<&Path>,
+    ser: Option<&str>,
     keep_halted: bool,
     flash_baud: Option<u32>,
 ) -> Result<bool> {
@@ -542,13 +554,15 @@ fn write_slot(
         // separate reboot starts the app once.
         Flasher::Picotool => {
             let file = plan.writes[0].path.to_string_lossy().into_owned();
-            if !picotool(&picotool_load_uf2_args(&file))? {
+            if !picotool(&picotool_load_uf2_args(&file, ser))? {
                 return Ok(false);
             }
             if keep_halted {
                 return Ok(true);
             }
-            let ok = spawn("picotool", &["reboot"])?;
+            let reboot = with_ser(vec!["reboot".to_string()], ser);
+            let reboot: Vec<&str> = reboot.iter().map(String::as_str).collect();
+            let ok = spawn("picotool", &reboot)?;
             if !ok {
                 eprintln!(
                     "  the app is written but the board is still in BOOTSEL; \
@@ -656,6 +670,30 @@ pub fn check_flash_baud(flash_baud: Option<u32>, flasher: Flasher) -> Result<()>
     }
 }
 
+/// Refuses `--ser` for a board that espflash writes, which a serial port
+/// (`--port`) selects instead.
+///
+/// # Errors
+/// When a serial number is given for an espflash board.
+pub fn check_ser(ser: Option<&str>, flasher: Flasher) -> Result<()> {
+    match (ser, flasher) {
+        (None, _) | (Some(_), Flasher::Picotool) => Ok(()),
+        (Some(_), Flasher::Espflash { .. }) => {
+            bail!("--ser picks a Pico for picotool; an espflash board is picked with --port")
+        }
+    }
+}
+
+/// Appends picotool's device filter. The serial number of a Pico is its chip
+/// id, the same in BOOTSEL and under a wasmicon firmware with the USB console
+/// (docs/decisions.md A-12), so one value selects the board in both states.
+fn with_ser(mut args: Vec<String>, ser: Option<&str>) -> Vec<String> {
+    if let Some(s) = ser {
+        args.extend(["--ser".to_string(), s.to_string()]);
+    }
+    args
+}
+
 /// The arguments of `espflash monitor` for the capture after a deploy.
 ///
 /// `--monitor-baud`: UART0 runs at `monitor::DEFAULT_BAUD`, and espflash
@@ -725,6 +763,7 @@ pub fn write_at(
     offset: u32,
     image: &Path,
     port: Option<&Path>,
+    ser: Option<&str>,
     keep_halted: bool,
     flash_baud: Option<u32>,
 ) -> Result<bool> {
@@ -747,7 +786,7 @@ pub fn write_at(
         // interface, which `-f` / `-F` reboot into BOOTSEL first.
         Flasher::Picotool => {
             let addr = pack::XIP_BASE + u64::from(offset);
-            picotool(&picotool_load_args(&image, addr, keep_halted))
+            picotool(&picotool_load_args(&image, addr, keep_halted, ser))
         }
     }
 }
@@ -776,7 +815,8 @@ fn picotool(args: &[String]) -> Result<bool> {
         eprintln!(
             "  picotool reaches a board in BOOTSEL, or one running wasmicon firmware\n  \
              with the reset interface. Other firmware: hold BOOTSEL while plugging in\n  \
-             USB, then run again"
+             USB, then run again. With several Picos connected, pick one with --ser\n  \
+             (its USB serial number, which `picotool info -a` lists)"
         );
     }
     Ok(ok)
@@ -787,10 +827,11 @@ fn picotool(args: &[String]) -> Result<bool> {
 /// through its reset interface and leaves it there; a board already in
 /// BOOTSEL stays there too.
 #[must_use]
-pub fn picotool_load_uf2_args(file: &str) -> Vec<String> {
-    ["load", file, "-t", "uf2", "-F"]
+pub fn picotool_load_uf2_args(file: &str, ser: Option<&str>) -> Vec<String> {
+    let args = ["load", file, "-t", "uf2", "-F"]
         .map(str::to_string)
-        .to_vec()
+        .to_vec();
+    with_ser(args, ser)
 }
 
 /// The arguments of `picotool load` for one image at `addr`.
@@ -803,7 +844,12 @@ pub fn picotool_load_uf2_args(file: &str) -> Vec<String> {
 /// app starts once either way. `keep_halted` uses `-F` instead, which leaves
 /// the board in BOOTSEL.
 #[must_use]
-pub fn picotool_load_args(image: &str, addr: u64, keep_halted: bool) -> Vec<String> {
+pub fn picotool_load_args(
+    image: &str,
+    addr: u64,
+    keep_halted: bool,
+    ser: Option<&str>,
+) -> Vec<String> {
     let mut args = ["load", image, "-t", "bin", "-o"]
         .map(str::to_string)
         .to_vec();
@@ -813,7 +859,7 @@ pub fn picotool_load_args(image: &str, addr: u64, keep_halted: bool) -> Vec<Stri
     } else {
         args.extend(["-f".to_string(), "-x".to_string()]);
     }
-    args
+    with_ser(args, ser)
 }
 
 /// Runs an external command. Not found is an error; failure is `false`.
