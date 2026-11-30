@@ -5,7 +5,10 @@ ESP32-C5 is a port in progress (boots and blinks on hardware; status in docs/TOD
 ESP32-P4 is a port in progress (boots, blinks and drives its own display on the M5Stack Tab5; status in docs/TODO.md §1.3.2).
 RP2040 has a port but is build-only; it was dropped from evaluation on 2026-10-07.
 
-- **Runtime**: a from-scratch Core Wasm interpreter. `no_std`, zero dependency crates, no `alloc`
+- **Runtime**: a from-scratch Core Wasm interpreter. `no_std`, zero dependency crates, no `alloc`.
+  An app that needs speed can opt into a JIT tier with `[runtime] jit = true` in `wasmicon.toml`:
+  the module is compiled once at load time. The firmware carries the tier only when built with
+  the `jit` feature (docs/decisions.md A-14)
 - **HAL**: GPIO / I2C / SPI / time / log / board, defined in WIT. **The Component Model is not used.**
   WIT serves only as the IDL; the rules in `docs/abi-spec.md` lower it to Core Wasm imports
 - **Bindings**: Rust, AssemblyScript and C, generated from the WIT
