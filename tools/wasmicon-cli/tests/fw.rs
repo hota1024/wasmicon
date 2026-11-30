@@ -160,3 +160,141 @@ fn a_manifest_from_a_newer_cli_or_of_mixed_versions_is_refused() {
         "{e:#}"
     );
 }
+
+/// A release laid out as `fw release-build` and `fw manifest` leave it, with
+/// stand-in files, for `WASMICON_FW_SOURCE`.
+fn fake_release(name: &str, version: &str, builds: &[(&profile::Profile, Variant)]) -> PathBuf {
+    let dir = tmp(name).join("dist");
+    std::fs::create_dir_all(&dir).expect("creates");
+    for (p, v) in builds {
+        let file = fw::file_name(version, p, *v);
+        let body = format!("firmware {}", fw::build_id(version, p, *v));
+        std::fs::write(dir.join(&file), &body).expect("writes");
+        let e = manifest::Entry {
+            id: fw::build_id(version, p, *v),
+            profile: p.name.to_string(),
+            variant: v.name(),
+            sha256: fw::sha256_file(&dir.join(&file)).expect("hashes"),
+            size: body.len() as u64,
+            file: file.clone(),
+            git: "test".to_string(),
+        };
+        std::fs::write(
+            dir.join(format!("{file}.toml")),
+            toml::to_string(&e).expect("serializes"),
+        )
+        .expect("writes");
+    }
+    manifest::write(&dir, version).expect("writes the manifest");
+    dir
+}
+
+/// Runs `wasmicon` with the store in `home` and releases from `source`.
+fn wasmicon(home: &Path, source: &Path, args: &[&str]) -> (bool, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_wasmicon"))
+        .args(args)
+        .current_dir(home)
+        .env("WASMICON_HOME", home)
+        .env("WASMICON_FW_SOURCE", source)
+        .output()
+        .expect("runs");
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.success(), text)
+}
+
+#[test]
+fn install_takes_the_board_s_build_and_checks_its_hash() {
+    let source = fake_release(
+        "install",
+        "0.3.1",
+        &[
+            (&profile::RP2350, Variant::ALL[0]),
+            (&profile::RP2350, Variant::ALL[1]),
+            (&profile::ESP32C5, Variant::ALL[0]),
+        ],
+    );
+    let home = source.parent().expect("parent").join("home");
+    std::fs::create_dir_all(&home).expect("creates");
+
+    let (ok, out) = wasmicon(
+        &home,
+        &source,
+        &["fw", "install", "0.3.1", "--board", "rp2350"],
+    );
+    assert!(ok, "{out}");
+    assert!(out.contains("installed 0.3.1/rp2350/trace"), "{out}");
+    let (ok, out) = wasmicon(&home, &source, &["fw", "list"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("0.3.1/rp2350/trace "), "{out}");
+    assert!(
+        !out.contains("trace+jit"),
+        "only the default variant: {out}"
+    );
+
+    // The JIT variant on request.
+    let (ok, out) = wasmicon(
+        &home,
+        &source,
+        &[
+            "fw",
+            "install",
+            "0.3.1",
+            "--board",
+            "rp2350",
+            "--variant",
+            "trace+jit",
+        ],
+    );
+    assert!(ok, "{out}");
+    let (_, out) = wasmicon(&home, &source, &["fw", "list"]);
+    assert!(out.contains("0.3.1/rp2350/trace+jit"), "{out}");
+
+    // A build the release does not have.
+    let (ok, out) = wasmicon(
+        &home,
+        &source,
+        &["fw", "install", "0.3.1", "--board", "rp2040"],
+    );
+    assert!(!ok && out.contains("no build that matches"), "{out}");
+
+    // A file changed in the store is not flashed.
+    let file =
+        home.join("firmware/0.3.1")
+            .join(fw::file_name("0.3.1", &profile::RP2350, Variant::ALL[0]));
+    std::fs::write(&file, "tampered").expect("writes");
+    let (ok, out) = wasmicon(&home, &source, &["fw", "flash", "0.3.1/rp2350/trace"]);
+    assert!(!ok && out.contains("does not match its manifest"), "{out}");
+
+    // Not installed yet: the error names the install.
+    let (ok, out) = wasmicon(&home, &source, &["fw", "flash", "0.3.1/esp32c5/trace"]);
+    assert!(
+        !ok && out.contains("fw install 0.3.1 --board esp32c5"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_download_that_does_not_match_is_not_kept() {
+    let source = fake_release("corrupt", "0.3.1", &[(&profile::RP2350, Variant::ALL[0])]);
+    let file = source.join(fw::file_name("0.3.1", &profile::RP2350, Variant::ALL[0]));
+    std::fs::write(&file, "changed after the manifest").expect("writes");
+    let home = source.parent().expect("parent").join("home");
+    std::fs::create_dir_all(&home).expect("creates");
+    let (ok, out) = wasmicon(
+        &home,
+        &source,
+        &["fw", "install", "0.3.1", "--board", "rp2350"],
+    );
+    assert!(!ok && out.contains("does not match the manifest"), "{out}");
+    let (_, out) = wasmicon(&home, &source, &["fw", "list"]);
+    assert!(out.contains("no firmware installed"), "{out}");
+}
+
+#[test]
+fn a_build_id_is_checked_before_anything_runs() {
+    assert!(fw::parse_id("0.3.1/rp2350/trace+jit").is_ok());
+    assert!(fw::parse_id("0.3.1/host/trace").is_err());
+    assert!(fw::parse_id("0.3.1/rp2350").is_err());
+    assert!(fw::parse_id("../x/rp2350/trace").is_err());
+}
