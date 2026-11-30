@@ -2662,3 +2662,35 @@ So docs/TODO.md §1.3.1 (3) is done: lcd-demo-rs (§20) and life-rs both draw on
   life-rs never returns; the FPS text also depends on real time (`apps/life-rs/src/lib.rs`)
 - The FPS on the screen was not recorded, and no `trace=off` build was run
 - Whether the RTS pulse boots the board every time: it worked on the one run above
+
+## 50. Resetting the Waveshare ESP32-S3-Touch-LCD-2 over its native USB (2026-11-30)
+
+Question: does a reset from `espflash` over the board's only USB (USB-Serial-JTAG) leave the chip
+in download mode, as docs/TODO.md §1.3.3 item (4) recorded on 2026-11-16?
+
+Board: the Touch-LCD-2 of §41, running the DOOM port's app at the start. espflash 4.5.0, macOS. The
+owner watched the panel after each step; that is the record of which mode the chip was in.
+
+| Step | Panel |
+|---|---|
+| `espflash reset --before usb-reset --after hard-reset` | DOOM started again from the beginning |
+| `espflash reset --before default-reset --after hard-reset` | DOOM started again from the beginning |
+| The port opened and closed with no espflash (perl `open`, 3 s) | DOOM kept running |
+| `espflash board-info --before no-reset` (no answer from a running app; stopped) | DOOM kept running |
+| `wasmicon deploy` of `apps/display-demo-rs` with an `[board.esp32s3-lcd2.display]` entry (`st7789`, cs 45, dc 42, bl 1, rotation 90) | display-demo-rs started without a button |
+
+**Result: not reproduced.** Every reset started the app.
+
+What went wrong on the way: an `espflash` stopped by a signal stayed inside the USB driver (process
+state `U`, later `E`) and kept the port. Every `espflash` after it hung on `Connecting...` until the
+cable was replugged; one such hang looked like the board refusing the default reset sequence.
+
+### What this measurement does not say
+
+- Why four `espflash reset` runs earlier the same day were followed by a bootloader that answered
+  `board-info --before no-reset` (read as download mode). Those runs were not checked against the
+  panel
+- The ROM's own boot line after a reset; it was not read this time, so the `rst:0x15 ... boot:0x0`
+  of 2026-11-16 is neither confirmed nor explained
+- The board was left with display-demo-rs in the app slot; the DOOM app is gone from it, its WAD in
+  the assets slot is kept

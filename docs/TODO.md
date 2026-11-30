@@ -397,7 +397,17 @@ board on 2026-11-16 (docs/verification-report.md §41).
   frame times equal the Freenove board's within 0.05 ms per 35-frame window
 - [ ] **(4) `espflash reset` over the native USB leaves the chip in download mode**
   (`rst:0x15 (USB_UART_CHIP_RESET),boot:0x0`), 2 of 2 tries; the RST button boots it. So a
-  run needs one RST press after `deploy --no-run`. Cause not looked at
+  run needs one RST press after `deploy --no-run`. **Not reproduced on 2026-11-30**
+  (docs/verification-report.md §50): with the owner watching the panel, `espflash reset`
+  with `--before usb-reset` and with `--before default-reset` both restarted the app, and
+  `deploy` (no `--no-run`) started display-demo-rs without a button. Opening and closing
+  the port does nothing. What did go wrong that day: an `espflash` stopped by a signal
+  can stay inside the USB driver (state `U` or `E`) holding the port, and every later
+  `espflash` then hangs on connect until the cable is replugged. Never stop `espflash`
+  with a signal on this board. Four earlier readings of "download mode" that day were
+  not checked against the panel and are not explained; the 2026-11-16 ROM line is not
+  explained either. Left open until a run with the ROM output read shows it again or
+  not
 - The flash is 16 MB (`espflash board-info`); the profile keeps the Freenove board's 8 MiB
   layout
 - Not known yet:
