@@ -734,7 +734,12 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 }
             }
             let version = version.context("fw install needs the version")?;
-            let project = find_manifest()?;
+            // Read only for what the flags leave open, as in `pack`.
+            let project = if board.is_none() || variant.is_none() {
+                find_manifest()?
+            } else {
+                None
+            };
             let board = board
                 .or_else(|| project.as_ref().and_then(|m| m.default_board.clone()))
                 .context("no board: pass --board or set [defaults] board in wasmicon.toml")?;
