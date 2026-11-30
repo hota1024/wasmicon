@@ -4,7 +4,9 @@
 target = "xtensa-esp32s3-none-elf"
 
 [target.xtensa-esp32s3-none-elf]
-runner = "espflash flash --monitor"
+# Checks that the image ends before the app slot, then `espflash flash
+# --monitor` (docs/firmware-manager.md §10).
+runner = ["../../tools/flash-esp.sh", "esp32s3"]
 rustflags = ["-Clink-arg=-Tlinkall.x"]
 
 [unstable]
