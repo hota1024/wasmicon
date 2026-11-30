@@ -227,11 +227,19 @@ Where the slot goes in flash is **a separate problem per board**:
 offset  size  content
 0       4     magic "WMCA" (Wasmicon App)
 4       2     format version (= 1)
-6       2     reserved (0)
+6       2     flags (u16 LE): bit 0 = JIT, other bits 0
 8       4     wasm length (u32 LE)
 12      4     wasm CRC-32 (u32 LE)
 16      n     wasm body
 ```
+
+- **Bit 0 asks for the JIT tier** (`slot::FLAG_JIT`, docs/decisions.md A-14), from
+  `[runtime] jit = true` (§4.7) or `pack --jit`. A flag only changes how fast the app
+  runs, never what it does (the tiers give the same trace, docs/decisions.md D-10), so a
+  reader ignores bits it does not know and the format version stays 1. A firmware from
+  before the flags read the field as reserved without checking it, and a firmware built
+  without the `jit` feature prints that it has no JIT and interprets. The CRC covers the
+  wasm only, so the config slot binding (§3.9) holds across a change of tier
 
 The format is owned by `slot` in `ports/common` (**not written twice, once for the
 writer and once for the reader**). On the CLI side `wasmicon pack` builds the image.
@@ -414,6 +422,9 @@ wasmicon id esp32s3 fw=0.1.0 git=ba2ce81-dirty abi=wasmicon:hal@0.1.0 trace=on p
   includes `ports/common/build/git.rs` to fill it in). The ABI version is
   `generated::PACKAGE`, generated from `wit/`. The role list goes on the next line
   (`wasmicon: roles ...`)
+- ` jit` follows `trace=` when the firmware is built with the `jit` feature
+  (docs/decisions.md A-14). Without it, an app whose slot header asks for the JIT runs
+  interpreted, and the line tells such a firmware apart
 - `monitor` captures the raw serial output, so the identity stays at the head of the
   log. `trace diff` warns if the identities of the two logs differ (the verdict does
   not change)
@@ -1226,6 +1237,14 @@ miso = 3
 [assets]
 "doom1.wad" = "wad/doom1.wad"
 "font.psf" = "assets/terminus-12.psf"
+
+# How the firmware runs the app, the same on every board (docs/decisions.md A-14).
+# jit = true compiles the module once at load time instead of interpreting it;
+# deploy sets the JIT flag of the app slot header (§3.4), run follows it unless
+# --no-jit, and check prints the code size per board. The firmware needs the
+# `jit` feature; one without it interprets. Default false
+[runtime]
+jit = true
 ```
 
 #### Sources of truth
@@ -1234,6 +1253,7 @@ miso = 3
 |---|---|---|
 | Required role names (`requirements.pin-roles`) | **The toml.** A property of the app | The source itself |
 | Role -> GPIO | **The toml** (`deploy` writes it to the config slot; §3.9) | The source itself. The device only reads it |
+| Interpreter or JIT (`[runtime] jit`) | **The toml** (`deploy` sets the flag in the app slot header; §3.4). A property of the app: the same on every board | The source itself |
 | Bus pins | **The toml** when it has `[board.<name>.spi.0]` / `[board.<name>.i2c.0]`, the firmware's defaults (docs/abi-spec.md §8) otherwise | The source itself where present. The device only reads it |
 | Asset name -> file (`[assets]`) | **The toml** (`assets write` writes the slot from it; §3.10). What the app can open on a device is exactly this table, so there is no separate declaration | The source itself. `check` reports a missing file and a slot it does not fit |
 | ABI-conformant build flags | **`.cargo/config.toml` / `asconfig.json`** | **Not allowed here** (below) |

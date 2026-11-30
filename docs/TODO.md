@@ -507,6 +507,11 @@ comes back, expect "blink does not light" as the first outcome.
   - #3 behavior after a trap -> log and halt, no restart (implemented)
   - #4 UTF-8 validation of `log` -> none (implemented)
   - #5 keep `spi.transfer` in v0.1 -> kept (implemented)
+- [ ] **JIT tier: should a native ESP32-S3 tier be chosen per function?** (2026-11-16),
+      recorded with the item in §4: whole-DOOM native code does not fit internal SRAM
+- [ ] **JIT tier: may `deploy` go on with a note for a `[runtime] jit` app?** (2026-11-30),
+      recorded with the item in §4: the CLI cannot read the board's firmware, so it cannot
+      stop only when the firmware lacks the JIT
 
 ### 2.1 Open questions from the SPI implementation (`/code-review xhigh` findings, 2026-09-26)
 
@@ -635,6 +640,67 @@ Written down for when a fix becomes necessary.
 Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
 
 - AoT compilation (`wasmicon_compiler`)
+- **JIT tier, chosen per app** (docs/decisions.md A-14; owner request 2026-11-16: the runtime
+  stays an interpreter and an app that needs speed opts in). Branch `feat/jit`
+    - [x] **Portable backend** (`runtime/src/jit/`). The module is compiled once, after
+      validation, into a register-style code in the arena: operands are frame slots fixed
+      at compile time, `local.get` and constants are lazy, `local.set` retargets the
+      instruction before it, branch targets and immediates are resolved, i32 operations
+      with a constant and compare-and-branch have fused forms. The spec testsuite, every
+      app's trace and picture, and the wasmtime differential run in both tiers and agree.
+      bench-rs on the host (Apple silicon), interpreter -> JIT: loop 96.7 -> 34.1 ms,
+      fib 11.1 -> 3.8 ms, sieve 32.8 -> 13.2 ms, life 12.3 -> 6.2 ms. The code is about
+      1.6x the module (bench-rs: 4,781 B -> 7,716 B)
+    - [x] **The flag**: `[runtime] jit` in `wasmicon.toml`; `run --jit` / `--no-jit`; `check`
+      compiles in each board's arena and prints the code size; `deploy` and `pack` (also
+      `pack --jit` / `--no-jit`) set bit 0 of the app slot header's flags
+      (docs/app-workflow.md §3.4). Chosen by the owner on 2026-11-30 over a `@jit` line in
+      a new config slot version, which an older firmware would refuse with every role in it
+    - [x] **The `jit` feature** (owner, 2026-11-30): off by default in every port, so an
+      interpreter-only firmware leaves the tier out. Release text with and without it:
+      rp2350 168,792 -> 203,620 B, esp32s3 186,443 -> 217,943 B. Without it, an app that
+      asks for the JIT prints `the app asks for the jit, this firmware has none;
+      interpreting` and runs; the identity line has ` jit` right after `trace=` when the
+      tier is in. CI runs clippy on every port it builds with and without the feature, on
+      the core without it, and the tier's choice test without it (`cargo test -p
+      wasmicon-port`); the ESP32-S3 is checked locally both ways
+    - [ ] **Getting a JIT firmware from the CLI** (owner, 2026-11-30): waits for the
+      firmware manager proposal (PR #14), which downloads release builds and builds
+      local ones, with `jit` as one more build axis; `deploy` does not build or flash a
+      firmware itself. The owner asked `deploy` to stop and name the command when the
+      firmware lacks the JIT, but nothing reads the board's firmware yet, so `deploy` and
+      `pack` print how to build one and go on. **Owner: keep this note, or stop every JIT
+      deploy until the firmware can be read**
+    - [x] **ESP32-S3 numbers** (2026-11-18, trace off, no PSRAM, bench-rs twice each; the
+      two rounds differ by under 0.1%). Measured on this branch while the flag still went
+      in the config slot; the compiler and executor have not changed since. Interpreter ->
+      JIT, round 1: loop 7.046 -> 1.654 s (4.3x), fib 0.826 -> 0.280 s (2.9x), sieve
+      2.238 -> 0.590 s (3.8x), life 0.874 -> 0.340 s (2.6x), `time.now-us` 10.86 -> 5.58
+      µs, `gpio.write` 9.82 -> 5.19 µs, `spi.write` 1 B 14.84 -> 10.23 µs / 98 B 74.22 ->
+      65.02 µs per call. The interpreted numbers match the earlier O3 baseline below (loop
+      6.983 s), so the JIT branch costs the interpreter nothing measurable. The log lines
+      are the same in both runs except the times; the trace itself was not compared on
+      the board (trace-off build). The slot header flag has not run on a board yet
+    - [ ] **Pico 2 W numbers and the DOOM port's frame time** with `[runtime] jit = true`.
+      Not run yet
+    - [ ] **Further portable gains, measured first**: the memory path (`load_at` through
+      `Option<Memory>` on every access), i64 fused forms, `select` and `br_table` with
+      constant operands
+    - [ ] **Native backend for the ESP32-S3 (Xtensa LX7)**, to make DOOM fast. Constraints
+      found before designing it:
+        - Generated code has to run from internal SRAM: it is written through the data bus
+          address and executed through the instruction bus alias of the same SRAM. Internal
+          SRAM is a few hundred KB, shared with the firmware, so whole-DOOM native code
+          will not fit; executing from PSRAM needs its pages mapped into the instruction
+          bus through the MMU (ESP-IDF does this for `SPIRAM_FETCH_INSTRUCTIONS`), which
+          esp-hal does not offer. Unverified
+        - So the native tier is likely hot-function selective, which the app-level flag
+          does not express. **Owner (§2): whether a per-function choice is wanted** (a list
+          in `wasmicon.toml`, or a profile-guided pick) or the native tier should take
+          whatever fits in a fixed IRAM budget
+        - Native code is `unsafe` (a function pointer into generated code) and needs the
+          instruction cache synchronized after writing. The trace equality of D-10 stays the
+          acceptance test
 - Dynamic loading over HTTP -> **entered the design in §5** (`docs/app-workflow.md`)
 - Full adoption of the Component Model (resource types / async / component binary)
 - Interpreter optimization. It is still a plain `match` loop. The goal of drawing ILI9341
