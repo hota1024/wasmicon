@@ -659,6 +659,21 @@ pub const PROFILES: &[&Profile] = &[
     &HOST,
 ];
 
+// Every profile's default bus pins pass its own board's check, at compile
+// time: a port opens them on an empty config slot and steals them unchecked
+// otherwise (`roles::BusPins`).
+const _: () = {
+    let mut i = 0;
+    while i < PROFILES.len() {
+        let p = PROFILES[i];
+        assert!(
+            crate::roles::Limits::of(p).check_buses(&p.buses).is_ok(),
+            "a profile's default bus pins fail its own check"
+        );
+        i += 1;
+    }
+};
+
 /// Resolves `--board <name>`.
 #[must_use]
 pub fn by_name(name: &str) -> Option<&'static Profile> {

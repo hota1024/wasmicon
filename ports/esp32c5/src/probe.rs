@@ -6,7 +6,8 @@
 //! the port's register setup reaches the pads. This is the one place that can:
 //!
 //! - Read the ILI9341 ID (`0xD3` / `0x04`). With `SDO`/`MISO` wired to
-//!   `GPIO5`, `0xD3` returns `00 00 93 41`; a reply proves that CS / DC /
+//!   the MISO of `spi.bus` 0 (`GPIO5` unless the config slot moves it),
+//!   `0xD3` returns `00 00 93 41`; a reply proves that CS / DC /
 //!   SCK / MOSI / MISO all work. `00 00 00 00` or `ff ff ff ff` means a dead
 //!   path.
 //! - Toggle DC at 1 Hz, so a meter or an LED shows whether the GPIO reaches
@@ -144,8 +145,10 @@ fn fill_screen<S: Serial>(b: &mut EspBoard<S>, color: u16) -> Result<(), ErrorCo
 fn loopback<S: Serial>(b: &mut EspBoard<S>, label: &str, pin: u32) {
     let ok = b.gpio_configure(pin, PinMode::Output).is_ok();
     // SAFETY: diagnosis runs before the guest, and only this board touches
-    // IO_MUX; `pin` is below 29, so `gpio(pin)` is in range. FUN_IE is a
-    // single bit, so the write cannot touch another field.
+    // IO_MUX; `pin` is below 29 (CS / DC / RST, or a bus pin, which
+    // `roles::Limits::check_buses` keeps below the profile's `gpio_count`
+    // of 29), so `gpio(pin)` is in range. FUN_IE is a single bit, so the
+    // write cannot touch another field.
     unsafe { IO_MUX::steal() }
         .register_block()
         .gpio(pin as usize)
@@ -176,23 +179,53 @@ fn loopback<S: Serial>(b: &mut EspBoard<S>, label: &str, pin: u32) {
     let _ = b.gpio_configure(pin, PinMode::Input);
 }
 
+/// The SPI pins the probe drives: the board's `spi.bus` 0, which the config
+/// slot may have moved (docs/abi-spec.md §8). Prints them, or why the probe
+/// stops: no bus, or a bus on one of the probe's own CS / DC / RST pins,
+/// which it would otherwise drive as GPIOs under the bus.
+fn bus_or_stop<S: Serial>(b: &mut EspBoard<S>) -> Option<[u8; 3]> {
+    let Some(pins) = b.bus_pins().spi0_u8() else {
+        say(b, "probe: no spi bus 0, stopping");
+        return None;
+    };
+    let mut raw = [0u8; 96];
+    let mut out = Buf::new(&mut raw);
+    out.str("probe: cs=GPIO");
+    out.u32(CS);
+    out.str(" dc=GPIO");
+    out.u32(DC);
+    out.str(" rst=GPIO");
+    out.u32(RST);
+    for (key, pin) in [" sck=GPIO", " mosi=GPIO", " miso=GPIO"]
+        .into_iter()
+        .zip(pins)
+    {
+        out.str(key);
+        out.u32(u32::from(pin));
+    }
+    b.serial().write_line(LineKind::Firmware, &[out.as_bytes()]);
+    if pins.iter().any(|&p| [CS, DC, RST].contains(&u32::from(p))) {
+        say(b, "probe: spi bus 0 is on cs / dc / rst, stopping");
+        return None;
+    }
+    Some(pins)
+}
+
 /// Runs the checks in order and does not stop on failure (the point is to see
 /// how far they get).
 pub fn run<S: Serial>(b: &mut EspBoard<S>) {
     say(b, "probe: start (hw-probe)");
-    say(
-        b,
-        "probe: cs=GPIO10 dc=GPIO0 rst=GPIO1 sck=GPIO24 mosi=GPIO23 miso=GPIO5",
-    );
+    let Some(bus) = bus_or_stop(b) else { return };
 
     // First the pads themselves, before SPI owns any of them.
+    let [sck, mosi, miso] = bus.map(u32::from);
     for (label, pin) in [
-        ("cs GPIO10", CS),
-        ("dc GPIO0", DC),
-        ("rst GPIO1", RST),
-        ("sck GPIO24", 24),
-        ("mosi GPIO23", 23),
-        ("miso GPIO5", 5),
+        ("cs", CS),
+        ("dc", DC),
+        ("rst", RST),
+        ("sck", sck),
+        ("mosi", mosi),
+        ("miso", miso),
     ] {
         loopback(b, label, pin);
     }

@@ -271,6 +271,13 @@ fn write_files(app: &Path, flasher: Flasher, regions: &[pack::Region; 2]) -> Res
 /// # Errors
 /// When `prepare` fails. A flasher failure is `Ok(false)` (it is not a usage
 /// error).
+/// Printed under `buses:`. A firmware built before the bus lines refuses
+/// the whole table (`roles format version not supported`) and runs with no
+/// roles and its default pins.
+pub const BUS_FIRMWARE_NOTE: &str = "  note: bus lines need a firmware whose `wasmicon id` line says \
+     `roles=v6` or later;\n        an older one boots with no roles. Flash the firmware first \
+     if it predates them";
+
 pub fn run(opts: &Options) -> Result<bool> {
     let plan = prepare(opts)?;
 
@@ -283,8 +290,11 @@ pub fn run(opts: &Options) -> Result<bool> {
         ),
     }
     // Only when moved: a table without bus lines keeps the firmware's pins.
+    // deploy writes the slots without reading the firmware, so it cannot
+    // tell whether the firmware reads bus lines; it says what to look for.
     if let Some(b) = &plan.buses {
         println!("  buses: {b}");
+        println!("{}", BUS_FIRMWARE_NOTE);
     }
     if let Some(d) = &plan.display {
         println!("  display: {d}");

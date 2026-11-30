@@ -1539,13 +1539,16 @@ change.**
       docs/decisions.md A-13). `[board.<name>.spi.0]` / `[board.<name>.i2c.0]` move
       `spi.bus` 0 and `i2c.bus` 0 off the firmware's default pins, through the config slot
       (format version 6), so rewiring a bus no longer needs a new firmware. Done: the format,
-      the checks shared by the CLI and the firmware (`roles::Limits::with_buses`, the
-      RP2350's FUNCSEL sets), the CLI, and the ports rp2350 / esp32s3 / esp32c5 / esp32p4.
+      one check shared by the CLI and the firmware (`roles::Limits::with_buses`, the
+      RP2350's FUNCSEL sets; the CLI builds its per-pin messages from its `BusError`), the
+      defaults checked at compile time, the CLI, the ports rp2350 / esp32s3 / esp32c5 /
+      esp32p4, and `hw-probe` on the moved pins.
       Left:
       - **Hardware.** Nothing has run on a board since the change, the default pins
         included: the ports compile (esp32s3 in its default, `hw-probe`, `psram` and `lcd2`
         builds), and the call that hands the pins to the board before the display backend
-        (`set_bus_pins` in each `main.rs`) is checked by the compiler only. First a deploy
+        and `hw-probe` (`set_bus_pins` in each `main.rs`) is checked by the compiler only.
+        First a deploy
         that writes the default pins explicitly, then one moved wire, on each evaluated
         board. Each board also needs the new firmware once: an older one refuses a
         version 6 table (no roles)
@@ -1557,6 +1560,10 @@ change.**
         `spi.bus` 1 and the other bus indexes should move too
       - **`check` does not print the bus pins.** `deploy` does (`buses:`); `check --board`
         only refuses a bad entry when it loads the toml
+      - **`deploy` cannot see the firmware's format version.** It writes the slots without
+        reading the firmware, so a table with bus lines written to an older firmware is
+        refused only at boot (no roles). `deploy` prints a note under `buses:`; refusing
+        before flashing would need the `wasmicon id` line first
 - [ ] **`deploy` to several boards at once** (direction written 2026-11-24, from the
       wasmicon-bench `update-cost` request; nothing built). The claim of RQ1 is one build
       for N boards, and `deploy` takes one `--board`. Proposed:

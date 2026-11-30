@@ -425,3 +425,18 @@ fn espflash_reads_at_the_firmwares_speed() {
         .expect("--monitor-baud is passed");
     assert_eq!(args[at + 1], wasmicon_port::serial::UART_BAUD.to_string());
 }
+
+#[test]
+fn the_bus_note_names_the_version_bus_lines_need() {
+    // The note tells the user which firmware reads bus lines; it must follow
+    // the version a table with a bus line is written in.
+    let w = wasmicon_port::roles::Wiring {
+        buses: wasmicon_port::roles::Buses {
+            i2c0: Some(wasmicon_port::roles::I2cPins { sda: 1, scl: 2 }),
+            spi0: None,
+        },
+        ..wasmicon_port::roles::Wiring::EMPTY
+    };
+    let want = format!("`roles=v{}` or later", w.version());
+    assert!(deploy::BUS_FIRMWARE_NOTE.contains(&want), "{want}");
+}

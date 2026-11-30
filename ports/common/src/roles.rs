@@ -195,13 +195,15 @@ impl Buses {
 
     /// Whether neither bus is set.
     #[must_use]
-    pub fn is_none(&self) -> bool {
+    pub const fn is_none(&self) -> bool {
         self.spi0.is_none() && self.i2c0.is_none()
     }
 
-    /// Every pin of both buses, `None` for a bus that is not set.
+    /// Every signal of both buses with its pin, `None` for a bus that is
+    /// not set. Each pin is named by its signal, so no caller depends on
+    /// the order.
     #[must_use]
-    pub const fn pins(&self) -> [Option<u32>; 5] {
+    pub const fn signals(&self) -> [(Signal, Option<u32>); 5] {
         let (sck, mosi, miso) = match self.spi0 {
             Some(s) => (Some(s.sck), Some(s.mosi), Some(s.miso)),
             None => (None, None, None),
@@ -210,13 +212,40 @@ impl Buses {
             Some(i) => (Some(i.sda), Some(i.scl)),
             None => (None, None),
         };
-        [sck, mosi, miso, sda, scl]
+        [
+            (Signal::Sck, sck),
+            (Signal::Mosi, mosi),
+            (Signal::Miso, miso),
+            (Signal::Sda, sda),
+            (Signal::Scl, scl),
+        ]
+    }
+
+    /// Every pin of both buses, `None` for a bus that is not set.
+    #[must_use]
+    pub fn pins(&self) -> [Option<u32>; 5] {
+        self.signals().map(|(_, pin)| pin)
     }
 
     /// Whether `pin` is one of the buses' pins.
     #[must_use]
     pub fn owns(&self, pin: u32) -> bool {
         self.pins().contains(&Some(pin))
+    }
+
+    /// `self` with every bus `over` sets in place of this one's.
+    #[must_use]
+    pub const fn overlaid(&self, over: &Buses) -> Buses {
+        Buses {
+            spi0: match over.spi0 {
+                Some(s) => Some(s),
+                None => self.spi0,
+            },
+            i2c0: match over.i2c0 {
+                Some(i) => Some(i),
+                None => self.i2c0,
+            },
+        }
     }
 }
 
@@ -233,6 +262,26 @@ pub enum PinMux {
     Rp2,
 }
 
+/// A bus whose pins can be moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bus {
+    /// `spi.bus` index 0.
+    Spi0,
+    /// `i2c.bus` index 0.
+    I2c0,
+}
+
+impl Bus {
+    /// The interface that names it (`spi` / `i2c`); the index is 0.
+    #[must_use]
+    pub const fn interface(self) -> &'static str {
+        match self {
+            Bus::Spi0 => "spi",
+            Bus::I2c0 => "i2c",
+        }
+    }
+}
+
 /// The signal a bus pin carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
@@ -244,18 +293,9 @@ pub enum Signal {
 }
 
 impl Signal {
-    /// The signals in the order of `Buses::pins`.
-    pub const ALL: [Signal; 5] = [
-        Signal::Sck,
-        Signal::Mosi,
-        Signal::Miso,
-        Signal::Sda,
-        Signal::Scl,
-    ];
-
     /// The key that names it in a bus line and in `wasmicon.toml`.
     #[must_use]
-    pub fn key(self) -> &'static str {
+    pub const fn key(self) -> &'static str {
         match self {
             Signal::Sck => "sck",
             Signal::Mosi => "mosi",
@@ -264,13 +304,22 @@ impl Signal {
             Signal::Scl => "scl",
         }
     }
+
+    /// The bus it belongs to.
+    #[must_use]
+    pub const fn bus(self) -> Bus {
+        match self {
+            Signal::Sck | Signal::Mosi | Signal::Miso => Bus::Spi0,
+            Signal::Sda | Signal::Scl => Bus::I2c0,
+        }
+    }
 }
 
 impl PinMux {
     /// Whether a moved bus may put `signal` on GPIO `pin` (range and
     /// reserved pins aside). Never for `Fixed`.
     #[must_use]
-    pub fn routes(self, signal: Signal, pin: u32) -> bool {
+    pub const fn routes(self, signal: Signal, pin: u32) -> bool {
         match self {
             PinMux::Fixed => false,
             PinMux::Matrix => true,
@@ -285,7 +334,7 @@ impl PinMux {
 /// I2C0 takes SDA / SCL on the first two of every group of four
 /// (the `impl_valid_spi!` and I2C pin tables of rp235x-hal 0.4.0, which
 /// follow the GPIO function table of the RP2350 datasheet).
-fn rp2_routes(signal: Signal, pin: u32) -> bool {
+const fn rp2_routes(signal: Signal, pin: u32) -> bool {
     let spi0 = (pin / 8) % 2 == 0;
     match signal {
         Signal::Miso => spi0 && pin % 4 == 0,
@@ -294,6 +343,55 @@ fn rp2_routes(signal: Signal, pin: u32) -> bool {
         Signal::Sda => pin % 4 == 0,
         Signal::Scl => pin % 4 == 1,
     }
+}
+
+/// Why a bus pin is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinFault {
+    /// At or above the board's GPIO count.
+    OutOfRange,
+    /// A reserved pin.
+    Reserved,
+    /// The chip cannot route the signal to the pin (`PinMux::routes`).
+    NotRoutable,
+    /// A bus pin that does not move (`Limits::fixed_bus_pins`).
+    Fixed,
+    /// Another bus signal is on the same pin.
+    Shared(Signal),
+}
+
+/// Why a set of bus pins is refused (`Limits::with_buses`). The CLI turns it
+/// into a message per pin; the firmware only logs `RolesError::BadBus`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusError {
+    /// The board's bus pins cannot be moved (`PinMux::Fixed`).
+    Fixed,
+    /// The board has no such bus to move.
+    NoBus(Bus),
+    /// `pin` cannot carry `signal`.
+    Pin {
+        signal: Signal,
+        pin: u32,
+        fault: PinFault,
+    },
+}
+
+impl From<BusError> for RolesError {
+    fn from(_: BusError) -> Self {
+        RolesError::BadBus
+    }
+}
+
+/// Whether `pins` holds `pin`. `slice::contains` is not `const`.
+const fn holds(pins: &[u32], pin: u32) -> bool {
+    let mut i = 0;
+    while i < pins.len() {
+        if pins[i] == pin {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Constraints on which GPIOs may be assigned on the board.
@@ -335,61 +433,114 @@ impl Limits<'_> {
         self.buses.owns(pin) || self.fixed_bus_pins.contains(&pin)
     }
 
-    /// The limits with the bus pins `over` moves in place of the defaults.
+    /// Checks every pin of `buses` against the board: in range (and below
+    /// 256, so a port can hand it to a HAL that takes `u8`), not reserved,
+    /// not a fixed bus pin, on a pin the chip routes the signal to, and not
+    /// shared by two signals. The routing is not checked with
+    /// `PinMux::Fixed`, whose defaults are not moved and never opened
+    /// through `BusPins` by a port that cannot move them.
+    ///
+    /// `const` so that a port can assert its defaults at compile time.
     ///
     /// # Errors
-    /// `BadBus` when the board's buses cannot be moved, when it has no such
-    /// bus, or when a pin is out of range, reserved, cannot carry its
-    /// signal, is used twice by the buses or is a bus pin that does not move
-    /// (the CLI says which; the firmware's boot line only needs the cause).
-    pub fn with_buses(&self, over: &Buses) -> Result<Self, RolesError> {
+    /// `BusError::Pin` for the first pin that fails.
+    pub const fn check_buses(&self, buses: &Buses) -> Result<(), BusError> {
+        let s = buses.signals();
+        let mut i = 0;
+        while i < s.len() {
+            let (signal, pin) = s[i];
+            i += 1;
+            let Some(pin) = pin else { continue };
+            let fault = if pin >= self.gpio_count || pin > u8::MAX as u32 {
+                Some(PinFault::OutOfRange)
+            } else if holds(self.reserved, pin) {
+                Some(PinFault::Reserved)
+            } else if holds(self.fixed_bus_pins, pin) {
+                Some(PinFault::Fixed)
+            } else if !matches!(self.mux, PinMux::Fixed) && !self.mux.routes(signal, pin) {
+                Some(PinFault::NotRoutable)
+            } else {
+                let mut j = 0;
+                let mut shared = None;
+                while j + 1 < i {
+                    if let (other, Some(p)) = s[j] {
+                        if p == pin {
+                            shared = Some(PinFault::Shared(other));
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                shared
+            };
+            if let Some(fault) = fault {
+                return Err(BusError::Pin { signal, pin, fault });
+            }
+        }
+        Ok(())
+    }
+
+    /// The limits with the bus pins `over` moves in place of the defaults.
+    /// The defaults a table keeps are checked too, against the moved ones.
+    ///
+    /// # Errors
+    /// `BusError::Fixed` when `over` moves a bus on a board whose buses
+    /// cannot move, `BusError::NoBus` when the board has no such bus, and
+    /// whatever `check_buses` refuses.
+    pub fn with_buses(&self, over: &Buses) -> Result<Self, BusError> {
+        if !over.is_none() && self.mux == PinMux::Fixed {
+            return Err(BusError::Fixed);
+        }
+        if over.spi0.is_some() && self.buses.spi0.is_none() {
+            return Err(BusError::NoBus(Bus::Spi0));
+        }
+        if over.i2c0.is_some() && self.buses.i2c0.is_none() {
+            return Err(BusError::NoBus(Bus::I2c0));
+        }
         let mut out = *self;
-        if over.is_none() {
-            return Ok(out);
-        }
-        if self.mux == PinMux::Fixed {
-            return Err(RolesError::BadBus);
-        }
-        if let Some(s) = over.spi0 {
-            if self.buses.spi0.is_none() {
-                return Err(RolesError::BadBus);
-            }
-            out.buses.spi0 = Some(s);
-        }
-        if let Some(i) = over.i2c0 {
-            if self.buses.i2c0.is_none() {
-                return Err(RolesError::BadBus);
-            }
-            out.buses.i2c0 = Some(i);
-        }
-        let pins = out.buses.pins();
-        for (i, pin) in pins.iter().enumerate() {
-            let Some(pin) = *pin else { continue };
-            if pin >= self.gpio_count
-                || self.reserved.contains(&pin)
-                || !self.mux.routes(Signal::ALL[i], pin)
-                || pins[..i].contains(&Some(pin))
-                || self.fixed_bus_pins.contains(&pin)
-            {
-                return Err(RolesError::BadBus);
-            }
-        }
+        out.buses = self.buses.overlaid(over);
+        out.check_buses(&out.buses)?;
         Ok(out)
     }
 
-    /// The bus pins a port opens its buses on for this wiring: the
-    /// overrides that pass `with_buses`, the defaults otherwise. A port
+    /// The bus pins a port opens its buses on for this wiring. A port
     /// steals the pins this returns, so it never returns an unchecked one
     /// (`BusPins`).
+    ///
+    /// # Errors
+    /// Whatever `with_buses` refuses. `parse_body` ran the same check, so a
+    /// wiring it returned for these limits passes.
+    pub fn bus_pins(&self, w: &Wiring) -> Result<BusPins, BusError> {
+        self.with_buses(&w.buses).map(|l| BusPins(l.buses))
+    }
+
+    /// The default bus pins, checked. No bus at all if they fail, which a
+    /// port rules out at compile time with `check_buses`.
     #[must_use]
-    pub fn bus_pins(&self, w: &Wiring) -> BusPins {
-        BusPins(self.with_buses(&w.buses).map_or(self.buses, |l| l.buses))
+    pub fn default_bus_pins(&self) -> BusPins {
+        self.bus_pins(&Wiring::EMPTY)
+            .unwrap_or(BusPins(Buses::NONE))
+    }
+
+    /// The wiring and the bus pins a port runs with: `result` and the bus
+    /// pins it was checked against, or the error, no roles and the default
+    /// bus pins. Both come from one check, so the roles never sit on a bus
+    /// pin the port opens.
+    pub fn settle(
+        &self,
+        result: Result<Wiring, RolesError>,
+    ) -> (Result<Wiring, RolesError>, Wiring, BusPins) {
+        let checked = result.and_then(|w| Ok((w, self.bus_pins(&w)?)));
+        match checked {
+            Ok((w, pins)) => (Ok(w), w, pins),
+            Err(e) => (Err(e), Wiring::EMPTY, self.default_bus_pins()),
+        }
     }
 }
 
-/// Bus pins a port may hand to its peripherals: the profile's defaults, or
-/// overrides that `Limits::with_buses` accepted (in range, not reserved,
-/// routable, distinct). Only `Limits::bus_pins` builds one.
+/// Bus pins a port may hand to its peripherals: ones `Limits::check_buses`
+/// accepted (in range and below 256, not reserved, routable, distinct).
+/// The field is private, so only `Limits::bus_pins` builds one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BusPins(Buses);
 
@@ -405,6 +556,25 @@ impl BusPins {
     pub fn i2c0(&self) -> Option<I2cPins> {
         self.0.i2c0
     }
+
+    /// SCK / MOSI / MISO of `spi.bus` index 0 as the `u8` a HAL takes.
+    #[must_use]
+    pub fn spi0_u8(&self) -> Option<[u8; 3]> {
+        self.0.spi0.map(|p| [p.sck, p.mosi, p.miso].map(gpio_u8))
+    }
+
+    /// SDA / SCL of `i2c.bus` index 0 as the `u8` a HAL takes.
+    #[must_use]
+    pub fn i2c0_u8(&self) -> Option<[u8; 2]> {
+        self.0.i2c0.map(|p| [p.sda, p.scl].map(gpio_u8))
+    }
+}
+
+/// A checked bus pin as `u8`. `check_buses` refuses pins above 255, so the
+/// cast keeps every value a `BusPins` holds.
+#[allow(clippy::cast_possible_truncation)]
+const fn gpio_u8(pin: u32) -> u8 {
+    pin as u8
 }
 
 /// Whether `name` is a valid role name: 1..=16 characters of `a-z` / `0-9` /
@@ -675,7 +845,7 @@ impl DisplayConfig {
             Some(b"tab5") => {
                 // scale, at most once and optional.
                 let mut v: [Option<u32>; 1] = [None];
-                parse_keys(words, &[b"scale"], &mut v)?;
+                parse_keys(words, &[b"scale"], &mut v, RolesError::BadDisplay)?;
                 Ok(DisplayConfig::Tab5 {
                     scale: v[0].unwrap_or(1),
                 })
@@ -684,7 +854,7 @@ impl DisplayConfig {
                 // spi, cs, dc, rst, rotation, each exactly once; scale optional.
                 const KEYS: [&[u8]; 6] = [b"spi", b"cs", b"dc", b"rst", b"rotation", b"scale"];
                 let mut v: [Option<u32>; 6] = [None; 6];
-                parse_keys(words, &KEYS, &mut v)?;
+                parse_keys(words, &KEYS, &mut v, RolesError::BadDisplay)?;
                 let [
                     Some(spi),
                     Some(cs),
@@ -711,7 +881,7 @@ impl DisplayConfig {
                 const KEYS: [&[u8]; 7] =
                     [b"spi", b"cs", b"dc", b"rst", b"bl", b"rotation", b"scale"];
                 let mut v: [Option<u32>; 7] = [None; 7];
-                parse_keys(words, &KEYS, &mut v)?;
+                parse_keys(words, &KEYS, &mut v, RolesError::BadDisplay)?;
                 let [
                     Some(spi),
                     Some(cs),
@@ -797,25 +967,22 @@ impl DisplayConfig {
 }
 
 /// Reads `key=value` words into `v`, in the order of `keys`; each key at
-/// most once.
+/// most once. Every malformed word, a value that is not a number included,
+/// is `err`: the error of the line the words are on, so the boot line names
+/// that line rather than a role.
 fn parse_keys<'a>(
     words: impl Iterator<Item = &'a [u8]>,
     keys: &[&[u8]],
     v: &mut [Option<u32>],
+    err: RolesError,
 ) -> Result<(), RolesError> {
     for w in words {
-        let eq = w
-            .iter()
-            .position(|b| *b == b'=')
-            .ok_or(RolesError::BadDisplay)?;
-        let k = keys
-            .iter()
-            .position(|k| *k == &w[..eq])
-            .ok_or(RolesError::BadDisplay)?;
+        let eq = w.iter().position(|b| *b == b'=').ok_or(err)?;
+        let k = keys.iter().position(|k| *k == &w[..eq]).ok_or(err)?;
         if v[k].is_some() {
-            return Err(RolesError::BadDisplay);
+            return Err(err);
         }
-        v[k] = Some(parse_u32(&w[eq + 1..])?);
+        v[k] = Some(parse_u32(&w[eq + 1..]).map_err(|_| err)?);
     }
     Ok(())
 }
@@ -953,20 +1120,7 @@ impl TouchConfig {
                 // cs and the calibration exactly once; irq at most once.
                 const KEYS: [&[u8]; 6] = [b"cs", b"irq", b"x-min", b"x-max", b"y-min", b"y-max"];
                 let mut v: [Option<u32>; 6] = [None; 6];
-                for w in words {
-                    let eq = w
-                        .iter()
-                        .position(|b| *b == b'=')
-                        .ok_or(RolesError::BadTouch)?;
-                    let k = KEYS
-                        .iter()
-                        .position(|k| *k == &w[..eq])
-                        .ok_or(RolesError::BadTouch)?;
-                    if v[k].is_some() {
-                        return Err(RolesError::BadTouch);
-                    }
-                    v[k] = Some(parse_u32(&w[eq + 1..])?);
-                }
+                parse_keys(words, &KEYS, &mut v, RolesError::BadTouch)?;
                 let [
                     Some(cs),
                     irq,
@@ -1132,20 +1286,8 @@ pub fn parse_body(body: &[u8], version: u16, limits: &Limits<'_>) -> Result<Wiri
 /// Reads the `key=value` words of a bus line, each key exactly once.
 fn parse_bus<const N: usize>(text: &[u8], keys: &[&[u8]; N]) -> Result<[u32; N], RolesError> {
     let mut v: [Option<u32>; N] = [None; N];
-    for w in text.split(|b| *b == b' ').filter(|w| !w.is_empty()) {
-        let eq = w
-            .iter()
-            .position(|b| *b == b'=')
-            .ok_or(RolesError::BadBus)?;
-        let k = keys
-            .iter()
-            .position(|k| *k == &w[..eq])
-            .ok_or(RolesError::BadBus)?;
-        if v[k].is_some() {
-            return Err(RolesError::BadBus);
-        }
-        v[k] = Some(parse_u32(&w[eq + 1..])?);
-    }
+    let words = text.split(|b| *b == b' ').filter(|w| !w.is_empty());
+    parse_keys(words, keys, &mut v, RolesError::BadBus)?;
     let mut out = [0; N];
     for (o, v) in out.iter_mut().zip(v) {
         *o = v.ok_or(RolesError::BadBus)?;
