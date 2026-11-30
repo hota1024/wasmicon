@@ -803,7 +803,7 @@ existing thing that does the job today.
 | `assets write --board X` | `assets pack`, then flashes the image to the board's assets slot through the same flasher as `deploy` (`--flash-baud` too). Per device, not per app: the last write wins | Nothing |
 | `fw install <version> [--board X] [--variant v]` / `fw build` | Downloads a release firmware, or builds one with chosen backends and the JIT tier (docs/firmware-manager.md §8, §11) | The written procedure (`apps/lcd-demo-rs/README.md`) |
 | `fw flash [<build>] --board X` | Flashes **the firmware**. Without a build, the project's `[firmware]` pin. The only command that writes firmware | The written procedure |
-| `fw list` / `fw current` | The builds on hand / the board's build next to the pin (docs/firmware-manager.md §6) | Nothing |
+| `fw list` / `fw current` | The builds on hand / the board's build, read from flash with no firmware running (`--port` / `--ser`; docs/firmware-manager.md §6) | Nothing |
 | `pack <app.wasm>` | Builds the slot image (§3.4). In stage 1, the input for an external flasher | Nothing |
 | `config show` / `set` / `apply` / `reset` | View / write / push from `wasmicon.toml` / erase the role map (§3.9 / §4.7) | Nothing (today: reflash the firmware) |
 | `monitor` | Opens the serial port and captures the trace. Enumerates `/dev/cu.usb*` and **records the identity at the head** (§3.8) | `cat /dev/cu.usbmodemXXXX \| tee` |

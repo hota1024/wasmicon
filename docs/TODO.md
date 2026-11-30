@@ -2162,6 +2162,17 @@ this manager (the owner, 2026-11-30; §4).
       assets slots on the Pico family; the same for the ESP file of §8-8 if it is not the ELF
 - [ ] (3) Release job (§5-7, §8-3, §8-8) and manifest; `fw list`, `fw install`, `fw flash`,
       `fw current` (§8-6)
+    - [x] `fw release-build` / `fw manifest` and .github/workflows/release.yml (a tag
+          `v<version>` publishes the release; by hand it keeps an artifact). Every
+          release file is an ELF, the Pico ones too: an adopted default (picotool takes
+          ELFs and keeps their binary info; the runner has no picotool for UF2).
+          Built and gathered locally for rp2350 and esp32c5. **The workflow has not
+          run**: no tag was pushed and it was not dispatched
+    - [x] `fw install` (curl, SHA-256 checked), `fw list`, `fw flash`, `fw current`
+          (`espflash read-flash` of the app descriptor, `picotool info -f`). Tested
+          against a stand-in release and real release files; **not run on a board,
+          and no download from GitHub yet** (no release exists)
+    - [ ] `fw list --remote` (the releases on GitHub)
     - [x] The build name and ID embedded at build time (docs/firmware-manager.md §4):
           `picotool info` reads them from the rp2040 and rp2350 ELFs, and they sit in
           the app descriptor of the esp32s3 and esp32c5 images. Not run on a board
