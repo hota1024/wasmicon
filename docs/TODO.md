@@ -2150,12 +2150,14 @@ this manager (the owner, 2026-11-30; §4).
 
 ### Implementation (no stage has started)
 
-- [ ] (1) Checks that need no decision: refuse a firmware image whose end reaches the app
-      slot (`0x100000`; on the ESP chips the image starts at `0x10000`, so at most 960 KiB)
-      in every port's build or a script, before flashing (docs/firmware-manager.md §10);
-      `deploy` passes a selector to `picotool` (docs/firmware-manager.md §2). The test that
-      holds the longest identity line under its buffer exists
-      (`ports/common/tests/identity.rs`)
+- [x] (1) Checks that need no decision (2026-11-30): a firmware that reaches the app slot
+      fails the link of rp2040 and rp2350 (`ASSERT` in `memory.x`) and is not flashed by
+      the ESP ports' cargo runner, `tools/flash-esp.sh`, which measures the image espflash
+      would write against 960 KiB (docs/firmware-manager.md §10);
+      `ports/common/tests/fw_end.rs` ties both to the profiles. `deploy` and `assets
+      write` take `--ser` for picotool (docs/firmware-manager.md §2). The test that holds
+      the longest identity line under its buffer exists (`ports/common/tests/identity.rs`).
+      Not run on a board: flashing through the new runner, and `--ser` with two Picos
 - [ ] (2) Hardware: whether UF2 / `picotool load` of the firmware keeps the app, config and
       assets slots on the Pico family; the same for the ESP file of §8-8 if it is not the ELF
 - [ ] (3) Release job (§5-7, §8-3, §8-8) and manifest; `fw list`, `fw install`, `fw flash`,

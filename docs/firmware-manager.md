@@ -47,11 +47,11 @@ one in the board's flash**, not anything on the host. So:
   effect; only `fw flash` does.
 - Several boards can be connected, and the flashers address them differently: an
   ESP chip by its serial port (`espflash --port`), a Pico in BOOTSEL by its USB
-  serial number (`picotool --ser`). `deploy` today passes no selector to `picotool`:
-  it runs `picotool load -F`, which reboots a running rp2350 firmware into BOOTSEL
-  through its reset interface (docs/decisions.md A-11) and writes whichever board
-  picotool finds, so with two Picos connected it cannot say which one it writes.
-  `fw flash` needs a selector for both.
+  serial number (`picotool --ser`). `deploy` and `assets write` take `--ser` and pass
+  it to every picotool call (`load -F` reboots a running rp2350 firmware into BOOTSEL
+  through its reset interface, docs/decisions.md A-11); without it picotool takes the
+  one board it finds and refuses when it finds several. `fw flash` takes the same
+  selectors.
 
 ## 3. Compatibility and identity are separate questions
 
@@ -233,9 +233,13 @@ So:
     partition (docs/verification-report.md §10), so the app image may be at most
     960 KiB, not 1 MiB.
   - The rule is on the end offset of the image, not its size.
-  - The Pico ports already refuse at boot when `__flash_binary_end` reaches the slot
-    (`slot::SlotError::Overlap`), but by then the slot is overwritten. The release
-    job and `fw build` have to refuse before flashing; no such check exists.
+  - The Pico ports refuse at boot when `__flash_binary_end` reaches the slot
+    (`slot::SlotError::Overlap`), but by then the slot is overwritten. So their
+    `memory.x` asserts it and the link fails. The ESP ports cannot assert it at link
+    time (the link addresses are cache mappings), so their cargo runner,
+    `tools/flash-esp.sh`, builds the image espflash would write and refuses one over
+    960 KiB. `ports/common/tests/fw_end.rs` ties both literals to the profiles. The
+    release job and `fw build` reuse these checks.
 - **Flashing must not erase the slots.** On the ESP32-S3, `espflash flash` of the ELF
   erases only the app's sectors: a marker at `0x700000` survived it
   (docs/verification-report.md §10). That result does not cover a `.bin`: an image
