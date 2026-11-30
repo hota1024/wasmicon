@@ -72,7 +72,17 @@ pub fn run(opts: &Options) -> Result<bool> {
         slot::HEADER_LEN
     );
     if opts.jit {
-        println!("{JIT_FIRMWARE_NOTE}");
+        // `pack` never sees the board, so it says what to look for.
+        println!(
+            "  jit: the app asks for the JIT tier; a firmware built without it runs the app interpreted"
+        );
+        println!("       (its `wasmicon id` line has ` jit` when it has the tier)");
+        match board {
+            Some(p) => println!("       build one: {}", crate::deploy::jit_build_command(p)),
+            None => println!(
+                "       build one: cd ports/<board> && cargo build --release --features jit"
+            ),
+        }
     }
 
     // Stage 1 hands the image to an external flasher
@@ -114,14 +124,6 @@ pub fn flash_hint(sl: profile::Slot, image: &std::path::Path) {
 
 /// Start of XIP on RP2040 / RP2350. Base of the address passed to `picotool`.
 pub const XIP_BASE: u64 = 0x1000_0000;
-
-/// Printed when the image asks for the JIT. Neither `pack` nor `deploy`
-/// reads the firmware on the board, and no command installs one yet, so
-/// they say what to look for and how to build one.
-pub const JIT_FIRMWARE_NOTE: &str = "  jit: the app asks for the JIT tier. A firmware built without it runs \
-     the app interpreted;\n       its `wasmicon id` line has ` jit` when it has the tier. To build \
-     one: `cargo build --release --features jit`\n       in ports/<board> (ESP32-S3: `sh \
-     ports/esp32s3/build.sh build --release --features jit`)";
 
 /// Builds the slot image (header + wasm). `jit` sets `slot::FLAG_JIT`.
 #[must_use]

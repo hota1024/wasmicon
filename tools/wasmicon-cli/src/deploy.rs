@@ -320,7 +320,20 @@ pub fn run(opts: &Options) -> Result<bool> {
         println!("  touch: {t}");
     }
     if plan.jit {
-        println!("{}", pack::JIT_FIRMWARE_NOTE);
+        // The firmware is not read before flashing; `--monitor` reads its
+        // boot log and fails when it has no JIT (`judge_capture`).
+        println!(
+            "  jit: the app asks for the JIT tier; a firmware built without it runs the app interpreted"
+        );
+        println!(
+            "       {}",
+            if opts.monitor && !opts.no_run {
+                "--monitor fails if the boot log says the firmware has none"
+            } else {
+                "deploy --monitor checks the boot log for it"
+            }
+        );
+        println!("       build one: {}", jit_build_command(plan.board));
     }
 
     let mode = Mode::of(opts, plan.slot.flasher);
@@ -368,7 +381,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         println!("-> handing reset and capture to espflash monitor:");
         let args = espflash_monitor_args(chip, port.as_deref());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let taken = monitor::capture_cmd(
+        let taken = monitor::capture_cmd_stats(
             "espflash",
             &args,
             &monitor::Options {
@@ -389,7 +402,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                  press EN or run deploy again"
             );
         }
-        return taken;
+        return judge_capture(&plan, &taken?);
     }
 
     // Both flashers have started the app by now (`write-bin` resets,
@@ -402,7 +415,7 @@ pub fn run(opts: &Options) -> Result<bool> {
     };
 
     println!("-> running; capturing the trace:");
-    monitor::capture(
+    let stats = monitor::capture_stats(
         session,
         &monitor::Options {
             port: None,
@@ -411,7 +424,53 @@ pub fn run(opts: &Options) -> Result<bool> {
             idle: opts.idle,
             timeout: opts.timeout,
         },
-    )
+    )?;
+    judge_capture(&plan, &stats)
+}
+
+/// Judges a `--monitor` capture: usable, and for a `[runtime] jit` app, run
+/// by a firmware that has the JIT. Before flashing, `deploy` cannot tell
+/// which firmware the board has (it only prints a note); the
+/// boot log says it, so this is where a JIT app on a firmware without the
+/// tier fails (docs/decisions.md A-14).
+///
+/// # Errors
+/// As `monitor::report`.
+pub fn judge_capture(plan: &Plan, stats: &monitor::Stats) -> Result<bool> {
+    let usable = monitor::report(stats)?;
+    if plan.jit && stats.no_jit {
+        eprintln!(
+            "  the app asks for the JIT, but the firmware on {} has none, so it ran interpreted.\n  \
+             Build and flash a firmware with the tier, then deploy again:\n    {}",
+            plan.board.name,
+            jit_build_command(plan.board)
+        );
+        return Ok(false);
+    }
+    Ok(usable)
+}
+
+/// The command that builds a firmware with the JIT tier for `board`, from
+/// the repository root. A profile that is a firmware variant names the
+/// port's feature for it (`esp32s3-psram` is `ports/esp32s3` with `psram`).
+#[must_use]
+pub fn jit_build_command(board: &Profile) -> String {
+    let (dir, variant) = match board.name {
+        "esp32s3-psram" => ("esp32s3", Some("psram")),
+        "esp32s3-lcd2" => ("esp32s3", Some("lcd2")),
+        "esp32p4-psram" => ("esp32p4", Some("psram")),
+        name => (name, None),
+    };
+    let features = match variant {
+        Some(v) => format!("jit,{v}"),
+        None => "jit".to_string(),
+    };
+    // The ESP32-S3 builds through its wrapper (docs/decisions.md P-10).
+    if dir == "esp32s3" {
+        format!("sh ports/esp32s3/build.sh build --release --features {features}")
+    } else {
+        format!("cd ports/{dir} && cargo build --release --features {features}")
+    }
 }
 
 /// Prints what is about to be written. The byte counts are what reaches

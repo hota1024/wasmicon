@@ -32,6 +32,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use wasmicon_port::tier;
+
 /// Default baud rate: UART0's in every port.
 pub const DEFAULT_BAUD: u32 = wasmicon_port::serial::UART_BAUD;
 
@@ -55,6 +57,9 @@ pub struct Stats {
     pub bytes: usize,
     /// Lines starting with `>` / `<` (trace lines, docs/abi-spec.md §9).
     pub trace_lines: usize,
+    /// The firmware said it has no JIT tier for an app that asks for one
+    /// (`tier::NOT_BUILT_IN`, docs/decisions.md A-14).
+    pub no_jit: bool,
     /// Why it stopped.
     pub stopped: Stopped,
 }
@@ -329,6 +334,7 @@ pub fn stream<R: Read + Send + 'static>(
     let started = Instant::now();
     let mut bytes = 0usize;
     let mut trace_lines = 0usize;
+    let mut no_jit = false;
     let mut partial: Vec<u8> = Vec::new();
     let stopped;
 
@@ -351,7 +357,10 @@ pub fn stream<R: Read + Send + 'static>(
                 bytes += chunk.len();
                 sink.write_all(&chunk).context("cannot write the capture")?;
                 sink.flush().context("cannot write the capture")?;
-                trace_lines += count_trace_lines(&chunk, &mut partial);
+                scan_lines(&chunk, &mut partial, |line| {
+                    trace_lines += usize::from(is_trace(line));
+                    no_jit |= line.ends_with(tier::NOT_BUILT_IN);
+                });
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // Hitting the overall limit must not be reported as silence.
@@ -381,29 +390,40 @@ pub fn stream<R: Read + Send + 'static>(
     Ok(Stats {
         bytes,
         trace_lines,
+        no_jit,
         stopped,
     })
 }
 
-/// Counts trace lines, joining lines that span chunks through `partial`.
-fn count_trace_lines(chunk: &[u8], partial: &mut Vec<u8>) -> usize {
-    let mut n = 0;
+/// Hands every whole line of `chunk` to `on_line`, joining lines that span
+/// chunks through `partial`. CR and NUL are dropped (same rule as
+/// `trace::normalize`).
+fn scan_lines(chunk: &[u8], partial: &mut Vec<u8>, mut on_line: impl FnMut(&[u8])) {
     for b in chunk {
         if *b == b'\n' {
-            // CR and NUL are dropped (same rule as `trace::normalize`).
             let line: Vec<u8> = partial
                 .iter()
                 .copied()
                 .filter(|c| *c != b'\r' && *c != 0)
                 .collect();
-            if matches!(line.first(), Some(b'>' | b'<')) {
-                n += 1;
-            }
+            on_line(&line);
             partial.clear();
         } else {
             partial.push(*b);
         }
     }
+}
+
+/// A trace line starts with `>` / `<` (docs/abi-spec.md §9).
+fn is_trace(line: &[u8]) -> bool {
+    matches!(line.first(), Some(b'>' | b'<'))
+}
+
+/// Counts trace lines (`scan_lines`).
+#[cfg(test)]
+fn count_trace_lines(chunk: &[u8], partial: &mut Vec<u8>) -> usize {
+    let mut n = 0;
+    scan_lines(chunk, partial, |line| n += usize::from(is_trace(line)));
     n
 }
 
@@ -430,6 +450,14 @@ pub fn run(opts: &Options) -> Result<bool> {
 /// # Errors
 /// When writing fails.
 pub fn capture(session: Session, opts: &Options) -> Result<bool> {
+    report(&capture_stats(session, opts)?)
+}
+
+/// `capture`, returning what was seen instead of judging it (for `deploy`).
+///
+/// # Errors
+/// When writing fails.
+pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
     if let Some(idle) = opts.idle {
         eprintln!("(stops after {} s of silence)", idle.as_secs());
     }
@@ -437,7 +465,7 @@ pub fn capture(session: Session, opts: &Options) -> Result<bool> {
     let mut sink = Sink::new(opts.out.as_deref())?;
     let stats = stream(session.file, &mut sink, opts.idle, opts.timeout)?;
     sink.finish()?;
-    report(&stats)
+    Ok(stats)
 }
 
 /// Lets a tool open the port and captures from that tool's stdout.
@@ -451,6 +479,15 @@ pub fn capture(session: Session, opts: &Options) -> Result<bool> {
 /// # Errors
 /// When the tool cannot be started or writing fails.
 pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options) -> Result<bool> {
+    report(&capture_cmd_stats(cmd, args, opts)?)
+}
+
+/// `capture_cmd`, returning what was seen instead of judging it (for
+/// `deploy`).
+///
+/// # Errors
+/// As `capture_cmd`.
+pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Stats> {
     if let Some(idle) = opts.idle {
         eprintln!("(stops after {} s of silence)", idle.as_secs());
     }
@@ -494,11 +531,14 @@ pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options) -> Result<bool> {
         bail!("{cmd} failed (see the output above)");
     }
 
-    report(&stats)
+    Ok(stats)
 }
 
 /// Prints the capture result and returns whether the capture is usable.
-fn report(stats: &Stats) -> Result<bool> {
+///
+/// # Errors
+/// None today; `Result` keeps the callers' shape.
+pub fn report(stats: &Stats) -> Result<bool> {
     eprintln!(
         "{}: {} B / {} trace lines",
         stats.stopped.reason(),
@@ -704,6 +744,27 @@ mod tests {
         let mut partial = Vec::new();
         let n = count_trace_lines(b"\0\0> a/b(1)\r\n\0< 0\r\n", &mut partial);
         assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn the_no_jit_line_is_seen() {
+        // A firmware without the tier says so at boot for a JIT app
+        // (`tier::NOT_BUILT_IN`); `deploy --monitor` fails on it.
+        let mut log = b"wasmicon id rp2350 fw=0.1.0\r\n".to_vec();
+        log.extend_from_slice(tier::NOT_BUILT_IN);
+        log.extend_from_slice(b"\r\n> a/b(1)\n< 0\n");
+        let mut out = Vec::new();
+        let stats = stream(std::io::Cursor::new(log), &mut out, None, None).expect("streams");
+        assert!(stats.no_jit);
+        assert_eq!(stats.trace_lines, 2);
+        let stats = stream(
+            std::io::Cursor::new(b"wasmicon id rp2350 jit\n> a/b(1)\n".to_vec()),
+            &mut out,
+            None,
+            None,
+        )
+        .expect("streams");
+        assert!(!stats.no_jit);
     }
 
     #[test]
