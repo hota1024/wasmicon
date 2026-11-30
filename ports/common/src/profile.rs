@@ -86,7 +86,9 @@ impl Interfaces {
     };
 }
 
-/// Profile of one board.
+/// Profile of one board. `Copy` so the CLI can judge an app against a
+/// build's manifest, which overrides the limits (docs/firmware-manager.md §7).
+#[derive(Clone, Copy)]
 pub struct Profile {
     /// Name used with `--board` and printed in the firmware identity line.
     pub name: &'static str,

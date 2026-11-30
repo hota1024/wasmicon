@@ -80,6 +80,30 @@ pub fn build_id((version, id): (String, String)) -> Result<String> {
     Ok(full)
 }
 
+/// What reading the board gave.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum BoardBuild {
+    /// The build ID the firmware carries.
+    Build(String),
+    /// A firmware from before the build ID: what it carries instead.
+    Predates(String),
+    /// The flasher could not read it, or flash holds no firmware image.
+    Unreadable(String),
+}
+
+impl BoardBuild {
+    /// Sorts a pair the firmware carried into a build ID or a firmware from
+    /// before it.
+    #[must_use]
+    pub fn of(pair: (String, String)) -> BoardBuild {
+        let raw = format!("{}/{}", pair.0, pair.1);
+        match build_id(pair) {
+            Ok(id) => BoardBuild::Build(id),
+            Err(_) => BoardBuild::Predates(raw),
+        }
+    }
+}
+
 /// Options of `fw current`.
 pub struct Current {
     pub board: &'static Profile,
@@ -98,6 +122,23 @@ pub struct Current {
 /// # Errors
 /// When the flasher cannot be run or fails, or the firmware names no build.
 pub fn read(opts: &Current) -> Result<String> {
+    match read_build(opts)? {
+        BoardBuild::Build(id) => Ok(id),
+        BoardBuild::Predates(raw) => {
+            bail!("the board's firmware does not name a build (`{raw}`); it predates `fw`")
+        }
+        BoardBuild::Unreadable(why) => bail!("{why}"),
+    }
+}
+
+/// `read`, telling a firmware from before the build ID apart from a board
+/// that could not be read, which `deploy::gate` treats differently.
+///
+/// # Errors
+/// Only for options that do not fit the board (`--ser` on an espflash
+/// board, `--port` on a Pico) or a board with no firmware; what the board
+/// gives is a `BoardBuild`.
+pub fn read_build(opts: &Current) -> Result<BoardBuild> {
     let Some(slot) = opts.board.slot else {
         bail!("{} has no firmware", opts.board.name);
     };
@@ -118,16 +159,18 @@ pub fn read(opts: &Current) -> Result<String> {
             cmd.arg(format!("{ESP_IMAGE_AT:#x}"))
                 .arg(ESP_HEAD_LEN.to_string())
                 .arg(&file);
-            let ok = cmd
-                .status()
-                .context("cannot start espflash (run `wasmicon doctor`)")?
-                .success();
-            if !ok {
-                bail!("espflash could not read the board's flash");
-            }
-            let head = std::fs::read(&file)?;
+            let ok = cmd.status().is_ok_and(|s| s.success());
+            let head = std::fs::read(&file).ok();
             let _ = std::fs::remove_dir_all(&dir);
-            build_id(parse_esp_head(&head)?)
+            let Some(head) = head.filter(|_| ok) else {
+                return Ok(BoardBuild::Unreadable(
+                    "espflash could not read the board's flash".to_string(),
+                ));
+            };
+            Ok(match parse_esp_head(&head) {
+                Ok(pair) => BoardBuild::of(pair),
+                Err(e) => BoardBuild::Unreadable(format!("{e:#}")),
+            })
         }
         Flasher::Picotool => {
             if opts.port.is_some() {
@@ -139,16 +182,27 @@ pub fn read(opts: &Current) -> Result<String> {
             if let Some(s) = &opts.ser {
                 cmd.args(["--ser", s]);
             }
-            let out = cmd
-                .output()
-                .context("cannot start picotool (run `wasmicon doctor`)")?;
-            if !out.status.success() {
-                bail!(
-                    "picotool could not read the board:\n{}",
-                    String::from_utf8_lossy(&out.stderr)
-                );
-            }
-            build_id(parse_picotool_info(&String::from_utf8_lossy(&out.stdout))?)
+            let out = match cmd.output() {
+                Ok(o) if o.status.success() => o,
+                Ok(o) => {
+                    return Ok(BoardBuild::Unreadable(format!(
+                        "picotool could not read the board: {}",
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )));
+                }
+                Err(e) => {
+                    return Ok(BoardBuild::Unreadable(format!(
+                        "cannot start picotool: {e}"
+                    )));
+                }
+            };
+            Ok(
+                match parse_picotool_info(&String::from_utf8_lossy(&out.stdout)) {
+                    Ok(pair) => BoardBuild::of(pair),
+                    // A firmware without binary info, as every one before the build ID.
+                    Err(e) => BoardBuild::Predates(format!("{e:#}")),
+                },
+            )
         }
     }
 }

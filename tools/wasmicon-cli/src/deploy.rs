@@ -82,6 +82,10 @@ pub struct Plan {
     pub crc: u32,
     /// The image asks for the JIT tier (`slot::FLAG_JIT`).
     pub jit: bool,
+    /// What the project asks of the board's firmware (pin, JIT).
+    pub expect: Expect,
+    /// Which limits the app was judged against, when there is a pin.
+    pub judged_note: Option<String>,
     /// The wiring table written alongside (`lcd-cs=17 ...`). `None` = no
     /// roles handed out.
     pub roles: Option<String>,
@@ -191,7 +195,10 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         );
     }
     let tables = check::Tables::of(opts.manifest.as_ref(), board);
-    let verdict = check::judge(&wasm, board, &facts, declared, &provided, tables);
+    // With a `[firmware]` pin, the pinned build's limits (docs/firmware-manager.md §7).
+    let (judged, pinned_facts, judged_note) =
+        crate::fw::judged_profile(opts.manifest.as_ref(), board)?;
+    let verdict = check::judge(&wasm, judged, &facts, declared, &provided, tables);
     if !verdict.is_ok() {
         bail!(
             "check failed ({} failures on {}); see `wasmicon check {} --board {}`",
@@ -208,7 +215,7 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
     // may not fit with the JIT: check that too before flashing, as `check`
     // does.
     let jit = opts.manifest.as_ref().is_some_and(|m| m.jit);
-    if jit && let Err((_, e)) = check::instantiate_tier(&wasm, board, true) {
+    if jit && let Err((_, e)) = check::instantiate_tier(&wasm, judged, true) {
         bail!(
             "the JIT tier does not fit on {}: {e}; see `wasmicon check {} --board {}`",
             board.name,
@@ -228,6 +235,9 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         Some(m) => m.wiring(board, facts.per_iface.contains_key("uart"))?,
         None => Wiring::EMPTY,
     };
+    if let Some(f) = &pinned_facts {
+        crate::fw::check_formats(f, wiring.version())?;
+    }
     let regions = pack::regions(&app, board, &wiring)?;
     let writes = write_files(&opts.path, slot.flasher, &regions)?;
 
@@ -240,6 +250,11 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         image_len: app.len(),
         crc: pack::crc_of(&app),
         jit,
+        judged_note,
+        expect: Expect {
+            pin: opts.manifest.as_ref().and_then(|m| m.pinned_build(board)),
+            jit,
+        },
         roles: pack::describe_roles(&wiring.roles),
         display: pack::describe_display(&wiring),
         touch: pack::describe_touch(&wiring),
@@ -354,28 +369,11 @@ pub fn run(opts: &Options) -> Result<bool> {
     if let Some(t) = &plan.touch {
         println!("  touch: {t}");
     }
-    if plan.jit {
-        // The firmware is not read before flashing; `--monitor` reads its
-        // boot log and fails when it has no JIT (`judge_capture`).
-        println!(
-            "  jit: the app asks for the JIT tier; a firmware built without it runs the app interpreted"
-        );
-        println!(
-            "       {}",
-            if opts.monitor && !opts.no_run {
-                "--monitor fails if the boot log says the firmware has none"
-            } else {
-                "deploy --monitor checks the boot log for it"
-            }
-        );
-        println!(
-            "       build one: {}",
-            if opts.monitor && !opts.no_run {
-                jit_trace_build_command(plan.board, opts.uart)
-            } else {
-                jit_build_command(plan.board)
-            }
-        );
+    if let Some(pin) = &plan.expect.pin {
+        println!("  firmware: {pin} (pinned)");
+    }
+    if let Some(n) = &plan.judged_note {
+        println!("  {n}");
     }
 
     let mode = Mode::of(opts, plan.slot.flasher);
@@ -399,19 +397,6 @@ pub fn run(opts: &Options) -> Result<bool> {
         None
     };
 
-    // With `--monitor` on a board whose trace has its own port, open the port
-    // and set the baud rate before anything is flashed: the app starts right
-    // after the write (`picotool reboot`). Setting it while data flows mixes
-    // up the lines (item 2 in the `monitor` module docs).
-    let session = if opts.monitor && !opts.no_run && !mode.shared_port {
-        let port = monitor::choose(&monitor::ports(), opts.port.as_deref())?;
-        let s = monitor::open(&port, monitor::DEFAULT_BAUD)?;
-        eprintln!("opened {} (before flashing)", s.port().display());
-        Some(s)
-    } else {
-        None
-    };
-
     // Several espflash calls must reach the same board. Without `--port`
     // espflash picks a port on each call (and asks, on a terminal), so pick
     // it once here.
@@ -423,6 +408,61 @@ pub fn run(opts: &Options) -> Result<bool> {
                 .context("the espflash calls must reach one board")?,
         ),
         (p, ..) => p,
+    };
+
+    // A pinned or JIT project: read the board's build first, and write
+    // nothing when it is the wrong one (docs/decisions.md A-15). Other
+    // projects make exactly the calls of before. The RTT capture has read
+    // and checked the board already and left an ESP chip halted in its
+    // bootloader; this read keeps it there, and a stop restarts it.
+    if plan.expect.reads_board() {
+        let halt = rtt.is_some();
+        let board = crate::fw::current::read_build(&crate::fw::current::Current {
+            board: plan.board,
+            port: port.clone(),
+            ser: opts.ser.clone(),
+            halt,
+        })?;
+        match gate(&plan.expect, &board, plan.board.name) {
+            Gate::Stop(why) => {
+                if let (true, Some(chip), Some(p)) =
+                    (halt, monitor::rtt_chip(plan.board), port.as_deref())
+                    && !monitor::espflash_reset(chip, p)
+                {
+                    eprintln!("  the board may be left in its bootloader by the read; press RST");
+                }
+                bail!("{why}");
+            }
+            Gate::Go(note) => {
+                if let crate::fw::current::BoardBuild::Build(id) = &board {
+                    println!("  board runs: {id}");
+                }
+                if let Some(n) = note {
+                    println!("{n}");
+                    println!(
+                        "       a firmware built without it runs the app interpreted; build one: {}",
+                        if opts.monitor && !opts.no_run {
+                            jit_trace_build_command(plan.board, opts.uart)
+                        } else {
+                            jit_build_command(plan.board)
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    // With `--monitor` on a board whose trace has its own port, open the port
+    // and set the baud rate before anything is flashed: the app starts right
+    // after the write (`picotool reboot`). Setting it while data flows mixes
+    // up the lines (item 2 in the `monitor` module docs).
+    let session = if opts.monitor && !opts.no_run && !mode.shared_port {
+        let port = monitor::choose(&monitor::ports(), opts.port.as_deref())?;
+        let s = monitor::open(&port, monitor::DEFAULT_BAUD)?;
+        eprintln!("opened {} (before flashing)", s.port().display());
+        Some(s)
+    } else {
+        None
     };
 
     // Stage 1 uses an external flasher (docs/app-workflow.md §3.5). The tool
@@ -542,6 +582,89 @@ pub fn run(opts: &Options) -> Result<bool> {
     // Only a Pico board gets here: an ESP32 board shares its port (RTT or
     // the espflash hand-off above).
     judge_capture(&plan, &stats, monitor::Source::UartPico)
+}
+
+/// What `deploy` asks of the firmware on the board, from the project.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Expect {
+    /// The build ID the `[firmware]` pin names on this board.
+    pub pin: Option<String>,
+    /// `[runtime] jit`: the firmware needs the JIT tier.
+    pub jit: bool,
+}
+
+impl Expect {
+    /// Whether the board has to be read before writing. A project with
+    /// neither a pin nor the JIT deploys exactly as before, with no read.
+    #[must_use]
+    pub fn reads_board(&self) -> bool {
+        self.pin.is_some() || self.jit
+    }
+}
+
+/// `deploy`'s verdict on the board's firmware, before anything is written.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Gate {
+    /// Write; with a note to print first, if any.
+    Go(Option<String>),
+    /// Write nothing; the reason names the fix.
+    Stop(String),
+}
+
+/// Decides whether `deploy` writes, from what the project expects and what
+/// the board's firmware says it is (docs/decisions.md A-15):
+///
+/// - with a pin, the board must run exactly the pinned build; a board that
+///   cannot be read, or runs a firmware from before the build ID, stops it
+/// - without a pin, a `[runtime] jit` app stops only on a build read
+///   without the JIT; when the board cannot be read, the note of before
+///   stands and `--monitor` still checks the boot log (`judge_capture`)
+#[must_use]
+pub fn gate(expect: &Expect, board: &crate::fw::current::BoardBuild, name: &str) -> Gate {
+    use crate::fw::current::BoardBuild;
+    let flash = |id: &str| {
+        let version = id.split('/').next().unwrap_or(id);
+        format!(
+            "wasmicon fw install {version} --board {name} --variant {} && wasmicon fw flash {id}",
+            id.rsplit('/').next().unwrap_or("trace")
+        )
+    };
+    if let Some(pin) = &expect.pin {
+        return match board {
+            BoardBuild::Build(id) if id == pin => Gate::Go(None),
+            BoardBuild::Build(id) => Gate::Stop(format!(
+                "{name} runs {id}, but wasmicon.toml pins {pin}; flash the pinned build first:\n    {}",
+                flash(pin)
+            )),
+            BoardBuild::Predates(raw) => Gate::Stop(format!(
+                "{name} runs a firmware from before build IDs (`{raw}`), but wasmicon.toml pins \
+                 {pin}; flash the pinned build first:\n    {}",
+                flash(pin)
+            )),
+            BoardBuild::Unreadable(why) => Gate::Stop(format!(
+                "cannot read the firmware on {name} ({why}), so the pin on {pin} cannot be \
+                 checked; nothing was written"
+            )),
+        };
+    }
+    if expect.jit {
+        return match board {
+            BoardBuild::Build(id) if id.ends_with("+jit") => Gate::Go(None),
+            BoardBuild::Build(id) => {
+                let want = format!("{id}+jit");
+                Gate::Stop(format!(
+                    "the app asks for the JIT, but {name} runs {id}, which has none; \
+                     flash a JIT build first:\n    {}",
+                    flash(&want)
+                ))
+            }
+            BoardBuild::Predates(_) | BoardBuild::Unreadable(_) => Gate::Go(Some(
+                "  jit: the board's build could not be read; --monitor checks the boot log for the JIT"
+                    .to_string(),
+            )),
+        };
+    }
+    Gate::Go(None)
 }
 
 /// Judges a `--monitor` capture: usable, and for a `[runtime] jit` app, run

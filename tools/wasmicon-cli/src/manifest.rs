@@ -113,6 +113,16 @@ struct Raw {
     assets: BTreeMap<String, PathBuf>,
     #[serde(default)]
     runtime: RawRuntime,
+    /// `[firmware]`: the release this project runs on.
+    firmware: Option<RawFirmware>,
+}
+
+/// `[firmware]` (docs/firmware-manager.md §5).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawFirmware {
+    version: String,
+    variant: Option<String>,
 }
 
 /// `[runtime]`: how the firmware runs the app, the same on every board.
@@ -278,9 +288,37 @@ pub struct Manifest {
     /// `slot::FLAG_JIT` in the app slot header; `run` and `check` follow it
     /// unless told otherwise.
     pub jit: bool,
+    /// `[firmware]`: the release build this project runs on, if pinned.
+    pub firmware: Option<FirmwarePin>,
+}
+
+/// `[firmware] version` and `variant`: a pin on one release build
+/// (docs/firmware-manager.md §5, docs/TODO.md §8-2). It guards
+/// reproducibility; compatibility is still judged per axis.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FirmwarePin {
+    /// A release version; local builds (`+...`) cannot be pinned
+    /// (docs/TODO.md §8-4).
+    pub version: String,
+    /// `variant = "notrace"` (the default, as for `fw install`,
+    /// docs/decisions.md A-20) or `"trace"`. The JIT is not a key:
+    /// `[runtime] jit` adds it.
+    pub trace: bool,
 }
 
 impl Manifest {
+    /// The build ID the pin names on `board`: the pinned variant, with
+    /// `+jit` for a `[runtime] jit` project. `None` without a pin.
+    #[must_use]
+    pub fn pinned_build(&self, board: &Profile) -> Option<String> {
+        let pin = self.firmware.as_ref()?;
+        let v = crate::fw::Variant {
+            trace: pin.trace,
+            jit: self.jit,
+        };
+        Some(crate::fw::build_id(&pin.version, board, v))
+    }
+
     /// The board's wiring table in the form written to the config slot.
     ///
     /// A firmware variant reads its board's table (`Profile::wiring`;
@@ -931,6 +969,34 @@ pub fn load(path: &Path) -> Result<Manifest> {
         board_uart,
         assets: assets_table,
         jit: raw.runtime.jit,
+        firmware: match raw.firmware {
+            None => None,
+            Some(f) => Some(firmware_pin(&f).with_context(|| format!("`{}`", path.display()))?),
+        },
+    })
+}
+
+/// Checks `[firmware]`.
+fn firmware_pin(f: &RawFirmware) -> Result<FirmwarePin> {
+    crate::fw::store::check_version(&f.version)?;
+    if f.version.contains('+') {
+        bail!(
+            "[firmware] version = \"{}\" names a local build; a pin names a release \
+             (docs/TODO.md §8-4)",
+            f.version
+        );
+    }
+    let trace = match f.variant.as_deref() {
+        Some("trace") => true,
+        None | Some("notrace") => false,
+        Some(other) => bail!(
+            "[firmware] variant = \"{other}\" is not trace or notrace \
+             (the JIT comes from [runtime] jit)"
+        ),
+    };
+    Ok(FirmwarePin {
+        version: f.version.clone(),
+        trace,
     })
 }
 
@@ -1110,6 +1176,46 @@ pin_roles = ["led"]
         )
         .expect_err("keys are kebab-case only");
         assert!(format!("{e:#}").contains("cannot read"), "{e:#}");
+    }
+
+    #[test]
+    fn a_firmware_pin_names_one_release_build() {
+        let m = parse(
+            "pin",
+            "version = 1\n[firmware]\nversion = \"0.3.1\"\n[runtime]\njit = true\n",
+        )
+        .expect("loads");
+        assert_eq!(
+            m.pinned_build(&profile::RP2350).as_deref(),
+            Some("0.3.1/rp2350/notrace+jit")
+        );
+        let m = parse(
+            "pin-notrace",
+            "version = 1\n[firmware]\nversion = \"0.3.1\"\nvariant = \"trace\"\n",
+        )
+        .expect("loads");
+        assert_eq!(
+            m.pinned_build(&profile::ESP32S3_PSRAM).as_deref(),
+            Some("0.3.1/esp32s3-psram/trace")
+        );
+        assert_eq!(
+            parse("no-pin", "version = 1\n").expect("loads").firmware,
+            None
+        );
+        for (name, body, want) in [
+            ("local", "version = \"0.3.1+local.5c1e0a\"", "local build"),
+            ("dev", "version = \"0.3.1+dev\"", "local build"),
+            (
+                "jit",
+                "version = \"0.3.1\"\nvariant = \"trace+jit\"",
+                "[runtime] jit",
+            ),
+            ("path", "version = \"../x\"", "not a firmware version"),
+        ] {
+            let e =
+                parse(name, &format!("version = 1\n[firmware]\n{body}\n")).expect_err("refused");
+            assert!(format!("{e:#}").contains(want), "{name}: {e:#}");
+        }
     }
 
     #[test]
