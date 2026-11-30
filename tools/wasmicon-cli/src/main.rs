@@ -33,6 +33,9 @@ Commands:
     trace diff <a> <b>       compare the traces in two serial captures
     trace replay <log>       extract the I2C responses (or the touch reads) from a hardware trace
     doctor                   report which tools are installed
+    fw install <ver>         download a release's firmware for a board (see below)
+    fw list                  the firmware builds installed on this machine
+    fw flash <build>         flash an installed build (the only command that writes firmware)
     fw release-build <ver>   build a release's firmware files, from a source tree (CI)
     fw manifest <dir> <ver>  write manifest.toml for the files fw release-build left (CI)
 
@@ -66,6 +69,15 @@ Options for deploy:
                              default: the one picotool finds)
     --idle <secs>            --monitor stops after this much silence (default: 3; 0 disables)
     --timeout <secs>         --monitor overall limit (default: none)
+
+Options for fw install:
+    --board <name>           the board (default: [defaults] board in wasmicon.toml)
+    --variant <v>            trace, trace+jit, notrace, notrace+jit or all
+                             (default: trace, or trace+jit with [runtime] jit)
+
+Options for fw flash:
+    --port <dev>             serial port of an espflash board
+    --ser <serial>           USB serial number of a Pico
 
 Options for assets pack:
     -o <file>                output path (default: assets.bin next to wasmicon.toml)
@@ -701,9 +713,91 @@ fn parse_assets(mut args: impl Iterator<Item = String>) -> Result<AssetsCmd> {
 fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
     let sub = args
         .next()
-        .context("fw needs a subcommand: release-build or manifest")?;
+        .context("fw needs a subcommand: install, list, flash, release-build or manifest")?;
     match sub.as_str() {
         "-h" | "--help" => help(),
+        "install" => {
+            let mut version = None;
+            let mut board = None;
+            let mut variant = None;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--board" => board = Some(args.next().context("--board needs a value")?),
+                    "--variant" => variant = Some(args.next().context("--variant needs a value")?),
+                    other if other.starts_with('-') => {
+                        bail!("unknown option `{other}`\n\n{USAGE}")
+                    }
+                    other if version.is_none() => version = Some(other.to_string()),
+                    other => bail!("unexpected argument `{other}`"),
+                }
+            }
+            let version = version.context("fw install needs the version")?;
+            let project = find_manifest()?;
+            let board = board
+                .or_else(|| project.as_ref().and_then(|m| m.default_board.clone()))
+                .context("no board: pass --board or set [defaults] board in wasmicon.toml")?;
+            let p = pack::resolve_board(&board)?;
+            // A `[runtime] jit` project needs the `+jit` build (docs/TODO.md §8-11).
+            let variants: Vec<wasmicon_cli::fw::Variant> = match variant.as_deref() {
+                Some("all") => wasmicon_cli::fw::Variant::ALL.to_vec(),
+                Some(v) => vec![wasmicon_cli::fw::Variant::parse(v)?],
+                None => vec![wasmicon_cli::fw::Variant {
+                    trace: true,
+                    jit: project.as_ref().is_some_and(|m| m.jit),
+                }],
+            };
+            let ids: Vec<String> = variants
+                .iter()
+                .map(|v| wasmicon_cli::fw::build_id(&version, p, *v))
+                .collect();
+            let got = wasmicon_cli::fw::store::install(&version, |b| ids.contains(&b.entry.id))?;
+            for b in got {
+                println!("installed {}  ({} B)", b.entry.id, b.entry.size);
+            }
+            println!("  flash with: wasmicon fw flash {}", ids[0]);
+            Ok(true)
+        }
+        "list" => {
+            if let Some(extra) = args.next() {
+                bail!("unexpected argument `{extra}`");
+            }
+            let builds = wasmicon_cli::fw::store::list()?;
+            if builds.is_empty() {
+                println!("no firmware installed (wasmicon fw install <version> --board <name>)");
+            }
+            for (_, b, path) in builds {
+                println!(
+                    "{:<34} sha256 {}  {}",
+                    b.entry.id,
+                    &b.entry.sha256[..12.min(b.entry.sha256.len())],
+                    path.display()
+                );
+            }
+            Ok(true)
+        }
+        "flash" => {
+            let mut id = None;
+            let mut port = None;
+            let mut ser = None;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--port" => {
+                        port = Some(PathBuf::from(args.next().context("--port needs a value")?));
+                    }
+                    "--ser" => ser = Some(args.next().context("--ser needs a value")?),
+                    other if other.starts_with('-') => {
+                        bail!("unknown option `{other}`\n\n{USAGE}")
+                    }
+                    other if id.is_none() => id = Some(other.to_string()),
+                    other => bail!("unexpected argument `{other}`"),
+                }
+            }
+            wasmicon_cli::fw::flash(&wasmicon_cli::fw::Flash {
+                id: id.context("fw flash needs a build ID, as `fw list` prints it")?,
+                port,
+                ser,
+            })
+        }
         "release-build" => {
             let mut version = None;
             let mut board = None;
@@ -745,7 +839,9 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             );
             Ok(true)
         }
-        other => bail!("unknown fw subcommand `{other}` (release-build or manifest)"),
+        other => bail!(
+            "unknown fw subcommand `{other}` (install, list, flash, release-build or manifest)"
+        ),
     }
 }
 

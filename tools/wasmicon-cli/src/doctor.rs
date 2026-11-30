@@ -67,6 +67,7 @@ pub fn run() -> Result<bool> {
     let picotool = probe("picotool", &["version"]);
     let espflash = probe("espflash", &["--version"]);
     let probe_rs = probe("probe-rs", &["--version"]);
+    let curl = probe("curl", &["--version"]);
 
     // Rust apps
     match &rustc {
@@ -111,6 +112,14 @@ pub fn run() -> Result<bool> {
         None => line(
             "espflash",
             "missing (needed to flash esp32s3 / esp32c5 / esp32p4)",
+            false,
+        ),
+    }
+    match &curl {
+        Some(v) => line("curl", &strip_name("curl", v), true),
+        None => line(
+            "curl",
+            "missing (needed by `fw install` to download firmware)",
             false,
         ),
     }

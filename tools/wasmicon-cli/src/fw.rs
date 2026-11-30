@@ -1,8 +1,9 @@
 //! `wasmicon fw`: the firmware manager (docs/firmware-manager.md,
 //! docs/decisions.md A-15).
 //!
-//! This module names firmware builds and builds them from a source tree;
-//! `fw::manifest` describes a set of builds.
+//! This module names firmware builds, builds them from a source tree and
+//! flashes them; `fw::manifest` describes a set of builds, `fw::store` keeps
+//! the ones installed on this machine.
 //!
 //! A build is one board profile in one variant (`trace` / `notrace`, each
 //! with or without `jit`). Its ID is `<version>/<profile>/<variant>`, the
@@ -10,6 +11,7 @@
 //! build name, `ports/common/build/git.rs`).
 
 pub mod manifest;
+pub mod store;
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -339,4 +341,101 @@ pub fn release_build(opts: &ReleaseBuild) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// Splits a build ID into `(version, profile, variant)`.
+///
+/// # Errors
+/// When `id` is not `<version>/<profile>/<variant>` with a known profile and
+/// variant.
+pub fn parse_id(id: &str) -> Result<(String, &'static Profile, Variant)> {
+    let mut parts = id.split('/');
+    let (Some(version), Some(board), Some(variant), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        bail!("`{id}` is not a build ID (<version>/<board>/<variant>, as `fw list` prints it)");
+    };
+    store::check_version(version)?;
+    let p = crate::pack::resolve_board(board)?;
+    if p.slot.is_none() {
+        bail!("{} has no firmware", p.name);
+    }
+    Ok((version.to_string(), p, Variant::parse(variant)?))
+}
+
+/// Options of `fw flash`.
+pub struct Flash {
+    /// The build ID, as `fw list` prints it.
+    pub id: String,
+    /// `--port`: the serial port of an espflash board.
+    pub port: Option<PathBuf>,
+    /// `--ser`: the USB serial number of a Pico.
+    pub ser: Option<String>,
+}
+
+/// Flashes an installed build: the only command that writes firmware
+/// (docs/decisions.md A-15). The file is checked against its manifest and,
+/// on the ESP chips, against the app slot first.
+///
+/// # Errors
+/// When the build is not installed or does not match, does not fit, or the
+/// flasher cannot be started. A flasher that runs and fails is `Ok(false)`.
+pub fn flash(opts: &Flash) -> Result<bool> {
+    let (version, p, _) = parse_id(&opts.id)?;
+    let not_installed = || {
+        format!(
+            "{} is not installed; run `wasmicon fw install {version} --board {}`",
+            opts.id, p.name
+        )
+    };
+    let m = store::manifest(&version)?.with_context(not_installed)?;
+    let b = m.find(&opts.id).with_context(not_installed)?;
+    let elf = store::installed(&version, b)?.with_context(not_installed)?;
+    let Some(slot) = p.slot else {
+        bail!("{} has no firmware", p.name);
+    };
+    crate::deploy::check_ser(opts.ser.as_deref(), slot.flasher)?;
+    check_fits(p, &elf)?;
+    let file = elf.to_string_lossy().into_owned();
+    let (cmd, args) = match slot.flasher {
+        Flasher::Espflash { chip } => {
+            let mut args = vec!["flash".to_string(), "--chip".to_string(), chip.to_string()];
+            if let Some(port) = &opts.port {
+                args.extend(["--port".to_string(), port.to_string_lossy().into_owned()]);
+            }
+            args.push(file);
+            ("espflash", args)
+        }
+        Flasher::Picotool => {
+            if opts.port.is_some() {
+                bail!("--port picks an espflash board; a Pico is picked with --ser");
+            }
+            // `-f` reboots a running wasmicon firmware into BOOTSEL through its
+            // reset interface, `-x` starts the new one.
+            let mut args: Vec<String> = ["load", file.as_str(), "-t", "elf", "-f", "-x"]
+                .map(str::to_string)
+                .to_vec();
+            if let Some(s) = &opts.ser {
+                args.extend(["--ser".to_string(), s.clone()]);
+            }
+            ("picotool", args)
+        }
+    };
+    println!("-> flashing {} ({})", opts.id, b.entry.file);
+    if matches!(slot.flasher, Flasher::Picotool) {
+        // docs/TODO.md §8, stage (2).
+        println!(
+            "  note: whether `picotool load` of a firmware keeps the app, config and assets\n  \
+             slots of a Pico has not been checked on a board yet"
+        );
+    }
+    let ok = Command::new(cmd)
+        .args(&args)
+        .status()
+        .with_context(|| format!("cannot start {cmd} (run `wasmicon doctor`)"))?
+        .success();
+    if ok {
+        println!("-> {} runs {}", p.name, opts.id);
+    }
+    Ok(ok)
 }
