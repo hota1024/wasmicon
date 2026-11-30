@@ -50,6 +50,7 @@ Options for check:
 Options for pack:
     -o <file>                output path (default: <input>.bin)
     --board <name>           check that the image fits the slot and print the flash command
+    --jit / --no-jit         ask the firmware for the JIT tier, or not (default: [runtime] jit, else off)
 
 Options for deploy:
     --board <name>           target board (default: [defaults] board in wasmicon.toml)
@@ -470,10 +471,13 @@ fn parse_pack(args: impl Iterator<Item = String>) -> Result<pack::Options> {
     let mut path: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut board: Option<String> = None;
+    let mut jit: Option<bool> = None;
 
     let mut args = args.peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--jit" => jit = Some(true),
+            "--no-jit" => jit = Some(false),
             "-o" => out = Some(PathBuf::from(args.next().context("-o needs a value")?)),
             "--board" => board = Some(args.next().context("--board needs a value")?),
             "-h" | "--help" => help(),
@@ -490,11 +494,18 @@ fn parse_pack(args: impl Iterator<Item = String>) -> Result<pack::Options> {
     let path = path.context("pass the .wasm to pack\n\n".to_string() + USAGE)?;
     // Without `--board`, use the manifest default (docs/app-workflow.md §4.7).
     // An unreadable manifest is an error, for the reason given in `parse_run`.
+    let manifest = find_manifest()?;
+    let jit = jit.unwrap_or_else(|| manifest.as_ref().is_some_and(|m| m.jit));
     let board = match board {
         Some(b) => Some(b),
-        None => find_manifest()?.and_then(|m| m.default_board),
+        None => manifest.and_then(|m| m.default_board),
     };
-    Ok(pack::Options { path, out, board })
+    Ok(pack::Options {
+        path,
+        out,
+        board,
+        jit,
+    })
 }
 
 enum Monitor {

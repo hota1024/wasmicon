@@ -25,6 +25,16 @@ pub const FORMAT_VERSION: u16 = 1;
 /// Header size. The wasm starts right after it.
 pub const HEADER_LEN: usize = 16;
 
+/// Flag: run the app through the JIT tier (`[runtime] jit`,
+/// docs/decisions.md A-14).
+///
+/// The flags are hints that never change what the app does, only how fast
+/// it runs: the JIT gives the interpreter's traces (docs/decisions.md D-10).
+/// So a reader ignores the bits it does not know, and the format version
+/// stays 1. A firmware from before the flags read the field as reserved and
+/// never checked it, and one built without the JIT tier interprets.
+pub const FLAG_JIT: u16 = 1;
+
 /// Why the slot cannot be read.
 ///
 /// `ports/common` is written under the same constraints as the ports, so no
@@ -77,13 +87,16 @@ impl SlotError {
 /// offset  size  contents
 /// 0       4     magic "WMCA" (Wasmicon App)
 /// 4       2     format version (u16 LE, = 1)
-/// 6       2     reserved (0)
+/// 6       2     flags (u16 LE; `FLAG_JIT`, other bits 0)
 /// 8       4     wasm length (u32 LE)
 /// 12      4     CRC-32 of the wasm (u32 LE)
 /// 16      n     wasm
 /// ```
 #[derive(Clone, Copy)]
 pub struct Header {
+    /// Flags (`FLAG_JIT`). Bits this firmware does not know are kept here
+    /// and ignored.
+    pub flags: u16,
     /// Length of the wasm.
     pub len: usize,
     /// CRC-32 stored in the header.
@@ -118,9 +131,18 @@ pub fn parse_header(head: &[u8]) -> Result<Header, SlotError> {
         return Err(SlotError::UnsupportedVersion { found: version });
     }
     Ok(Header {
+        flags: u16::from_le_bytes([head[6], head[7]]),
         len: u32::from_le_bytes([head[8], head[9], head[10], head[11]]) as usize,
         crc: u32::from_le_bytes([head[12], head[13], head[14], head[15]]),
     })
+}
+
+impl Header {
+    /// Whether the app asks for the JIT tier (`FLAG_JIT`).
+    #[must_use]
+    pub fn jit(&self) -> bool {
+        self.flags & FLAG_JIT != 0
+    }
 }
 
 /// Checks that the body read matches the header.
@@ -149,6 +171,14 @@ pub fn verify(wasm: &[u8], h: &Header) -> Result<(), SlotError> {
 /// # Errors
 /// Empty, wrong magic, wrong version, short length or CRC mismatch.
 pub fn parse(bytes: &[u8]) -> Result<&[u8], SlotError> {
+    parse_app(bytes).map(|(_, wasm)| wasm)
+}
+
+/// `parse`, with the header (for its flags).
+///
+/// # Errors
+/// As `parse`.
+pub fn parse_app(bytes: &[u8]) -> Result<(Header, &[u8]), SlotError> {
     let h = parse_header(bytes)?;
     let Some(need) = image_end(h.len) else {
         return Err(SlotError::Truncated {
@@ -163,7 +193,7 @@ pub fn parse(bytes: &[u8]) -> Result<&[u8], SlotError> {
         });
     };
     verify(wasm, &h)?;
-    Ok(wasm)
+    Ok((h, wasm))
 }
 
 /// Reads the slot from memory-mapped (XIP) flash.
@@ -187,12 +217,12 @@ pub unsafe fn read_xip(
     xip_base: usize,
     slot: Slot,
     fw_end: usize,
-) -> Result<&'static [u8], SlotError> {
+) -> Result<(Header, &'static [u8]), SlotError> {
     // SAFETY: this function's own contract guarantees that `slot.len` bytes
     // from `xip_base + slot.offset` are readable memory-mapped flash that stays
     // mapped for the rest of the program, which is exactly what `xip_region`
     // requires.
-    parse(unsafe { xip_region(xip_base, slot, fw_end) }?)
+    parse_app(unsafe { xip_region(xip_base, slot, fw_end) }?)
 }
 
 /// The CRC in the app slot's header on memory-mapped (XIP) flash, without
@@ -242,13 +272,13 @@ pub unsafe fn xip_region(
     Ok(unsafe { core::slice::from_raw_parts(slot_start as *const u8, slot.len as usize) })
 }
 
-/// Builds the header (for the writer).
+/// Builds the header (for the writer). `flags` is `FLAG_JIT` or 0.
 #[must_use]
-pub fn header(wasm: &[u8]) -> [u8; HEADER_LEN] {
+pub fn header(wasm: &[u8], flags: u16) -> [u8; HEADER_LEN] {
     let mut h = [0u8; HEADER_LEN];
     h[..4].copy_from_slice(&MAGIC);
     h[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
-    // 6..8 is reserved (0).
+    h[6..8].copy_from_slice(&flags.to_le_bytes());
     let len = u32::try_from(wasm.len()).unwrap_or(u32::MAX);
     h[8..12].copy_from_slice(&len.to_le_bytes());
     h[12..16].copy_from_slice(&crc32(wasm).to_le_bytes());

@@ -40,7 +40,7 @@ use wasmicon_port::assets::{self, Directory};
 use wasmicon_port::fmt::Buf;
 use wasmicon_port::identity::{self, Identity};
 use wasmicon_port::roles::{self, BusPins, Limits, Wiring};
-use wasmicon_port::{Hal, idle, slot};
+use wasmicon_port::{Hal, idle, slot, tier};
 
 use board::Pico2Board;
 use wasmicon_port::serial::{LineKind, Serial, UART_BAUD, write_parts};
@@ -190,6 +190,7 @@ fn main() -> ! {
                 fw: env!("CARGO_PKG_VERSION"),
                 git: env!("WASMICON_GIT"),
                 trace: cfg!(feature = "trace"),
+                jit: cfg!(feature = "jit"),
             },
             &mut out,
         );
@@ -241,10 +242,10 @@ fn main() -> ! {
 
     // The firmware embeds no app (docs/app-workflow.md §3.3). If the slot is
     // empty or corrupt, pick_guest has already printed the reason.
-    let Some(guest) = pick_guest(hal.board_mut().serial()) else {
+    let Some((guest, jit)) = pick_guest(hal.board_mut().serial()) else {
         idle::park(hal.board_mut());
     };
-    let outcome = run(&mut hal, guest, arena_buf, scratch_buf);
+    let outcome = run(&mut hal, guest, jit, arena_buf, scratch_buf);
 
     // Print the reason first. release_all below may wait without bound (the
     // `BSY` wait in `spi_close`, say; docs/TODO.md §2.1), so cleaning up first
@@ -336,7 +337,8 @@ fn pick_assets(serial: &mut impl Serial) -> (Option<&'static [u8]>, Directory) {
 ///
 /// The slot is memory-mapped in flash, so the slice is handed to `decode`
 /// as is, without a copy to RAM (docs/design-notes.md §4).
-fn pick_guest(serial: &mut impl Serial) -> Option<&'static [u8]> {
+/// The flag is whether the app asks for the JIT tier (`slot::FLAG_JIT`).
+fn pick_guest(serial: &mut impl Serial) -> Option<(&'static [u8], bool)> {
     // `__flash_binary_end` is a linker symbol; only its address is used, never
     // its contents.
     let fw_end = (&raw const __flash_binary_end) as usize;
@@ -347,13 +349,16 @@ fn pick_guest(serial: &mut impl Serial) -> Option<&'static [u8]> {
     // inside the 4 MB flash. Overlap with the firmware is rejected by read_xip
     // using fw_end.
     match unsafe { slot::read_xip(XIP_BASE, SLOT, fw_end) } {
-        Ok(wasm) => {
+        Ok((header, wasm)) => {
             out.str("wasmicon: slot ");
             out.u32(wasm.len() as u32);
             out.str(" B crc32=");
             out.hex(wasmicon_port::crc32(wasm), 8);
+            if header.jit() {
+                out.str(" jit");
+            }
             serial.write_line(LineKind::Firmware, &[out.as_bytes()]);
-            Some(wasm)
+            Some((wasm, header.jit()))
         }
         Err(e) => {
             out.str("wasmicon: ");
@@ -369,6 +374,7 @@ fn pick_guest(serial: &mut impl Serial) -> Option<&'static [u8]> {
 fn run(
     hal: &mut Hal<Pico2Board<Out>>,
     guest: &[u8],
+    jit: bool,
     arena_buf: &'static mut [u8],
     scratch_buf: &'static mut [u8],
 ) -> Result<(), wasmicon_core::Error> {
@@ -379,7 +385,16 @@ fn run(
     let v = validate::validate(&m, &MCU_CONFIG, &mut arena, &mut scratch)?;
     // Exec is allocated before linear memory, which takes the rest of the arena.
     let mut exec = Exec::new(&MCU_CONFIG, &mut arena)?;
+    let compiled = tier::compile(
+        jit,
+        &m,
+        &v,
+        &mut arena,
+        &mut scratch,
+        hal.board_mut().serial(),
+    )?;
     let mut inst = instantiate(m, v, &MCU_CONFIG, &mut arena, hal)?;
+    inst.jit = compiled;
 
     if let Some(start) = inst.module.start {
         invoke(&mut inst, &mut exec, hal, start, &[], &mut [])?;

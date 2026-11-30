@@ -15,6 +15,10 @@ rust-version = "1.85"
 # Build that writes the trace. On by default.
 default = ["trace"]
 trace = []
+# The JIT tier (docs/decisions.md A-14). Off by default: without it the
+# compiler and executor are left out, and an app that asks for the JIT runs
+# interpreted and says so at boot.
+jit = ["wasmicon-core/jit"]
 # Hardware diagnosis: drives the port layer directly before the guest runs and
 # reads the ILI9341 ID (src/probe.rs). Diagnosis only, so off by default.
 hw-probe = []

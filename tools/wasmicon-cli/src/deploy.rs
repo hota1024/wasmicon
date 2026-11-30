@@ -71,6 +71,8 @@ pub struct Plan {
     /// The slot image: header + wasm.
     pub image_len: usize,
     pub crc: u32,
+    /// The image asks for the JIT tier (`slot::FLAG_JIT`).
+    pub jit: bool,
     /// The wiring table written alongside (`lcd-cs=17 ...`). `None` = no
     /// roles handed out.
     pub roles: Option<String>,
@@ -179,7 +181,21 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         );
     }
 
-    let app = pack::build(&wasm);
+    // `[runtime] jit` goes in the app slot header (`slot::FLAG_JIT`,
+    // docs/decisions.md A-14), not in the config slot. The compiled code
+    // shares the arena with linear memory, so an app that fits interpreted
+    // may not fit with the JIT: check that too before flashing, as `check`
+    // does.
+    let jit = opts.manifest.as_ref().is_some_and(|m| m.jit);
+    if jit && let Err((_, e)) = check::instantiate_tier(&wasm, board, true) {
+        bail!(
+            "the JIT tier does not fit on {}: {e}; see `wasmicon check {} --board {}`",
+            board.name,
+            opts.path.display(),
+            board.name
+        );
+    }
+    let app = pack::build(&wasm, jit);
     let slot = pack::fits(board, app.len())?;
     check_flash_baud(opts.flash_baud, slot.flasher)?;
     // The wiring table (docs/app-workflow.md §3.9). The firmware has no
@@ -199,6 +215,7 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         wasm_len: wasm.len(),
         image_len: app.len(),
         crc: pack::crc_of(&app),
+        jit,
         roles: pack::describe_roles(&wiring.roles),
         display: pack::describe_display(&wiring),
         touch: pack::describe_touch(&wiring),
@@ -301,6 +318,9 @@ pub fn run(opts: &Options) -> Result<bool> {
     }
     if let Some(t) = &plan.touch {
         println!("  touch: {t}");
+    }
+    if plan.jit {
+        println!("{}", pack::JIT_FIRMWARE_NOTE);
     }
 
     let mode = Mode::of(opts, plan.slot.flasher);

@@ -27,6 +27,9 @@ pub struct Options {
     /// `--board`. When given, the image is checked against the slot size and
     /// the flash command is printed.
     pub board: Option<String>,
+    /// Set `slot::FLAG_JIT`: `--jit` / `--no-jit`, else `[runtime] jit`
+    /// (docs/decisions.md A-14).
+    pub jit: bool,
 }
 
 /// Writes the slot image.
@@ -36,7 +39,7 @@ pub struct Options {
 pub fn run(opts: &Options) -> Result<bool> {
     let wasm = std::fs::read(&opts.path)
         .with_context(|| format!("cannot read `{}`", opts.path.display()))?;
-    let image = build(&wasm);
+    let image = build(&wasm, opts.jit);
 
     // The extension is `.bin`. `picotool load` decides the file type by
     // extension, so a custom name like `.slot` is rejected with "does not
@@ -68,6 +71,9 @@ pub fn run(opts: &Options) -> Result<bool> {
         wasm.len(),
         slot::HEADER_LEN
     );
+    if opts.jit {
+        println!("{JIT_FIRMWARE_NOTE}");
+    }
 
     // Stage 1 hands the image to an external flasher
     // (docs/app-workflow.md §3.5). Tool and arguments differ per board.
@@ -109,11 +115,20 @@ pub fn flash_hint(sl: profile::Slot, image: &std::path::Path) {
 /// Start of XIP on RP2040 / RP2350. Base of the address passed to `picotool`.
 pub const XIP_BASE: u64 = 0x1000_0000;
 
-/// Builds the slot image (header + wasm).
+/// Printed when the image asks for the JIT. Neither `pack` nor `deploy`
+/// reads the firmware on the board, and no command installs one yet, so
+/// they say what to look for and how to build one.
+pub const JIT_FIRMWARE_NOTE: &str = "  jit: the app asks for the JIT tier. A firmware built without it runs \
+     the app interpreted;\n       its `wasmicon id` line has ` jit` when it has the tier. To build \
+     one: `cargo build --release --features jit`\n       in ports/<board> (ESP32-S3: `sh \
+     ports/esp32s3/build.sh build --release --features jit`)";
+
+/// Builds the slot image (header + wasm). `jit` sets `slot::FLAG_JIT`.
 #[must_use]
-pub fn build(wasm: &[u8]) -> Vec<u8> {
+pub fn build(wasm: &[u8], jit: bool) -> Vec<u8> {
     let mut image = Vec::with_capacity(slot::image_len(wasm.len()));
-    image.extend_from_slice(&slot::header(wasm));
+    let flags = if jit { slot::FLAG_JIT } else { 0 };
+    image.extend_from_slice(&slot::header(wasm, flags));
     image.extend_from_slice(wasm);
     image
 }

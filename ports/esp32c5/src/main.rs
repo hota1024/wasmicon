@@ -28,7 +28,7 @@ use wasmicon_port::assets::{self, Directory};
 use wasmicon_port::fmt::Buf;
 use wasmicon_port::identity::{self, Identity};
 use wasmicon_port::roles::{self, BusPins, Limits, Wiring};
-use wasmicon_port::{idle, slot, Hal};
+use wasmicon_port::{idle, slot, tier, Hal};
 
 use board::EspBoard;
 use wasmicon_port::serial::{write_parts, LineKind, Serial, UART_BAUD};
@@ -138,6 +138,7 @@ fn main() -> ! {
                 fw: env!("CARGO_PKG_VERSION"),
                 git: env!("WASMICON_GIT"),
                 trace: cfg!(feature = "trace"),
+                jit: cfg!(feature = "jit"),
             },
             &mut out,
         );
@@ -239,11 +240,12 @@ fn main() -> ! {
 /// is copied: the slot is 64 KiB but an app is a few KB, and DRAM is nearly
 /// full (docs/TODO.md §1.4). The copy comes from the arena, so no static
 /// region grows.
+/// The flag is whether the app asks for the JIT tier (`slot::FLAG_JIT`).
 fn pick_guest<'a>(
     storage: &mut FlashStorage<'_>,
     arena: &mut Arena<'a>,
     serial: &mut SerialPort<'static>,
-) -> Option<&'a [u8]> {
+) -> Option<(&'a [u8], bool)> {
     let mut line = [0u8; 96];
     let mut out = Buf::new(&mut line);
 
@@ -333,8 +335,11 @@ fn pick_guest<'a>(
     out.u32(header.len as u32);
     out.str(" B crc32=");
     out.hex(header.crc, 8);
+    if header.jit() {
+        out.str(" jit");
+    }
     serial.write_line(LineKind::Firmware, &[out.as_bytes()]);
-    Some(buf)
+    Some((buf, header.jit()))
 }
 
 /// Reads the wiring table from the config slot and prints the table, or the
@@ -428,14 +433,23 @@ fn run(
         let (storage, serial) = hal.board_mut().parts();
         pick_guest(storage, &mut arena, serial)
     };
-    let Some(guest) = guest else {
+    let Some((guest, jit)) = guest else {
         return Ok(false);
     };
     let m = decode::decode(guest, &mut arena)?;
     let v = validate::validate(&m, &MCU_CONFIG, &mut arena, &mut scratch)?;
     // Exec is allocated before linear memory, which takes the rest of the arena.
     let mut exec = Exec::new(&MCU_CONFIG, &mut arena)?;
+    let compiled = tier::compile(
+        jit,
+        &m,
+        &v,
+        &mut arena,
+        &mut scratch,
+        hal.board_mut().parts().1,
+    )?;
     let mut inst = instantiate(m, v, &MCU_CONFIG, &mut arena, hal)?;
+    inst.jit = compiled;
 
     if let Some(start) = inst.module.start {
         invoke(&mut inst, &mut exec, hal, start, &[], &mut [])?;

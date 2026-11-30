@@ -246,8 +246,9 @@ pub struct Manifest {
     /// (by name) is the order of the slot's directory.
     pub assets: BTreeMap<String, PathBuf>,
     /// `[runtime] jit`: the firmware compiles the app with the JIT tier
-    /// before running it (docs/decisions.md A-14). `deploy` writes it to the
-    /// config slot; `run` and `check` follow it unless told otherwise.
+    /// before running it (docs/decisions.md A-14). `deploy` and `pack` set
+    /// `slot::FLAG_JIT` in the app slot header; `run` and `check` follow it
+    /// unless told otherwise.
     pub jit: bool,
 }
 
@@ -917,6 +918,15 @@ pin_roles = ["led"]
         )
         .expect_err("keys are kebab-case only");
         assert!(format!("{e:#}").contains("cannot read"), "{e:#}");
+    }
+
+    #[test]
+    fn runtime_jit_is_read() {
+        let m = parse("jit", "version = 1\n[runtime]\njit = true\n").expect("loads");
+        assert!(m.jit);
+        let m = parse("no-jit", "version = 1\n").expect("loads");
+        assert!(!m.jit);
+        assert!(parse("jit-typo", "version = 1\n[runtime]\njt = true\n").is_err());
     }
 
     #[test]
