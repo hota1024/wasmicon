@@ -9,7 +9,7 @@ use super::{
 };
 use crate::error::{Error, Result, Trap};
 use crate::instance::{Instance, NO_FUNC, Resolver};
-use crate::interp::{Frame, MAX_HOST_ARITY, Peak, load_at, numeric, store_at};
+use crate::interp::{self, Frame, MAX_HOST_ARITY, Peak, load_at, numeric, store_at};
 
 /// Runs defined function `func`, whose `nparams` arguments are in
 /// `stack[..nparams]`. The results end up in `stack[..nresults]`.
@@ -514,22 +514,9 @@ fn run(
 
             MEMORY_INIT => {
                 let d = w!(1) as usize;
-                let n = s!(x) as u32 as usize;
-                let dst = s!(lo!(2)) as u32 as usize;
-                let src = s!(hi!(2)) as u32 as usize;
-                let seg = if inst.dropped_data[d] {
-                    &[][..]
-                } else {
-                    inst.module.datas[d].bytes
-                };
-                if src + n > seg.len() {
-                    return Err(Error::Trap(Trap::MemoryOutOfBounds));
-                }
-                let m = mem!();
-                if dst + n > m.len() {
-                    return Err(Error::Trap(Trap::MemoryOutOfBounds));
-                }
-                m.bytes_mut()[dst..dst + n].copy_from_slice(&seg[src..src + n]);
+                let n = s!(x) as u32;
+                let (dst, src) = (s!(lo!(2)) as u32, s!(hi!(2)) as u32);
+                interp::memory_init(inst, d, dst, src, n)?;
                 ip += 3;
             }
             DATA_DROP => {
@@ -537,25 +524,15 @@ fn run(
                 ip += 2;
             }
             MEMORY_COPY => {
-                let n = s!(x) as u32 as usize;
-                let dst = s!(lo!(1)) as u32 as usize;
-                let src = s!(hi!(1)) as u32 as usize;
-                let m = mem!();
-                if src + n > m.len() || dst + n > m.len() {
-                    return Err(Error::Trap(Trap::MemoryOutOfBounds));
-                }
-                m.bytes_mut().copy_within(src..src + n, dst);
+                let n = s!(x) as u32;
+                let (dst, src) = (s!(lo!(1)) as u32, s!(hi!(1)) as u32);
+                interp::memory_copy(inst, dst, src, n)?;
                 ip += 2;
             }
             MEMORY_FILL => {
-                let n = s!(x) as u32 as usize;
-                let dst = s!(lo!(1)) as u32 as usize;
-                let v = s!(hi!(1)) as u8;
-                let m = mem!();
-                if dst + n > m.len() {
-                    return Err(Error::Trap(Trap::MemoryOutOfBounds));
-                }
-                m.bytes_mut()[dst..dst + n].fill(v);
+                let n = s!(x) as u32;
+                let (dst, v) = (s!(lo!(1)) as u32, s!(hi!(1)) as u8);
+                interp::memory_fill(inst, dst, v, n)?;
                 ip += 2;
             }
 

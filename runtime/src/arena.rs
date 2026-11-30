@@ -81,6 +81,26 @@ impl<'a> Arena<'a> {
         self.alloc(n, 0u8)
     }
 
+    /// Lends the free part of the arena to `f` as an arena of its own, and
+    /// takes it back afterwards: what `f` allocates is free again once `f`
+    /// returns and nothing it returned still borrows it.
+    ///
+    /// For working memory that a pass needs only while it runs: the
+    /// validator's stacks and then the JIT compiler's share one scratch
+    /// buffer instead of adding up (docs/decisions.md A-14).
+    pub fn scope<'s, R>(&'s mut self, f: impl FnOnce(&mut Arena<'s>) -> R) -> R {
+        let len = self.buf.len();
+        // SAFETY: [used, len) lies inside `buf` and nothing at or after
+        // `used` has been handed out. The sub-arena's slices live for `'s`,
+        // the borrow of `self`, so this arena hands out nothing (and lends
+        // nothing again) while any of them, or a result that keeps them, is
+        // alive. `used` is unchanged, so the bytes are reused only after that.
+        let rest = unsafe {
+            core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().add(self.used), len - self.used)
+        };
+        f(&mut Arena::new(rest))
+    }
+
     /// Hands out everything that is left. The contents are NOT initialized.
     ///
     /// Used for linear memory. A bump allocator cannot grow an allocation, so

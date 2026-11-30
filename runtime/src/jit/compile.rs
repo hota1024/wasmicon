@@ -28,11 +28,22 @@ use crate::validate::Validated;
 
 /// Compiles every defined function of a validated module.
 ///
-/// The code goes in `arena`; `scratch` holds the working stacks and can be
-/// reused afterwards. Fails with `Unsupported` when a frame needs more than
-/// 65,535 slots (beyond the default `Config` limits; the last 16-bit value is
-/// `KONST`) and with `OutOfArena` when the code does not fit.
+/// The code goes in `arena`; `scratch` holds the working stacks, about
+/// 10 B per operand of the deepest function and 28 B per control level, and
+/// is free again when this returns (`Arena::scope`). Fails with
+/// `Unsupported` when a frame needs more than 65,535 slots (beyond the
+/// default `Config` limits; the last 16-bit value is `KONST`) and with
+/// `OutOfArena` when the code does not fit `arena` or the stacks `scratch`.
 pub fn compile<'a>(
+    m: &Module<'_, '_>,
+    v: &Validated<'_>,
+    arena: &mut Arena<'a>,
+    scratch: &mut Arena<'_>,
+) -> Result<Compiled<'a>> {
+    scratch.scope(|s| compile_in(m, v, arena, s))
+}
+
+fn compile_in<'a>(
     m: &Module<'_, '_>,
     v: &Validated<'_>,
     arena: &mut Arena<'a>,
@@ -540,7 +551,19 @@ impl Fn<'_, '_, '_> {
     }
 
     /// `local.set` / `local.tee` of local `x`. `tee` leaves the value on the stack.
+    ///
+    /// The pop is here, once, and not in each way `store_local` writes the
+    /// value: a `local.set x` of `x` itself once returned early without it,
+    /// and the stale height shifted every slot after it.
     fn set_local(&mut self, x: u16, tee: bool) {
+        self.store_local(x, tee);
+        if !tee {
+            self.h -= 1;
+        }
+    }
+
+    /// Writes the top of the stack to local `x`, leaving the height alone.
+    fn store_local(&mut self, x: u16, tee: bool) {
         let top = self.h - 1;
         let s = self.vs[top];
         if s == x {
@@ -549,9 +572,6 @@ impl Fn<'_, '_, '_> {
         if s == KONST {
             self.flush_local(x, top);
             self.load(x, top);
-            if !tee {
-                self.h -= 1;
-            }
             return;
         }
         // Retarget the instruction that produced the value, unless an older
@@ -564,9 +584,8 @@ impl Fn<'_, '_, '_> {
             self.out.patch_x(l.pos, x);
             self.last = None;
             if tee {
+                // The temporary was never written; the value lives in `x`.
                 self.vs[top] = x;
-            } else {
-                self.h -= 1;
             }
             return;
         }
@@ -574,9 +593,6 @@ impl Fn<'_, '_, '_> {
         self.out.head(COPY, x);
         self.out.word(u32::from(s));
         self.last = None;
-        if !tee {
-            self.h -= 1;
-        }
     }
 
     fn end(&mut self) {

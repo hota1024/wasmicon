@@ -242,6 +242,61 @@ pub(crate) fn store_at(mem: &mut Memory<'_>, addr: u32, offset: u32, src: &[u8])
     Ok(())
 }
 
+/// `at .. at + n` when it lies within `len` bytes. The sum is taken in
+/// `u64`: in `usize` it wraps on the 32-bit boards and passes the check
+/// (docs/decisions.md P-07).
+#[inline]
+fn span(at: u32, n: u32, len: usize) -> Result<core::ops::Range<usize>> {
+    let end = u64::from(at) + u64::from(n);
+    if end > len as u64 {
+        return Err(Error::Trap(Trap::MemoryOutOfBounds));
+    }
+    Ok(at as usize..end as usize)
+}
+
+/// The memory, for the bulk instructions (validation proves there is one).
+fn memory<'x, 'a>(inst: &'x mut Instance<'_, 'a>) -> Result<&'x mut Memory<'a>> {
+    inst.memory.as_mut().ok_or(Error::Invalid("unknown memory"))
+}
+
+/// `memory.init` of data segment `d`, shared by both tiers so their traps
+/// cannot drift apart (docs/decisions.md D-10).
+pub(crate) fn memory_init(
+    inst: &mut Instance<'_, '_>,
+    d: usize,
+    dst: u32,
+    src: u32,
+    n: u32,
+) -> Result<()> {
+    let seg = if inst.dropped_data[d] {
+        &[][..]
+    } else {
+        inst.module.datas[d].bytes
+    };
+    let from = span(src, n, seg.len())?;
+    let m = memory(inst)?;
+    let to = span(dst, n, m.len())?;
+    m.bytes_mut()[to].copy_from_slice(&seg[from]);
+    Ok(())
+}
+
+/// `memory.copy`, shared by both tiers.
+pub(crate) fn memory_copy(inst: &mut Instance<'_, '_>, dst: u32, src: u32, n: u32) -> Result<()> {
+    let m = memory(inst)?;
+    let from = span(src, n, m.len())?;
+    let to = span(dst, n, m.len())?;
+    m.bytes_mut().copy_within(from, to.start);
+    Ok(())
+}
+
+/// `memory.fill`, shared by both tiers.
+pub(crate) fn memory_fill(inst: &mut Instance<'_, '_>, dst: u32, v: u8, n: u32) -> Result<()> {
+    let m = memory(inst)?;
+    let to = span(dst, n, m.len())?;
+    m.bytes_mut()[to].fill(v);
+    Ok(())
+}
+
 /// Trapping float-to-integer conversion. Out of range and NaN trap.
 /// `lo` is inclusive, `hi` exclusive. The bounds are powers of two, so f64
 /// represents them exactly.
@@ -795,22 +850,10 @@ fn run<'m>(
                         // memory.init
                         let d = leb_u32(cur.body, &mut cur.pc) as usize;
                         cur.pc += 1; // 0x00
-                        let n = pop!() as u32 as usize;
-                        let src = pop!() as u32 as usize;
-                        let dst = pop!() as u32 as usize;
-                        let seg = if inst.dropped_data[d] {
-                            &[][..]
-                        } else {
-                            inst.module.datas[d].bytes
-                        };
-                        if src + n > seg.len() {
-                            return Err(Error::Trap(Trap::MemoryOutOfBounds));
-                        }
-                        let m = mem!();
-                        if dst + n > m.len() {
-                            return Err(Error::Trap(Trap::MemoryOutOfBounds));
-                        }
-                        m.bytes_mut()[dst..dst + n].copy_from_slice(&seg[src..src + n]);
+                        let n = pop!() as u32;
+                        let src = pop!() as u32;
+                        let dst = pop!() as u32;
+                        memory_init(inst, d, dst, src, n)?;
                     }
                     9 => {
                         let d = leb_u32(cur.body, &mut cur.pc) as usize;
@@ -818,25 +861,17 @@ fn run<'m>(
                     }
                     10 => {
                         cur.pc += 2; // 0x00 0x00
-                        let n = pop!() as u32 as usize;
-                        let src = pop!() as u32 as usize;
-                        let dst = pop!() as u32 as usize;
-                        let m = mem!();
-                        if src + n > m.len() || dst + n > m.len() {
-                            return Err(Error::Trap(Trap::MemoryOutOfBounds));
-                        }
-                        m.bytes_mut().copy_within(src..src + n, dst);
+                        let n = pop!() as u32;
+                        let src = pop!() as u32;
+                        let dst = pop!() as u32;
+                        memory_copy(inst, dst, src, n)?;
                     }
                     11 => {
                         cur.pc += 1; // 0x00
-                        let n = pop!() as u32 as usize;
+                        let n = pop!() as u32;
                         let v = pop!() as u8;
-                        let dst = pop!() as u32 as usize;
-                        let m = mem!();
-                        if dst + n > m.len() {
-                            return Err(Error::Trap(Trap::MemoryOutOfBounds));
-                        }
-                        m.bytes_mut()[dst..dst + n].fill(v);
+                        let dst = pop!() as u32;
+                        memory_fill(inst, dst, v, n)?;
                     }
                     _ => return Err(Error::Unsupported("unsupported 0xFC opcode")),
                 }
@@ -1497,4 +1532,19 @@ pub(crate) fn numeric(op: u8, sp: &mut usize, stack: &mut [u64]) -> Result<()> {
         _ => return Err(Error::Malformed("illegal opcode")),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::span;
+
+    #[test]
+    fn a_span_that_would_wrap_in_32_bits_traps() {
+        // On the 32-bit boards `usize` is 32 bits, where `0xffff_fff0 + 0x20`
+        // is 0x10 and would pass a check of `at + n` against the length.
+        assert!(span(0xffff_fff0, 0x20, 0x1_0000).is_err());
+        assert!(span(u32::MAX, 1, 0x1_0000).is_err());
+        assert_eq!(span(0xfff0, 0x10, 0x1_0000).ok(), Some(0xfff0..0x1_0000));
+        assert_eq!(span(0x1_0000, 0, 0x1_0000).ok(), Some(0x1_0000..0x1_0000));
+    }
 }
