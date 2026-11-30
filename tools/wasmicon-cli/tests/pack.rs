@@ -28,6 +28,10 @@ fn tmp(name: &str) -> PathBuf {
 
 /// Runs `pack` and returns the image it wrote.
 fn pack_bytes(name: &str, wasm: &[u8]) -> Vec<u8> {
+    pack_bytes_jit(name, wasm, false)
+}
+
+fn pack_bytes_jit(name: &str, wasm: &[u8], jit: bool) -> Vec<u8> {
     let dir = tmp(name);
     let input = dir.join("app.wasm");
     std::fs::write(&input, wasm).expect("cannot write");
@@ -36,6 +40,7 @@ fn pack_bytes(name: &str, wasm: &[u8]) -> Vec<u8> {
         path: input,
         out: Some(out.clone()),
         board: None,
+        jit,
     })
     .expect("pack succeeds");
     std::fs::read(&out).expect("cannot read")
@@ -50,6 +55,23 @@ fn what_pack_writes_is_what_the_firmware_reads() {
 }
 
 #[test]
+fn a_jit_app_sets_the_flag_and_nothing_else() {
+    // `[runtime] jit` travels in the app slot header (docs/decisions.md
+    // A-14): the wasm and its CRC are the same, so the config slot binding
+    // holds either way.
+    let wasm = b"\0asm\x01\0\0\0jit";
+    let jit = pack_bytes_jit("jit", wasm, true);
+    let plain = pack_bytes("no-jit", wasm);
+    let (h, read) = slot::parse_app(&jit).unwrap_or_else(|e| panic!("{}", e.reason()));
+    assert!(h.jit());
+    assert_eq!(read, wasm);
+    let (h, _) = slot::parse_app(&plain).unwrap_or_else(|e| panic!("{}", e.reason()));
+    assert!(!h.jit());
+    assert_eq!(jit[..6], plain[..6]);
+    assert_eq!(jit[8..], plain[8..]);
+}
+
+#[test]
 fn the_default_output_sits_next_to_the_input() {
     let dir = tmp("default-out");
     let input = dir.join("app.wasm");
@@ -58,6 +80,7 @@ fn the_default_output_sits_next_to_the_input() {
         path: input,
         out: None,
         board: None,
+        jit: false,
     })
     .expect("pack succeeds");
     assert!(
@@ -105,6 +128,7 @@ fn a_board_with_a_slot_gets_its_offset_checked() {
         path: input.clone(),
         out: None,
         board: Some("rp2350".to_string()),
+        jit: false,
     })
     .expect("fits the rp2350 slot");
 
@@ -115,6 +139,7 @@ fn a_board_with_a_slot_gets_its_offset_checked() {
         path: big,
         out: None,
         board: Some("rp2350".to_string()),
+        jit: false,
     })
     .expect_err("does not fit");
     assert!(format!("{e:#}").contains("does not fit"), "{e:#}");
@@ -131,6 +156,7 @@ fn a_board_without_a_slot_is_refused() {
         path: input,
         out: None,
         board: Some("host".to_string()),
+        jit: false,
     })
     .expect_err("no slot");
     assert!(format!("{e:#}").contains("not decided"), "{e:#}");
@@ -195,7 +221,7 @@ fn the_deploy_image_carries_the_app_and_the_wiring() {
         touch: None,
         ..Wiring::EMPTY
     };
-    let regions = pack::regions(&pack::build(wasm), p, &w).expect("builds");
+    let regions = pack::regions(&pack::build(wasm, false), p, &w).expect("builds");
 
     let (Some(sl), Some(rs)) = (p.slot, p.role_slot) else {
         panic!("rp2350 has a slot");
@@ -229,7 +255,7 @@ fn the_deploy_image_carries_the_app_and_the_wiring() {
 
     // An empty table is written too (a previously flashed table never
     // survives). It reads back as "no roles".
-    let empty = pack::regions(&pack::build(wasm), p, &Wiring::EMPTY).expect("builds");
+    let empty = pack::regions(&pack::build(wasm, false), p, &Wiring::EMPTY).expect("builds");
     let flash = overlay(&flash, base, &empty);
     let back = roles::parse(&flash[at..], &limits).unwrap_or_else(|e| panic!("{}", e.reason()));
     assert!(back.roles.is_empty() && back.display.is_none());
@@ -249,7 +275,7 @@ fn the_deploy_image_carries_the_app_and_the_wiring() {
         buses,
         ..Wiring::EMPTY
     };
-    let regions = pack::regions(&pack::build(wasm), p, &moved).expect("builds");
+    let regions = pack::regions(&pack::build(wasm, false), p, &moved).expect("builds");
     let flash = overlay(&flash, base, &regions);
     assert_eq!(u16::from_le_bytes([flash[at + 4], flash[at + 5]]), 6);
     let back = roles::parse(&flash[at..], &limits).unwrap_or_else(|e| panic!("{}", e.reason()));
@@ -293,10 +319,10 @@ fn a_shorter_app_over_a_longer_one_reads_back_alone() {
         };
 
         let (base, flash) = erased(p);
-        let old = pack::regions(&pack::build(&long), p, &wired).expect("builds");
+        let old = pack::regions(&pack::build(&long, false), p, &wired).expect("builds");
         assert_eq!(old[0].bytes.len(), 3 * 4096);
         let flash = overlay(&flash, base, &old);
-        let new = pack::regions(&pack::build(short), p, &Wiring::EMPTY).expect("builds");
+        let new = pack::regions(&pack::build(short, false), p, &Wiring::EMPTY).expect("builds");
         assert_eq!(new[0].bytes.len(), 4096);
         let flash = overlay(&flash, base, &new);
 
@@ -326,8 +352,12 @@ fn the_uf2_file_puts_each_region_at_its_address() {
     use wasmicon_port::roles::Wiring;
 
     let p = &profile::RP2350;
-    let regions =
-        pack::regions(&pack::build(b"\0asm\x01\0\0\0app"), p, &Wiring::EMPTY).expect("builds");
+    let regions = pack::regions(
+        &pack::build(b"\0asm\x01\0\0\0app", false),
+        p,
+        &Wiring::EMPTY,
+    )
+    .expect("builds");
     let file = pack::uf2(&regions).expect("encodes");
     let blocks: Vec<&[u8]> = file.chunks(512).collect();
     let total = regions.iter().map(|r| r.bytes.len() / 256).sum::<usize>();
@@ -377,7 +407,7 @@ fn the_deploy_image_carries_the_touch_entry() {
         touch: Some(TouchConfig::Tab5),
         ..Wiring::EMPTY
     };
-    let regions = pack::regions(&pack::build(b"\0asm\x01\0\0\0app"), p, &w).expect("builds");
+    let regions = pack::regions(&pack::build(b"\0asm\x01\0\0\0app", false), p, &w).expect("builds");
     let back =
         roles::parse(&regions[1].bytes, &limits).unwrap_or_else(|e| panic!("{}", e.reason()));
     assert_eq!(back.touch, Some(TouchConfig::Tab5));
@@ -418,8 +448,12 @@ fn every_board_with_slots_gives_regions_inside_them() {
         let (Some(sl), Some(rs)) = (p.slot, p.role_slot) else {
             continue;
         };
-        let regions = pack::regions(&pack::build(b"\0asm\x01\0\0\0app"), p, &Wiring::EMPTY)
-            .unwrap_or_else(|e| panic!("{}: {e:#}", p.name));
+        let regions = pack::regions(
+            &pack::build(b"\0asm\x01\0\0\0app", false),
+            p,
+            &Wiring::EMPTY,
+        )
+        .unwrap_or_else(|e| panic!("{}: {e:#}", p.name));
         assert!(regions[0].bytes.len() <= sl.len as usize, "{}", p.name);
         assert!(regions[1].bytes.len() <= rs.len as usize, "{}", p.name);
     }
@@ -430,7 +464,7 @@ fn every_board_with_slots_gives_regions_inside_them() {
     let big = vec![0u8; sl.len as usize - 16 + 1];
     let msg = format!(
         "{:#}",
-        pack::regions(&pack::build(&big), p, &Wiring::EMPTY)
+        pack::regions(&pack::build(&big, false), p, &Wiring::EMPTY)
             .err()
             .expect("refused")
     );
@@ -458,9 +492,11 @@ fn a_new_app_over_an_old_table_gets_no_roles() {
             ..Wiring::EMPTY
         };
         let (base, flash) = erased(p);
-        let old = pack::regions(&pack::build(b"\0asm\x01\0\0\0old"), p, &wired).expect("builds");
+        let old =
+            pack::regions(&pack::build(b"\0asm\x01\0\0\0old", false), p, &wired).expect("builds");
         let flash = overlay(&flash, base, &old);
-        let new = pack::regions(&pack::build(b"\0asm\x01\0\0\0new"), p, &wired).expect("builds");
+        let new =
+            pack::regions(&pack::build(b"\0asm\x01\0\0\0new", false), p, &wired).expect("builds");
         let at = (rs.offset - sl.offset) as usize;
 
         // The whole deploy: the new table is bound to the new app.

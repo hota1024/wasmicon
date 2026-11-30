@@ -27,6 +27,9 @@ pub struct Identity<'a> {
     /// without it prints nothing to `monitor`, so saying `trace=off` saves
     /// suspecting the wiring.
     pub trace: bool,
+    /// Whether the firmware was built with the `jit` feature. Without it an
+    /// app that asks for the JIT is interpreted (`tier::NOT_BUILT_IN`).
+    pub jit: bool,
 }
 
 /// Builds the line (without a newline). `out` of 256 bytes is enough (the
@@ -52,6 +55,11 @@ pub fn describe(id: &Identity<'_>, out: &mut Buf<'_>) {
         out.str(wasmicon_core::generated::DEVICE_PACKAGE);
     }
     out.str(if id.trace { " trace=on" } else { " trace=off" });
+    // Only when built in: the longest line (esp32s3-psram) has 4 bytes to
+    // spare under the bound below, not 8 for an explicit `jit=off`.
+    if id.jit {
+        out.str(" jit");
+    }
     out.str(" pages=");
     out.u32(p.config.max_memory_pages);
     out.str(" if=");

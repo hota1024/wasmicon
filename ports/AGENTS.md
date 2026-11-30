@@ -15,11 +15,12 @@ port that CI and the CLI use.
   `clippy::undocumented_unsafe_blocks`.
 - Each board is its own Cargo workspace with its own toolchain and
   `.cargo/config.toml`:
-  `cd ports/<board> && cargo fmt --check && cargo clippy --release -- -D warnings && cargo build --release`.
+  `cd ports/<board> && cargo fmt --check && cargo clippy --release -- -D warnings && cargo build --release`,
+  and clippy again with `--features jit` (the JIT tier, docs/decisions.md A-14).
 - `ports/esp32s3` needs the espup Xtensa toolchain and `~/export-esp.sh`
   (docs/decisions.md P-10). Go through the wrapper:
   `sh ports/esp32s3/build.sh clippy --release -- -D warnings` and again with
-  `--features hw-probe`. There is no ESP32-S3 CI job, so say in the commit body
+  `--features hw-probe` and with `--features jit`. There is no ESP32-S3 CI job, so say in the commit body
   whether it compiled.
 - Hardware results belong in `docs/verification-report.md`, not in source
   comments.

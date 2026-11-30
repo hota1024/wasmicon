@@ -13,6 +13,10 @@ rust-version = "1.85"
 # Build that writes the trace. On by default.
 default = ["trace"]
 trace = []
+# The JIT tier (docs/decisions.md A-14). Off by default: without it the
+# compiler and executor are left out, and an app that asks for the JIT runs
+# interpreted and says so at boot.
+jit = ["wasmicon-core/jit"]
 
 [dependencies]
 wasmicon-core = { path = "../../runtime" }

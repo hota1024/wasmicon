@@ -7,7 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use wasmicon_cli::deploy;
+use wasmicon_cli::{deploy, manifest};
+use wasmicon_port::slot;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -115,6 +116,31 @@ fn a_runnable_app_gets_an_image_and_a_slot() {
         plan.image_len.div_ceil(4096) * 4096
     );
     assert_eq!(plan.regions[1].bytes.len(), 4096);
+}
+
+#[test]
+fn runtime_jit_sets_the_flag_in_the_app_slot_header() {
+    // A regression here is silent on the board, which just interprets, so
+    // the path from the manifest to the image is held here
+    // (docs/decisions.md A-14).
+    let dir = tmp("jit");
+    let app = dir.join("blink.wasm");
+    std::fs::write(&app, build("blink-rs")).expect("cannot write");
+    for (jit, toml) in [
+        (true, "version = 1\n[runtime]\njit = true\n"),
+        (false, "version = 1\n"),
+    ] {
+        let manifest = dir.join("wasmicon.toml");
+        std::fs::write(&manifest, toml).expect("cannot write");
+        let mut o = opts(app.clone(), Some("rp2350"));
+        o.manifest = Some(manifest::load(&manifest).expect("loads"));
+        let plan = prepared(&o);
+        assert_eq!(plan.jit, jit);
+        let (h, wasm) = slot::parse_app(&plan.regions[0].bytes)
+            .unwrap_or_else(|e| panic!("cannot parse: {}", e.reason()));
+        assert_eq!(h.jit(), jit);
+        assert_eq!(wasm.len(), plan.wasm_len);
+    }
 }
 
 #[test]

@@ -49,6 +49,9 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y clang lld
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      # The host and the CLI turn the JIT tier on, which the workspace build
+      # unifies; the core alone is the build without it (docs/decisions.md A-14).
+      - run: cargo clippy -p wasmicon-core --lib -- -D warnings
       # wasm-tools is used by check-sigs.sh, the spec tests and the guest feature check.
       - uses: taiki-e/install-action@v2
         with:
@@ -58,6 +61,9 @@ jobs:
       # Includes the generated-file diff check, the spec tests, and the trace-equality
       # tests of the Rust and AS versions of blink and sensor-display.
       - run: cargo test
+      # Alone, the port crate builds the runtime without the JIT tier, as an
+      # interpreter-only firmware does: this runs the fallback of `tier::compile`.
+      - run: cargo test -p wasmicon-port
       - run: cargo run -p wasmicon-gen -- --check
       # Cross-checks the generated signatures against the reference tools/wit2sig.py.
       - run: sh tools/check-sigs.sh
@@ -96,6 +102,7 @@ jobs:
       # built first.
       - run: cargo fmt --check
       - run: cargo clippy --release -- -D warnings
+      - run: cargo clippy --release --features jit -- -D warnings
       - run: cargo build --release
 
   # RP2350 port. Only checks that the thumbv8m build passes (no hardware in CI).
@@ -111,6 +118,7 @@ jobs:
       # built first.
       - run: cargo fmt --check
       - run: cargo clippy --release -- -D warnings
+      - run: cargo clippy --release --features jit -- -D warnings
       - run: cargo build --release
 
   # ESP32-C5 port. RISC-V, so upstream Rust builds it (no espup needed).
@@ -127,6 +135,7 @@ jobs:
       # built first.
       - run: cargo fmt --check
       - run: cargo clippy --release -- -D warnings
+      - run: cargo clippy --release --features jit -- -D warnings
       - run: cargo build --release
 
   # ESP32-P4 port. RISC-V like the C5; the build also links in pre-v3.x and
@@ -144,6 +153,7 @@ jobs:
       # built first.
       - run: cargo fmt --check
       - run: cargo clippy --release -- -D warnings
+      - run: cargo clippy --release --features jit -- -D warnings
       - run: cargo build --release
       # The `esp32p4-psram` firmware: the arena in PSRAM, and the Tab5 panel's
       # frame buffer after it.

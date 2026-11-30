@@ -25,7 +25,7 @@ fn parse_err(img: &[u8], what: &str) -> SlotError {
 
 /// Builds an image (header + wasm).
 fn image(wasm: &[u8]) -> Vec<u8> {
-    let mut v = slot::header(wasm).to_vec();
+    let mut v = slot::header(wasm, 0).to_vec();
     v.extend_from_slice(wasm);
     assert_eq!(v.len(), slot::image_len(wasm.len()));
     v
@@ -158,9 +158,39 @@ fn a_mapped_slot_is_read_in_place() {
     // SAFETY: `region` holds `slot.len` readable bytes, is not mutated after
     // this point and outlives every use of the returned slice.
     let read = match unsafe { slot::read_xip(region.as_ptr() as usize, slot, 0) } {
-        Ok(w) => w,
+        Ok((_, w)) => w,
         Err(e) => panic!("cannot read: {}", e.reason()),
     };
+    assert_eq!(read, wasm);
+}
+
+#[test]
+fn the_jit_flag_round_trips_and_leaves_the_rest_alone() {
+    let wasm = b"\0asm\x01\0\0\0jit";
+    let mut img = slot::header(wasm, slot::FLAG_JIT).to_vec();
+    img.extend_from_slice(wasm);
+    let (h, read) = slot::parse_app(&img).unwrap_or_else(|e| panic!("{}", e.reason()));
+    assert!(h.jit());
+    assert_eq!(read, wasm);
+    // Only the flags differ, and the CRC covers the wasm alone, so the
+    // config slot binding (`roles::bind`) holds across a change of tier.
+    let plain = image(wasm);
+    assert_eq!(img[..6], plain[..6]);
+    assert_eq!(img[8..], plain[8..]);
+    let (h, _) = slot::parse_app(&plain).unwrap_or_else(|e| panic!("{}", e.reason()));
+    assert!(!h.jit());
+}
+
+#[test]
+fn unknown_flags_are_ignored() {
+    // The flags are hints (`slot::FLAG_JIT`): a bit a newer writer sets
+    // must not stop an older firmware.
+    let wasm = b"\0asm\x01\0\0\0newer";
+    let mut img = slot::header(wasm, 0xfffe).to_vec();
+    img.extend_from_slice(wasm);
+    let (h, read) = slot::parse_app(&img).unwrap_or_else(|e| panic!("{}", e.reason()));
+    assert!(!h.jit());
+    assert_eq!(h.flags, 0xfffe);
     assert_eq!(read, wasm);
 }
 

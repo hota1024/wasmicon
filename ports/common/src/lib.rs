@@ -22,6 +22,7 @@ pub mod profile;
 pub mod roles;
 pub mod serial;
 pub mod slot;
+pub mod tier;
 pub mod xpt2046;
 
 use wasmicon_core::error::{Error, Result, Trap};
