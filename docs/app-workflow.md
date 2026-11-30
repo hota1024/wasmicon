@@ -389,9 +389,11 @@ version compared as a range would lie"; how firmware versions are assigned is §
 
 ### 3.8 Firmware identity and the axes of compatibility
 
-Firmware is **different per board** and **different per version**. What is needed is
-not a "firmware package manager" but **the firmware stating who it is** and **a
-cross-check before sending**.
+Firmware is **different per board** and **different per version**. Whether an app runs
+needs **the firmware stating who it is** and **a cross-check before sending**, never a
+version comparison. Installing, building and pinning firmware is the firmware manager
+on top of that (`wasmicon fw`, adopted 2026-11-30; docs/firmware-manager.md), which keeps
+this rule: a pin guards reproducibility and is never an input to compatibility.
 
 #### Compatibility is not one version number
 
@@ -476,10 +478,10 @@ format version / protocol version / list of role names.
 - **A stamp on the trace**: `monitor` records the identity at the head of the captured
   log. `trace diff` excludes the identity line from the comparison but **warns if it
   differs** (same treatment as excluding `time`; docs/decisions.md D-10)
-- **Distribution**: a manifest per board x version deliverable (file + sha256 + the
-  five axes above). `wasmicon flash --board rp2350 [--fw 0.2.0]` with a local cache,
-  and `wasmicon fw list` (versions on hand, and the version on the device). The
-  counterpart of §4.5
+- **Distribution**: a manifest per build (file + sha256 + the five axes above + the
+  `Config`). `wasmicon fw install` / `fw flash` with a store in `~/.wasmicon/firmware/`,
+  `fw list` (builds on hand) and `fw current` (the board's build, read in the flasher
+  session) (docs/firmware-manager.md §6, §11). The counterpart of §4.5
 
 #### Not built (for now)
 
@@ -799,8 +801,9 @@ existing thing that does the job today.
 | `deploy <app.wasm>` | Sends the app over USB / HTTP. `--persist` for the flash slot. Never touches the assets slot. On espflash boards `--flash-baud n` raises the flashing speed (espflash's default otherwise: 115200, or `ESPFLASH_BAUD`); `--monitor` takes `--idle s` / `--timeout s` like `monitor`, for an app that is quiet while it starts (set `--idle` above the longest silence; `--idle 0` waits for `--timeout` even after the app ends) | Nothing |
 | `assets pack [--board X] [-o f]` | Builds the assets slot image from `[assets]` (§3.10). With a board, checks that it fits the slot and prints the flash command | Nothing |
 | `assets write --board X` | `assets pack`, then flashes the image to the board's assets slot through the same flasher as `deploy` (`--flash-baud` too). Per device, not per app: the last write wins | Nothing |
-| `flash --board X [--fw v]` | Flashes **the firmware** (once). The version comes from the manifest (§3.8) | The written procedure (`apps/lcd-demo-rs/README.md`) |
-| `fw list` | Lists the versions on hand and the version on the device (§3.8) | Nothing |
+| `fw install <version> [--board X] [--variant v]` / `fw build` | Downloads a release firmware, or builds one with chosen backends and the JIT tier (docs/firmware-manager.md §8, §11) | The written procedure (`apps/lcd-demo-rs/README.md`) |
+| `fw flash [<build>] --board X` | Flashes **the firmware**. Without a build, the project's `[firmware]` pin. The only command that writes firmware | The written procedure |
+| `fw list` / `fw current` | The builds on hand / the board's build next to the pin (docs/firmware-manager.md §6) | Nothing |
 | `pack <app.wasm>` | Builds the slot image (§3.4). In stage 1, the input for an external flasher | Nothing |
 | `config show` / `set` / `apply` / `reset` | View / write / push from `wasmicon.toml` / erase the role map (§3.9 / §4.7) | Nothing (today: reflash the firmware) |
 | `monitor` | Opens the serial port and captures the trace. Enumerates `/dev/cu.usb*` and **records the identity at the head** (§3.8) | `cat /dev/cu.usbmodemXXXX \| tee` |
@@ -955,16 +958,18 @@ real files in `apps/` is checked **byte for byte** by
 **App authors do not build firmware.** Otherwise flashing an ESP32-S3 alone requires
 espup and the Xtensa toolchain (`ports/esp32s3/build.sh`).
 
-- Firmware is a release deliverable (`wasmicon-rp2350.uf2` / `wasmicon-esp32s3.bin`).
-  `wasmicon flash --board X` only flashes it
+- Firmware is a release deliverable (`wasmicon-rp2350.uf2`; the ELF on the ESP chips,
+  docs/TODO.md §8-8). `wasmicon fw install` fetches it and `wasmicon fw flash --board X`
+  flashes it
 - `doctor` requires only rustc + the wasm32 target (or `asc`) and a flasher
-- The deliverables come with a **manifest** (board -> file + sha256 + the five axes of
-  §3.8). `flash --fw` and `fw list` read it
+- The deliverables come with a **manifest** (build ID -> file + sha256 + the five axes of
+  §3.8 + the `Config`). `fw install`, `fw flash` and `check` read it
+  (docs/firmware-manager.md §7)
 - **CI does not build ESP32-S3 today** (because of Xtensa; see the comment in
   `ci.yml`). Producing release deliverables needs a job that installs espup -> §5-7
-- **Proposed extension** (2026-10-29, not decided): a firmware manager under `wasmicon fw`
-  with version pins and local builds with chosen backends and the JIT tier
-  (docs/firmware-manager.md, docs/TODO.md §8)
+- **The firmware manager** (adopted 2026-11-30; docs/firmware-manager.md, docs/TODO.md §8):
+  `wasmicon fw` with version pins, and local builds (`fw build`) with chosen backends
+  and the JIT tier for those who need them. Not implemented yet
 
 ---
 
@@ -1001,17 +1006,18 @@ needed** (§4.5).
 #### 1. Flash the firmware once
 
 ```
+$ wasmicon fw install 0.1.0 --board rp2350
+$ wasmicon fw install 0.1.0 --board esp32s3
 $ wasmicon fw list
-local    rp2350  0.1.0  (g6b1a2c3)  sha256 9c1f...
-         esp32s3 0.1.0  (g6b1a2c3)  sha256 4ab7...
-device   not connected
+0.1.0/rp2350/trace    release  sha256 9c1f...
+0.1.0/esp32s3/trace   release  sha256 4ab7...
 
-$ wasmicon flash --board rp2350
+$ wasmicon fw flash 0.1.0/rp2350/trace
 Hold BOOTSEL while plugging in USB, then press Enter...
 Wrote wasmicon-rp2350 0.1.0 (g6b1a2c3) to RPI-RP2
 (right after flashing the slot is empty: the UART prints "slot empty" and the LED blinks)
 
-$ wasmicon flash --board esp32s3
+$ wasmicon fw flash 0.1.0/esp32s3/trace
 Wrote wasmicon-esp32s3 0.1.0 (g6b1a2c3) to /dev/cu.usbmodem1101 (CH343)
 ```
 
@@ -1175,15 +1181,15 @@ runs from the next power-on
 |---|---|---|
 | Inner | `cargo build` -> `check` -> `run` (host, mock HAL and replay) | Constantly |
 | Outer | `deploy --monitor` -> `trace diff` | Once the inner loop passes |
-| Firmware | `flash` | Rarely (only on a version bump) |
+| Firmware | `fw flash` | Rarely (only on a version bump) |
 
 #### Which command at which stage (§5)
 
 | Stage | What becomes available |
 |---|---|
 | 0 | `doctor` / `new` / `check` / `run` / `trace diff` / `monitor` (without identity) |
-| 1 | `flash` (firmware) / `deploy --persist` (through the existing flasher; **the Pico needs BOOTSEL** unless its firmware has the picotool reset interface, as `ports/rp2350` does: `deploy` uses `picotool load -F`, then `picotool reboot`, docs/decisions.md A-11) |
-| 2 | `info` / `deploy` (USB, no button) / `deploy --monitor` / identity in `monitor` / `fw list` |
+| 1 | `fw install` / `fw flash` (firmware) / `deploy --persist` (through the existing flasher; **the Pico needs BOOTSEL** unless its firmware has the picotool reset interface, as `ports/rp2350` does: `deploy` uses `picotool load -F`, then `picotool reboot`, docs/decisions.md A-11) |
+| 2 | `info` / `deploy` (USB, no button) / `deploy --monitor` / identity in `monitor` |
 | 3 | `deploy --via http` (ESP32-S3) |
 
 ---
