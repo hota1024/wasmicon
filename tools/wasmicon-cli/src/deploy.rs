@@ -466,12 +466,7 @@ pub fn judge_capture(plan: &Plan, stats: &monitor::Stats) -> Result<bool> {
 /// port's feature for it (`esp32s3-psram` is `ports/esp32s3` with `psram`).
 #[must_use]
 pub fn jit_build_command(board: &Profile) -> String {
-    let (dir, variant) = match board.name {
-        "esp32s3-psram" => ("esp32s3", Some("psram")),
-        "esp32s3-lcd2" => ("esp32s3", Some("lcd2")),
-        "esp32p4-psram" => ("esp32p4", Some("psram")),
-        name => (name, None),
-    };
+    let (dir, variant) = crate::fw::port_of(board);
     let features = match variant {
         Some(v) => format!("jit,{v}"),
         None => "jit".to_string(),
