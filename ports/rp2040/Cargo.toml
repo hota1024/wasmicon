@@ -23,7 +23,7 @@ wasmicon-core = { path = "../../runtime" }
 wasmicon-port = { path = "../common" }
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
-rp2040-hal = { version = "0.12", features = ["rt", "critical-section-impl"] }
+rp2040-hal = { version = "0.12", features = ["rt", "critical-section-impl", "binary-info"] }
 rp2040-boot2 = "0.3"
 panic-halt = "1"
 embedded-hal = "1"

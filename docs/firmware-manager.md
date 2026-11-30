@@ -92,12 +92,15 @@ set and the source. A **build ID** names all of it:
   `0.3.1+local.<hash>/esp32s3/trace` for a local build, where `<hash>` covers the
   commit and the backend set. Whether releases carry both JIT variants is
   docs/TODO.md §8-11.
-- **The firmware reports its build name.** Today `fw=` is the port's
-  `CARGO_PKG_VERSION`, so a local build of 0.3.1 also says `fw=0.3.1`. The build
-  name (`0.3.1` or `0.3.1+local.<hash>`) has to be embedded at build time, from an
-  environment variable that the release job and `fw build` set, with
-  `CARGO_PKG_VERSION` as the default for a hand build. Board and variant are already
-  in the identity line.
+- **The firmware reports its build name and ID** (implemented 2026-11-30). The build
+  script (`ports/common/build/git.rs`) takes the build name (`0.3.1` or
+  `0.3.1+local.<hash>`, at most 31 bytes) from `WASMICON_BUILD`, which the release job
+  and `fw build` set, with the port's `CARGO_PKG_VERSION` for a hand build, and
+  derives the ID `<profile>/<variant>` (`esp32s3-psram/trace+jit`) from the port and
+  its features; each port asserts at compile time that the ID names its profile. Both
+  go in the identity line (`fw=`), in the ESP app descriptor (`version` and
+  `project_name`, at the start of the image) and in the Pico binary info (program
+  version and name, which `picotool info` prints for a file or a board in BOOTSEL).
 - **One version for every port** (docs/TODO.md §5-8). Each port is its own workspace
   (docs/decisions.md A-09) and carries its own `version = "0.1.0"`. The release job
   has to fail when any port's version differs from the tag; nothing enforces it
