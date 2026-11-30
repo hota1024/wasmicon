@@ -15,11 +15,41 @@ use crate::profile::Profile;
 /// Start of the line. `trace diff` uses it to find the identity line.
 pub const PREFIX: &str = "wasmicon id ";
 
+/// Size of the buffer the ports build the line in. A test holds the longest
+/// line, with a build name of `MAX_BUILD` bytes and a long `git describe`,
+/// under it.
+pub const LINE_LEN: usize = 320;
+
+/// Longest build name (`fw=`): what the ESP app descriptor holds, which the
+/// build script enforces (`ports/common/build/git.rs`).
+pub const MAX_BUILD: usize = 31;
+
+/// Whether the build ID `id` (`<profile>/<variant>`, the build script's
+/// `WASMICON_ID`) names `profile`. Each port asserts it at compile time, so
+/// the ID that `wasmicon fw current` reads from flash names the profile the
+/// firmware runs (docs/firmware-manager.md §4).
+#[must_use]
+pub const fn is_id_of(id: &str, profile: &str) -> bool {
+    let (id, p) = (id.as_bytes(), profile.as_bytes());
+    if id.len() <= p.len() || id[p.len()] != b'/' {
+        return false;
+    }
+    let mut i = 0;
+    while i < p.len() {
+        if id[i] != p[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// What the firmware reports. Built by the port's `main.rs`.
 pub struct Identity<'a> {
     /// Board profile (name, memory limits, implemented interfaces, slots).
     pub profile: &'static Profile,
-    /// Firmware version (the port's `CARGO_PKG_VERSION`).
+    /// Build name (`WASMICON_BUILD` from the build script: the release
+    /// version, a local build's name, or the port's `CARGO_PKG_VERSION`).
     pub fw: &'a str,
     /// `git describe --always --dirty` at build time (filled in by `build.rs`).
     pub git: &'a str,
@@ -32,8 +62,7 @@ pub struct Identity<'a> {
     pub jit: bool,
 }
 
-/// Builds the line (without a newline). `out` of 256 bytes is enough (the
-/// line is under 232 bytes; the rest is headroom for a long `git describe`).
+/// Builds the line (without a newline) in `LINE_LEN` bytes.
 ///
 /// ```text
 /// wasmicon id rp2350 fw=0.1.0 git=ba2ce81-dirty abi=wasmicon:hal@0.1.0 device=wasmicon:device@0.1.0 trace=on pages=4 if=gpio,i2c,spi,time,log,board,assets,display slot=v1/65536 roles=v6/4096 assets=v1/3076096

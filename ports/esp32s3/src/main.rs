@@ -37,7 +37,24 @@ use wasmicon_port::serial::{write_parts, LineKind, Serial, UART_BAUD};
 // near the start of flash. It holds the version and build time; the runtime
 // does not use it. espflash 4.5 and later refuse an ELF without one (the
 // counterpart of `IMAGE_DEF` on the RP2350).
-esp_bootloader_esp_idf::esp_app_desc!();
+// The build name and ID go in the app descriptor, where `wasmicon fw current`
+// reads them in the flasher session (docs/firmware-manager.md §6). The rest
+// are the macro's defaults.
+esp_bootloader_esp_idf::esp_app_desc!(
+    env!("WASMICON_BUILD"),
+    env!("WASMICON_ID"),
+    esp_bootloader_esp_idf::BUILD_TIME,
+    esp_bootloader_esp_idf::BUILD_DATE,
+    esp_bootloader_esp_idf::ESP_IDF_COMPATIBLE_VERSION,
+    esp_bootloader_esp_idf::MMU_PAGE_SIZE,
+    0,
+    u16::MAX,
+    esp_bootloader_esp_idf::SECURE_VERSION
+);
+
+// The build ID that `wasmicon fw current` reads from flash names the profile
+// this firmware runs (docs/firmware-manager.md §4).
+const _: () = assert!(identity::is_id_of(env!("WASMICON_ID"), PROFILE.name));
 
 /// The profile this firmware is built for. With the `psram` feature the arena
 /// lives in the module's octal PSRAM and the page limit is that of
@@ -142,12 +159,12 @@ fn main() -> ! {
     // git, ABI and configuration, so a captured trace records which build
     // produced it.
     {
-        let mut line = [0u8; 256];
+        let mut line = [0u8; identity::LINE_LEN];
         let mut out = Buf::new(&mut line);
         identity::describe(
             &Identity {
                 profile: PROFILE,
-                fw: env!("CARGO_PKG_VERSION"),
+                fw: env!("WASMICON_BUILD"),
                 git: env!("WASMICON_GIT"),
                 trace: cfg!(feature = "trace"),
                 jit: cfg!(feature = "jit"),

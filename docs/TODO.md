@@ -2162,6 +2162,10 @@ this manager (the owner, 2026-11-30; §4).
       assets slots on the Pico family; the same for the ESP file of §8-8 if it is not the ELF
 - [ ] (3) Release job (§5-7, §8-3, §8-8) and manifest; `fw list`, `fw install`, `fw flash`,
       `fw current` (§8-6)
+    - [x] The build name and ID embedded at build time (docs/firmware-manager.md §4):
+          `picotool info` reads them from the rp2040 and rp2350 ELFs, and they sit in
+          the app descriptor of the esp32s3 and esp32c5 images. Not run on a board
+          (the rp2040 `.boot_info` section is new there)
 - [ ] (4) `check` / `deploy` read the axes and `Config` from the manifest (docs/firmware-manager.md
       §7); the `[firmware]` pin (§8-2, §8-5); the warning on flashing an older build over a
       newer config slot; `deploy` stops before writing a `[runtime] jit` app to a build

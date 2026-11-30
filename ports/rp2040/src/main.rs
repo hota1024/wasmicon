@@ -62,6 +62,30 @@ const ASSETS_SLOT: wasmicon_port::profile::Slot = match wasmicon_port::profile::
 /// Limits on the GPIOs the wiring table may assign.
 const LIMITS: Limits<'static> = Limits::of(&wasmicon_port::profile::RP2040);
 
+/// The build name and ID as picotool binary info (`picotool info` reads
+/// them from a file or from a board in BOOTSEL), where `wasmicon fw current`
+/// reads them without running the firmware (docs/firmware-manager.md §6).
+#[unsafe(link_section = ".bi_entries")]
+#[used]
+pub static PICOTOOL_ENTRIES: [hal::binary_info::EntryAddr; 2] = [
+    hal::binary_info::env!(
+        hal::binary_info::consts::TAG_RASPBERRY_PI,
+        hal::binary_info::consts::ID_RP_PROGRAM_NAME,
+        "WASMICON_ID"
+    ),
+    hal::binary_info::env!(
+        hal::binary_info::consts::TAG_RASPBERRY_PI,
+        hal::binary_info::consts::ID_RP_PROGRAM_VERSION_STRING,
+        "WASMICON_BUILD"
+    ),
+];
+
+// The build ID names the profile this firmware runs (docs/firmware-manager.md §4).
+const _: () = assert!(identity::is_id_of(
+    env!("WASMICON_ID"),
+    wasmicon_port::profile::RP2040.name
+));
+
 /// App slot (`profile::RP2040` in `ports/common`).
 const SLOT: wasmicon_port::profile::Slot = match wasmicon_port::profile::RP2040.slot {
     Some(s) => s,
@@ -163,12 +187,12 @@ fn main() -> ! {
     // git, ABI and configuration, so a captured trace records which build
     // produced it.
     {
-        let mut line = [0u8; 256];
+        let mut line = [0u8; identity::LINE_LEN];
         let mut out = Buf::new(&mut line);
         identity::describe(
             &Identity {
                 profile: &wasmicon_port::profile::RP2040,
-                fw: env!("CARGO_PKG_VERSION"),
+                fw: env!("WASMICON_BUILD"),
                 git: env!("WASMICON_GIT"),
                 trace: cfg!(feature = "trace"),
                 jit: cfg!(feature = "jit"),

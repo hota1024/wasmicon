@@ -12,7 +12,7 @@ fn line(p: &'static profile::Profile, trace: bool) -> String {
 }
 
 fn line_jit(p: &'static profile::Profile, trace: bool, jit: bool) -> String {
-    let mut buf = [0u8; 256];
+    let mut buf = [0u8; identity::LINE_LEN];
     let mut out = Buf::new(&mut buf);
     identity::describe(
         &Identity {
@@ -50,15 +50,41 @@ fn unimplemented_interfaces_and_trace_off_are_visible() {
 
 #[test]
 fn the_longest_line_fits_the_ports_buffer() {
-    // The port builds the line in a 256-byte buffer; an overflow is silently
-    // truncated. 24 bytes are kept free for a long `git describe`
-    // (`v0.1.0-123-gba2ce81-dirty` is 26 bytes against the 13 used here, so
-    // 13 more) with room to spare.
+    // The port builds the line in `LINE_LEN` bytes; an overflow is silently
+    // truncated. The longest line: the longest profile with ` jit`, a build
+    // name of `MAX_BUILD` bytes and a long `git describe`, with room to
+    // spare for a longer one.
+    let fw = "0".repeat(identity::MAX_BUILD);
+    let git = "v10.20.30-1234-gba2ce81-dirty";
     for p in profile::PROFILES {
-        let l = line_jit(p, false, true);
-        assert!(l.len() < 232, "{}: {} bytes", p.name, l.len());
-        assert!(l.starts_with(identity::PREFIX));
+        let mut buf = [0u8; identity::LINE_LEN];
+        let mut out = Buf::new(&mut buf);
+        identity::describe(
+            &Identity {
+                profile: p,
+                fw: &fw,
+                git,
+                trace: false,
+                jit: true,
+            },
+            &mut out,
+        );
+        let len = out.as_bytes().len();
+        assert!(len + 32 <= identity::LINE_LEN, "{}: {len} bytes", p.name);
+        assert!(out.as_bytes().starts_with(identity::PREFIX.as_bytes()));
     }
+}
+
+#[test]
+fn a_build_id_names_its_profile() {
+    assert!(identity::is_id_of(
+        "esp32s3-psram/trace+jit",
+        "esp32s3-psram"
+    ));
+    assert!(identity::is_id_of("rp2350/notrace", "rp2350"));
+    assert!(!identity::is_id_of("esp32s3-psram/trace", "esp32s3"));
+    assert!(!identity::is_id_of("esp32s3/trace", "esp32s3-psram"));
+    assert!(!identity::is_id_of("rp2350", "rp2350"));
 }
 
 #[test]
