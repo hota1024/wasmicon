@@ -10,6 +10,7 @@
 //! same string the firmware carries in flash (`<profile>/<variant>` and the
 //! build name, `ports/common/build/git.rs`).
 
+pub mod current;
 pub mod manifest;
 pub mod store;
 
