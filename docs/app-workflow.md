@@ -59,7 +59,7 @@ boards ESP32-S3 and Pico WH) do not change.**
 
 | Layer | Deliverable | Who produces it | How often it changes |
 |---|---|---|---|
-| Firmware | `wasmicon-rp2350.uf2` / `wasmicon-esp32s3.bin` | This repository (release deliverable) | Rarely |
+| Firmware | `wasmicon-rp2350-trace-0.3.1.elf` and the like (`wasmicon fw install`) | This repository (release deliverable) | Rarely |
 | App | `app.wasm` | The app author | Constantly |
 | CLI | `wasmicon` | This repository | - |
 
@@ -958,8 +958,8 @@ real files in `apps/` is checked **byte for byte** by
 **App authors do not build firmware.** Otherwise flashing an ESP32-S3 alone requires
 espup and the Xtensa toolchain (`ports/esp32s3/build.sh`).
 
-- Firmware is a release deliverable (`wasmicon-rp2350.uf2`; the ELF on the ESP chips,
-  docs/TODO.md §8-8). `wasmicon fw install` fetches it and `wasmicon fw flash --board X`
+- Firmware is a release deliverable, an ELF per board and variant
+  (`wasmicon-rp2350-trace-0.3.1.elf`; docs/TODO.md §8-8, and the Pico default in §8). `wasmicon fw install` fetches it and `wasmicon fw flash <build>`
   flashes it
 - `doctor` requires only rustc + the wasm32 target (or `asc`) and a flasher
 - The deliverables come with a **manifest** (build ID -> file + sha256 + the five axes of

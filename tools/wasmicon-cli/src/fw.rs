@@ -311,9 +311,13 @@ pub fn release_build(opts: &ReleaseBuild) -> Result<bool> {
                 opts.source.join("ports").join(port_of(p).0)
             };
             eprintln!("-> {id}: {cmd} {}", args.join(" "));
+            // `cargo run` hands its toolchain down in RUSTUP_TOOLCHAIN, which
+            // would override the port's own rust-toolchain.toml (as
+            // verify/differential/tests/agree.rs notes for the guests).
             let ok = Command::new(&cmd)
                 .args(&args)
                 .current_dir(&dir)
+                .env_remove("RUSTUP_TOOLCHAIN")
                 .env("WASMICON_BUILD", &opts.version)
                 .status()
                 .with_context(|| format!("cannot start {cmd}"))?

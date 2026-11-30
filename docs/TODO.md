@@ -2173,6 +2173,8 @@ this manager (the owner, 2026-11-30; §4).
           against a stand-in release and real release files; **not run on a board,
           and no download from GitHub yet** (no release exists)
     - [ ] `fw list --remote` (the releases on GitHub)
+    - [ ] Wait for stage (4): `fw flash` without a build (the project's pin) and `fw
+          install` without a version; today both need them named
     - [x] The build name and ID embedded at build time (docs/firmware-manager.md §4):
           `picotool info` reads them from the rp2040 and rp2350 ELFs, and they sit in
           the app descriptor of the esp32s3 and esp32c5 images. Not run on a board
