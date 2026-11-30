@@ -338,6 +338,7 @@ name = "wasmicon-core"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "wasmicon-core",
 ]
 
 [[package]]
