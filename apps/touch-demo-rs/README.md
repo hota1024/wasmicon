@@ -41,10 +41,14 @@ wasmicon deploy ../target/wasm32-unknown-unknown/release/touch_demo_rs.wasm \
     --board esp32p4-psram --no-run
 ```
 
-The trace goes out on UART0, which on the Tab5 reaches only the M5-Bus, so a
-3.3 V USB serial adapter there takes it (`ports/esp32p4/src/main.rs`), not
-`--monitor`. Power-cycle the board to start the app. DONE is at the top right
-(x from 640).
+Power-cycle the board to start the app. DONE is at the top right (x from 640).
+
+The trace goes over RTT through the same USB-C, so `--monitor` in place of
+`--no-run` resets the board and captures it with probe-rs (`--elf <file>` for a
+firmware built by hand; see the `deploy` options in `wasmicon --help`). UART0
+carries the log and the firmware's lines; on the Tab5 it reaches only the
+M5-Bus, so reading it, or the trace of a firmware built with `trace-uart`,
+needs a 3.3 V USB serial adapter there (`ports/esp32p4/src/main.rs`).
 
 On the ESP32-S3 the app draws on the ILI9341 and reads the module's XPT2046
 (`[board.esp32s3.touch]`; T_CS 16, T_IRQ 17, the rest on the panel's bus). Leave
