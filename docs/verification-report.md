@@ -3153,3 +3153,39 @@ stop overruns any FIFO.
 - Whether interrupts run during these stops (a halted core runs none), so whether an interrupt-driven
   UART loses bytes too; only the guest's view of time was measured
 - Whether a lower probe-rs poll rate or another probe changes the stops
+
+## 67. The fixes of the review of PR #32, on the three ESP boards (2026-12-01)
+
+Question: do the fixes of the `/code-review` of PR #32 (commits `1cacc2d` ... `2296c23`) hold on hardware:
+the RTT wait that stops for a reader that has gone, the firmware lines over RTT, the 16 KiB channel, the
+aligned-head flash reads, and the CLI's checks before flashing?
+
+Boards: the Freenove ESP32-S3, the ESP32-C5 and the Tab5 of §63 and §64, all on USB at once. Firmware:
+each port with `trace-rtt,stack-stats` at those commits; the CLI built from them.
+
+| Check | S3 | C5 | P4 |
+|---|---|---|---|
+| `deploy --monitor --rtt`, bench-rs | match, 12,028 lines | match | match |
+| lcd-demo-rs | match, 14,352 lines | match | match |
+| assets-rs (assets written first) | match, 30 lines | match | match |
+| The capture holds the `wasmicon id` line (firmware lines over RTT) | yes | yes | yes |
+| Stack used, worst of the three apps | 9,984 of 17,196 B | 9,668 of 19,844 B | 10,116 of 50,420 B |
+| A `[runtime] jit = true` app on a firmware without the JIT, over RTT | exit 1, "the app asks for the JIT, but the firmware ... has none" | same | same |
+| bench-rs capture cut by `--timeout` while lines streamed, a probe attached 60 s later | no line of round 1 or `bench done` came: the firmware had run to the end | same | same |
+
+The P4's stack is 50,420 B painted (about 51 KB) with the 16 KiB channel in `.bss`, against 63 KB before.
+`verify/stack-peak.sh` on a C5 firmware built without `stack-stats` now fails with "no painted word"
+(exit 1) instead of reporting the whole stack as used.
+
+A misreading on the way: the first check of the cut capture used lcd-demo-rs and read, 40 s later, lines
+that ended in `< 0` and `! dropped 1` alternating, and took them for a firmware still running. They were
+the buffer's last lines from before the app finished: once the channel was nearly full, a long trace
+line no longer fit and was dropped while the next short `< 0` and its mark still did. bench-rs settles
+it, since a firmware that had stopped would have gone on with round 1 when the probe came back.
+
+### What this measurement does not say
+
+- A CH343 port given to `--rtt`: none was attached; the refusal is covered by tests only
+- A debugger attached but not reading (gdb): the one-second limit and the stalled output are covered by
+  the tests in `ports/common/tests/serial.rs` only
+- The S3 `lcd2` build (board not attached)
