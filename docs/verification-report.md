@@ -2959,3 +2959,47 @@ environment, the link failed with `Main stack is smaller than ... bytes.`
 - The runtime's real stack peak. 17,000 B is a floor below the 17,472 B the S3 has run large apps with,
   not a measured need; the guard catches a loss of kilobytes, not of a few hundred bytes
 - The C5 with the buffers in `dram2` on hardware: the board was not connected
+
+## 61. The native stack's peak on the ESP32-S3 (2026-12-01)
+
+Question: how much of its native stack does the ESP32-S3 firmware really use? The floor of §60
+(17,000 B) rested on what large apps had run with, not on a measured need.
+
+Tool: `stack-stats` (ESP32-S3, ESP32-C5 and ESP32-P4 ports) fills the stack from the word above esp-hal's
+guard (`__stack_chk_guard`, 60 B above the bottom; a store to it trips esp-hal's watchpoint) up to 512 B
+below `main`'s frame with `0xA5A5A5A5` at the start of `main` (`ports/common/src/stack.rs`).
+`verify/stack-peak.sh <chip> <elf>` reads the stack through the probe and reports the bytes from the
+lowest changed word up to `_stack_start`. `main`'s own frame and the 512 B count as used, so the figure
+errs high.
+
+Board: the Freenove ESP32-S3 of §59, `USB-OTG` only. Firmware: `ports/esp32s3` (plain profile) with
+`stack-stats`, and with `stack-stats,trace-rtt`. Each app was deployed with `--no-run`, started with
+`espflash reset`, and read 40 s later (life-rs never returns; it was read while running). No probe was
+attached during the runs, so `trace-rtt` dropped its lines.
+
+| App | UART0 trace: used of 17,408 B painted | `trace-rtt`: used of 17,196 B painted |
+|---|---|---|
+| bench-rs | 12,064 B | 14,848 B |
+| lcd-demo-rs | 12,064 B | 14,848 B |
+| life-rs (running) | 12,064 B | 14,848 B |
+| display-demo-rs | 12,064 B | 14,848 B |
+| sensor-display-rs (no sensor) | 12,064 B | 14,848 B |
+| touch-demo-rs (no touch panel) | 12,064 B | 14,848 B |
+
+The figure does not depend on the app: bench-rs read 12,064 B 3 s after the reset too. The deepest
+frame holds the guest module itself (`00 61 73 6d 01 00 00 00` at 0x3FCD7DCC in the `trace-rtt` build),
+so the peak is the boot-time read of the app slot, where `esp-storage` puts its 4 KiB sector buffer on
+the stack (docs/TODO.md §1.4); every host call of these apps stays above it. The stack between holds
+unused painted runs, so the frames are sparse rather than deep.
+
+So the native stack has 5,408 B to spare in the UART0 build (17,472 − 12,064) and 2,412 B in the
+`trace-rtt` build (17,260 − 14,848). The floor of 17,000 B leaves at least 2,152 B over the larger peak.
+
+### What this measurement does not say
+
+- Why the `trace-rtt` build reaches 2,784 B deeper on the same path. The builds inline differently; the
+  frames were not attributed to functions
+- The ESP32-C5 and the ESP32-P4: their ports have `stack-stats`, but were not measured
+- Apps this table does not list (the assets apps, the AssemblyScript and C apps, the DOOM port), and
+  error paths such as a trap
+- The `psram` and `lcd2` profiles, whose stacks are far larger
