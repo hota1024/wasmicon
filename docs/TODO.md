@@ -249,7 +249,9 @@ not marked with a 2026-10 date were measured there and live on only in these not
 - [x] **(5) The Tab5's own display** (2026-10-28): `display-demo-rs` through the `tab5` backend,
   the trace identical to the host mock at 720x1280 (§6, stage 4; docs/verification-report.md
   §28, §29). It uses PSRAM (the frame buffer) and enables no interrupt
-- [ ] **(6) The log over the Tab5's own USB-C** (§5-11). Write the log and trap messages to
+- [x] **(6) The log over the Tab5's own USB-C** (§5-11; done 2026-12-02,
+  docs/verification-report.md §70: the ESP ports write the log and the firmware's lines to
+  USB-Serial-JTAG, and `monitor --console` reads them on the Tab5's USB-C alone). Write the log and trap messages to
   USB-Serial-JTAG as well as UART0 (`usb_serial_jtag` in `esp-hal`, no extra crate) and read
   them through the USB-C cable alone. No port writes to USB-Serial-JTAG today, so the "no
   output" note below does not show that this path fails. Espflash flashes through the same
@@ -1048,7 +1050,10 @@ change.**
       left is recording it in docs/decisions.md, after the Tab5 check**: no firmware has
       written to the Tab5's USB-Serial-JTAG, so whether its USB-C can carry the log is open
       (§1.3.2 item (6)). If it can, record the requirement for every port; if not, record it
-      with the Tab5 named as an exception and why. **Not an ABI change**: `wit/log.wit`
+      with the Tab5 named as an exception and why. **The Tab5 check is done (2026-12-02,
+      docs/verification-report.md §70)**: the ESP ports' USB-Serial-JTAG carries the log and
+      the firmware's lines on the S3, the C5 and the Tab5, beside the RTT trace on the same
+      cable; recording the requirement in docs/decisions.md is what is left. **Not an ABI change**: `wit/log.wit`
       leaves the destination to the host. The points that were decided with it:
       - ~~How USB output shares the port with the control channel~~ -> **(b), a composite
         device with two CDC ACM interfaces, console + control** (owner decision,

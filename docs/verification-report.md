@@ -3235,3 +3235,31 @@ UART0. Guest: verify/usb-console/flood.wat.
 - Where the 99 bytes went. The firmware's UART0 writes wait for room, so it is the CP2102N or the
   host; the CP2102N was on a different USB port from §45 (`cu.usbserial-110`). It did not happen
   again in six captures, and none of §45's captures lost bytes
+
+## 70. The ESP ports' USB console beside the RTT trace (2026-12-02)
+
+Question: the ESP ports now write the guest `log` and the firmware's lines to the chip's
+USB-Serial-JTAG CDC port (`fifo_console`, never waiting for a host) while the trace goes to RTT through
+the same USB device's JTAG side. Do both work on one cable, on every ESP board?
+
+Boards: the ESP32-C5, the Freenove ESP32-S3 (`USB-OTG` port) and the Tab5, each on its own USB only.
+Firmware: each port with default features (the RTT trace) at the commit that adds the console.
+App: `bench-rs`, which logs 20 lines. For each board: `deploy --monitor --elf <elf>` (RTT), then
+`wasmicon monitor --console --port <the same port>` left open while the board was reset over JTAG
+(`probe-rs reset`), read for 70 s.
+
+| Board | Trace over RTT | USB console |
+|---|---|---|
+| ESP32-C5 | match, 12,028 lines | 54 lines: `wasmicon esp32c5`, the identity line, the slot and roles lines, the 20 `[wasm]` lines |
+| ESP32-S3 | match, 12,028 lines | 58 lines, the identity line and the 20 `[wasm]` lines |
+| ESP32-P4 (Tab5) | match, 12,028 lines | 55 lines, the identity line and the 20 `[wasm]` lines |
+
+So the Tab5's USB-C carries the log (docs/TODO.md §1.3.2 item (6)), and every ESP board can be
+developed over its own USB port alone: flashing and resets (espflash), the log and the firmware's lines
+(the console), and the trace (RTT). `probe-rs reset` from running firmware restarted it on all three.
+
+### What this measurement does not say
+
+- A console that no host reads while the app logs heavily: the queue (1 KiB) drops whole lines and
+  counts them, as on the RP2350 (§42), but that was not run on the ESP boards
+- A trap reason over the console
