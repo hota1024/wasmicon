@@ -31,3 +31,10 @@ rst = 1
 # The Tab5's own 720x1280 panel. An ILI9341 on the M5-Bus works too:
 # driver = "ili9341" with cs = 48, dc = 47, rst = 45.
 driver = "tab5"
+
+[board.esp32s3-lcd2.display]
+# The Waveshare ESP32-S3-Touch-LCD-2's own ST7789 panel (no reset line).
+driver = "st7789"
+cs = 45
+dc = 42
+bl = 1
