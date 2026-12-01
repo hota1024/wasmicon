@@ -143,14 +143,10 @@ impl SerialPort<'_> {
 
 impl Serial for SerialPort<'_> {
     /// UART0 carries every kind of line, except the trace with `trace-rtt`.
-    /// The RTT channel blocks while full, so no trace line is dropped while a
-    /// probe reads; without a probe the firmware stops once it fills.
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
         #[cfg(feature = "trace-rtt")]
         if kind == LineKind::Trace {
-            write_parts(parts, |b| {
-                self.rtt.write(b);
-            });
+            self.trace_rtt(parts);
             return;
         }
         let _ = kind;
@@ -158,6 +154,40 @@ impl Serial for SerialPort<'_> {
         let _ = self.uart.flush();
     }
 }
+
+#[cfg(feature = "trace-rtt")]
+impl SerialPort<'_> {
+    /// Sends one trace line to RTT in a single write. While a debugger is
+    /// attached the channel waits for room, so the probe gets every line;
+    /// with none attached a line that does not fit is skipped, so the
+    /// firmware never waits for a probe that is not there. A skipped write
+    /// is skipped whole (`NoBlockSkip`), so one write per line never leaves
+    /// half a line to glue to the next.
+    fn trace_rtt(&mut self, parts: &[&[u8]]) {
+        use rtt_target::ChannelMode;
+
+        self.rtt
+            .set_mode(if esp_hal::debugger::debugger_connected() {
+                ChannelMode::BlockIfFull
+            } else {
+                ChannelMode::NoBlockSkip
+            });
+        let mut line = [0u8; RTT_LINE_MAX];
+        let mut len = 0;
+        write_parts(parts, |b| {
+            // Longer than any line `Hal` formats; cut rather than split.
+            let n = b.len().min(line.len() - len);
+            line[len..len + n].copy_from_slice(&b[..n]);
+            len += n;
+        });
+        self.rtt.write(&line[..len]);
+    }
+}
+
+/// Longest trace line sent over RTT, line end included. `Hal` formats a
+/// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`).
+#[cfg(feature = "trace-rtt")]
+const RTT_LINE_MAX: usize = 512;
 
 #[esp_hal::main]
 fn main() -> ! {
@@ -179,7 +209,7 @@ fn main() -> ! {
             up: {
                 0: {
                     size: RTT_TRACE_LEN,
-                    mode: rtt_target::ChannelMode::BlockIfFull,
+                    mode: rtt_target::ChannelMode::NoBlockSkip,
                     name: "trace"
                 }
             }

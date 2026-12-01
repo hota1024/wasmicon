@@ -25,9 +25,9 @@ trace = []
 jit = ["wasmicon-core/jit"]
 # Sends the trace to an RTT up channel over the chip's USB-Serial-JTAG instead
 # of UART0, read with `probe-rs attach`. The log and the firmware's lines stay
-# on UART0. The channel blocks when full, so a build with this feature waits
-# for a probe once the buffer fills: a spike for moving the trace off UART0,
-# off by default.
+# on UART0. While a debugger is attached the channel waits for room, so no
+# line is lost; with none attached a line that does not fit is dropped, so the
+# firmware never waits. A spike for moving the trace off UART0, off by default.
 trace-rtt = ["trace", "dep:rtt-target"]
 # Firmware for the `esp32p4-psram` profile: the arena lives in the chip's
 # PSRAM, so the page limit is far higher. The Tab5's 32 MB holds the arena

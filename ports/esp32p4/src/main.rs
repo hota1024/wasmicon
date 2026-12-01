@@ -150,14 +150,10 @@ impl SerialPort<'_> {
 
 impl Serial for SerialPort<'_> {
     /// UART0 carries every kind of line, except the trace with `trace-rtt`.
-    /// The RTT channel blocks while full, so no trace line is dropped while a
-    /// probe reads; without a probe the firmware stops once it fills.
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
         #[cfg(feature = "trace-rtt")]
         if kind == LineKind::Trace {
-            write_parts(parts, |b| {
-                self.rtt.write(b);
-            });
+            self.trace_rtt(parts);
             return;
         }
         let _ = kind;
@@ -165,6 +161,55 @@ impl Serial for SerialPort<'_> {
         let _ = self.uart.flush();
     }
 }
+
+#[cfg(feature = "trace-rtt")]
+impl SerialPort<'_> {
+    /// Sends one trace line to RTT in a single write. While a debugger is
+    /// attached the channel waits for room, so the probe gets every line;
+    /// with none attached a line that does not fit is skipped, so the
+    /// firmware never waits for a probe that is not there. A skipped write
+    /// is skipped whole (`NoBlockSkip`), so one write per line never leaves
+    /// half a line to glue to the next.
+    fn trace_rtt(&mut self, parts: &[&[u8]]) {
+        use rtt_target::ChannelMode;
+
+        self.rtt.set_mode(if debugger_attached() {
+            ChannelMode::BlockIfFull
+        } else {
+            ChannelMode::NoBlockSkip
+        });
+        let mut line = [0u8; RTT_LINE_MAX];
+        let mut len = 0;
+        write_parts(parts, |b| {
+            // Longer than any line `Hal` formats; cut rather than split.
+            let n = b.len().min(line.len() - len);
+            line[len..len + n].copy_from_slice(&b[..n]);
+            len += n;
+        });
+        self.rtt.write(&line[..len]);
+    }
+}
+
+/// Whether a debugger has the chip's debug module active: bit 1
+/// (`CORE_0_DEBUG_MODULE_ACTIVE`) of `ASSIST_DEBUG_CORE_0_DEBUG_MODE_REG`,
+/// the bit ESP-IDF's `esp_cpu_dbgr_is_attached` reads on RISC-V.
+/// `esp_hal::debugger::debugger_connected` returns false on the ESP32-P4:
+/// esp-hal 1.2 does not list `ASSIST_DEBUG` for this chip.
+#[cfg(feature = "trace-rtt")]
+fn debugger_attached() -> bool {
+    /// `ASSIST_DEBUG` (0x3FF0_6000) + 0x74, from the `esp32p4` PAC.
+    const CORE_0_DEBUG_MODE: *const u32 = 0x3FF0_6074 as *const u32;
+    // SAFETY: a read-only status register of the ASSIST_DEBUG block, always
+    // clocked; reading it has no side effect and nothing else writes it.
+    // The address is 4-byte aligned and the register is 32 bits wide.
+    let v = unsafe { core::ptr::read_volatile(CORE_0_DEBUG_MODE) };
+    v & (1 << 1) != 0
+}
+
+/// Longest trace line sent over RTT, line end included. `Hal` formats a
+/// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`).
+#[cfg(feature = "trace-rtt")]
+const RTT_LINE_MAX: usize = 512;
 
 #[esp_hal::main]
 fn main() -> ! {
@@ -187,7 +232,7 @@ fn main() -> ! {
             up: {
                 0: {
                     size: RTT_TRACE_LEN,
-                    mode: rtt_target::ChannelMode::BlockIfFull,
+                    mode: rtt_target::ChannelMode::NoBlockSkip,
                     name: "trace"
                 }
             }
