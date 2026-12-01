@@ -61,6 +61,10 @@ pub struct ReplayOptions {
 /// why NUL is dropped). `from_utf8_lossy` is used only for display.
 pub struct Trace {
     pub lines: Vec<Vec<u8>>,
+    /// The `! dropped <n>` marks of the capture (docs/abi-spec.md §9):
+    /// `(k, n)` = the port dropped `n` trace lines just before trace line
+    /// `k` (1-based; one past the last line when nothing followed).
+    pub dropped: Vec<(usize, u64)>,
 }
 
 /// Extracts the trace lines from a serial capture.
@@ -74,12 +78,24 @@ pub fn normalize(bytes: &[u8]) -> Trace {
         .copied()
         .filter(|b| *b != b'\r' && *b != 0)
         .collect();
-    let lines = cleaned
-        .split(|b| *b == b'\n')
-        .filter(|l| matches!(l.first(), Some(b'>' | b'<')))
-        .map(<[u8]>::to_vec)
-        .collect();
-    Trace { lines }
+    let mut t = Trace {
+        lines: Vec::new(),
+        dropped: Vec::new(),
+    };
+    let mark = wasmicon_port::serial::DROPPED_MARK.as_bytes();
+    for l in cleaned.split(|b| *b == b'\n') {
+        if matches!(l.first(), Some(b'>' | b'<')) {
+            t.lines.push(l.to_vec());
+        } else if let Some(n) = l.strip_prefix(mark) {
+            // An unreadable count still means lines are missing.
+            let n = std::str::from_utf8(n)
+                .ok()
+                .and_then(|n| n.trim().parse().ok())
+                .unwrap_or(0);
+            t.dropped.push((t.lines.len() + 1, n));
+        }
+    }
+    t
 }
 
 /// Drops every host call in which a line contains one of `ignore`.
@@ -148,6 +164,28 @@ pub fn diff(opts: &Options) -> Result<bool> {
     let mut a = read(&opts.a)?;
     let mut b = read(&opts.b)?;
     warn_on_firmware_mismatch(opts)?;
+
+    // A capture with lines the port dropped is not the whole trace, so the
+    // first missing line would read as a firmware difference. Say so
+    // instead of comparing.
+    let mut incomplete = false;
+    for (path, t) in [(&opts.a, &a), (&opts.b, &b)] {
+        for &(k, n) in &t.dropped {
+            eprintln!(
+                "incomplete: {} is missing {n} lines before trace line {k} \
+                 (`! dropped`, docs/abi-spec.md §9)",
+                path.display()
+            );
+            incomplete = true;
+        }
+    }
+    if incomplete {
+        eprintln!(
+            "  the port dropped them while no reader kept up (RTT with no debugger attached);\n  \
+             capture again from the reset: wasmicon monitor --rtt (or deploy --monitor --rtt)"
+        );
+        return Ok(false);
+    }
 
     // Where each compared line sits in the trace before `--ignore`, so the
     // divergence is reported at a line the reader can find.
@@ -424,10 +462,19 @@ pub fn format_replay(reads: &[Vec<u8>], source: &str) -> String {
 /// Writes the replay extracted from a trace.
 ///
 /// # Errors
-/// When a file cannot be read or written, the log has no trace line, or it
-/// has no successful read.
+/// When a file cannot be read or written, the log has no trace line, it
+/// lost lines (`! dropped`), or it has no successful read.
 pub fn replay(opts: &ReplayOptions) -> Result<bool> {
     let t = read(&opts.log)?;
+    // A capture with dropped lines may have lost reads: replayed, every read
+    // after the gap would return the wrong bytes.
+    if let Some(&(k, n)) = t.dropped.first() {
+        bail!(
+            "`{}` is missing {n} lines before trace line {k} (`! dropped`, docs/abi-spec.md §9), \
+             so reads may be missing too; capture again from the reset (wasmicon monitor --rtt)",
+            opts.log.display()
+        );
+    }
     if opts.touch {
         let reads = touch_reads(&t)?;
         if reads.is_empty() {

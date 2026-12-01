@@ -48,6 +48,15 @@ prepare() {
     src=$1
     dst=$2
     label=$3
+    # `! dropped <n>` (docs/abi-spec.md §9): the port dropped trace lines,
+    # so the capture is not the whole trace and its first missing line would
+    # read as a firmware difference.
+    if LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -q -E '^! dropped '; then
+        echo "$label ($src): incomplete, the port dropped trace lines:" >&2
+        LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -E '^! dropped ' | head -5 >&2
+        echo "  capture again from the reset (wasmicon monitor --rtt)" >&2
+        exit 1
+    fi
     normalize "$src" > "$dst"
     n=$(wc -l < "$dst" | tr -d ' ')
     if [ "$n" -eq 0 ]; then
@@ -112,6 +121,15 @@ SAMPLE
     normalize "$work/nul.log" > "$work/nul.trace"
     if ! diff -u "$work/a.trace" "$work/nul.trace" > /dev/null; then
         echo "self-test failed: NUL drops lines (normalize needs \\000 in tr -d)" >&2
+        exit 1
+    fi
+
+    # A capture with a `! dropped` mark is never a match, even against
+    # itself.
+    cp "$work/a.log" "$work/dropped.log"
+    printf '! dropped 2\r\n' >> "$work/dropped.log"
+    if sh "$0" "$work/dropped.log" "$work/dropped.log" > /dev/null 2>&1; then
+        echo "self-test failed: a capture with dropped lines is reported as a match" >&2
         exit 1
     fi
 

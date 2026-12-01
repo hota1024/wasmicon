@@ -456,11 +456,12 @@ comes back, expect "blink does not light" as the first outcome.
   but growing `ARENA` shrinks this. An overflow enters the panic handler (which cannot
   report a reason) and stops silently, so suspect this when "the trace stops midway and
   nothing follows"
-  - **About 4 KiB of those 17.4 KiB are used by `esp-storage`.** Its `read` **creates a
-    4096-byte sector buffer on the stack on every call** (`FlashSectorBuffer`; its
-    documentation says so). The slot read calls it many times, but sequentially, so the
-    peak is one buffer. **When growing `ARENA`, budget with this 4 KiB subtracted**
-    (the 17.4 KiB figure does not include it yet)
+  - **`esp-storage` no longer takes 4 KiB of it** (2026-12-01): `read` put a 4096-byte
+    sector buffer on the stack on every call, and `read_nor` keeps one in its frame even
+    when unused. Every flash read now goes through the port's `read_flash` and
+    `esp_storage::ll::spiflash_read` (docs/decisions.md A-17). The measured peak is
+    6,560 B with the UART0 trace and 9,968 B with `trace-rtt` (docs/verification-report.md
+    §62); `stack-stats` and `verify/stack-peak.sh` measure it again after a change
 
 ---
 
@@ -1097,6 +1098,24 @@ change.**
         captures keep working, and no third firmware variant appears (docs/app-workflow.md
         §3.8 allows two: `trace` on / off). The speed of a `trace` build is a separate
         item: the UART0 baud rate (implementation list below)
+      - **Revisited (owner direction, 2026-12-01): UART becomes a resource the guest uses;
+        the trace and debugging move to a debug path (RTT over JTAG / SWD); the guest `log`
+        stays on the USB console.** Recorded as docs/decisions.md A-16. The ESP32-S3 and
+        the ESP32-P4 and the ESP32-C5 hold (docs/verification-report.md §54, §55, §58,
+        `--features trace-rtt` on all three ports); the RP2350 is open. On the P4 the probe reads at about 55 KB/s,
+        0.6 times UART0 at 921600 baud, so a `trace` build gets slower there.
+        `trace-rtt` waits for room only while a debugger is attached and drops otherwise
+        (docs/verification-report.md §56, checked on the P4). **Decided (owner,
+        2026-12-01; docs/decisions.md A-16)**: dropped lines get a `! dropped <n>` mark
+        (docs/abi-spec.md §9), and `trace-rtt` becomes the ESP default once the mark, the
+        CLI's RTT capture, the C5 and the S3 on hardware hold. Done: the mark and the CLI
+        (§57), the C5 (§58), the S3 (§59). All four hold; the switch of the default is
+        the next step. The stack it costs is measured on all three ports (§62-§64): the
+        worst peak with `trace-rtt` is about 10 KB. Before UART goes to the guest:
+        reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3), and a receive path that
+        survives the probe's stops: probe-rs stops the S3's core about 12 times a second
+        for up to 1.9 ms and the P4's for 6-9 ms, the C5's not at all, and attaching stops
+        every chip once for 15-210 ms (docs/verification-report.md §66)
 
 ### Implementation (stages: docs/app-workflow.md §5)
 

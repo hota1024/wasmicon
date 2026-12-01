@@ -77,6 +77,7 @@ fn opts(path: PathBuf, board: Option<&str>) -> deploy::Options {
         idle: None,
         timeout: None,
         ser: None,
+        rtt: None,
     }
 }
 
@@ -161,10 +162,12 @@ fn a_jit_app_on_a_firmware_without_the_tier_fails_the_capture() {
         bytes: 100,
         trace_lines: 3,
         no_jit,
+        dropped: 0,
         stopped: monitor::Stopped::Idle,
     };
-    let judge =
-        |plan: &deploy::Plan, no_jit| deploy::judge_capture(plan, &stats(no_jit)).expect("judges");
+    let judge = |plan: &deploy::Plan, no_jit| {
+        deploy::judge_capture(plan, &stats(no_jit), monitor::Source::Uart).expect("judges")
+    };
     assert!(
         !judge(&jit, true),
         "interpreted although the app asks for the JIT"
@@ -334,6 +337,7 @@ fn mode_opts(no_run: bool, monitor: bool) -> deploy::Options {
         idle: None,
         timeout: None,
         ser: None,
+        rtt: None,
     }
 }
 
@@ -552,4 +556,117 @@ fn ser_is_refused_for_an_espflash_board() {
     let mut o = opts(app, Some("rp2350"));
     o.ser = Some("E66164084319392A".to_string());
     prepared(&o);
+}
+
+#[test]
+fn rtt_monitor_flashes_halted_and_does_not_hand_off() {
+    use wasmicon_port::profile::Flasher;
+    let mut o = mode_opts(false, true);
+    o.rtt = Some(PathBuf::from("fw.elf"));
+    let m = deploy::Mode::of(&o, Flasher::Espflash { chip: "esp32p4" });
+    // `run_rtt` resets and attaches; espflash must not run the app first.
+    assert!(m.keep_halted);
+    assert!(!m.hand_off);
+}
+
+#[test]
+fn rtt_chip_is_the_espflash_chip_and_refuses_the_pico_boards() {
+    use wasmicon_cli::monitor;
+    assert_eq!(monitor::rtt_chip("esp32s3-lcd2").unwrap(), "esp32s3");
+    assert_eq!(monitor::rtt_chip("esp32p4-psram").unwrap(), "esp32p4");
+    assert_eq!(monitor::rtt_chip("esp32c5").unwrap(), "esp32c5");
+    assert!(monitor::rtt_chip("rp2350").is_err());
+    assert!(monitor::rtt_chip("nope").is_err());
+}
+
+#[test]
+fn the_probe_behind_an_esp_usb_jtag_port_is_selected_by_its_serial() {
+    use wasmicon_cli::monitor::{PortInfo, Usb, probe_selector};
+    let port = |vid, pid, serial: Option<&str>| PortInfo {
+        path: PathBuf::from("/dev/cu.usbmodem1101"),
+        usb: Some(Usb {
+            vid,
+            pid,
+            product: None,
+            serial: serial.map(str::to_string),
+            interface: None,
+        }),
+    };
+    assert_eq!(
+        probe_selector(&port(0x303A, 0x1001, Some("38:44:BE:AA:0B:9C"))).as_deref(),
+        Some("303a:1001:38:44:BE:AA:0B:9C")
+    );
+    // A CH343 bridge has no probe behind it; neither has a port with no serial.
+    assert_eq!(
+        probe_selector(&port(0x1A86, 0x55D3, Some("5B90164784"))),
+        None
+    );
+    assert_eq!(probe_selector(&port(0x303A, 0x1001, None)), None);
+}
+
+#[test]
+fn a_capture_with_dropped_lines_is_not_usable() {
+    // An RTT capture that started late carries `! dropped`; it ran, but it is
+    // not the whole trace (docs/abi-spec.md §9).
+    let dir = tmp("dropped-capture");
+    let app = dir.join("blink.wasm");
+    std::fs::write(&app, build("blink-rs")).expect("cannot write");
+    let plan = prepared(&opts(app, Some("esp32s3")));
+    let stats = |dropped| monitor::Stats {
+        bytes: 100,
+        trace_lines: 3,
+        no_jit: false,
+        dropped,
+        stopped: monitor::Stopped::Idle,
+    };
+    for source in [monitor::Source::Uart, monitor::Source::Rtt] {
+        assert!(deploy::judge_capture(&plan, &stats(0), source).expect("judges"));
+        assert!(!deploy::judge_capture(&plan, &stats(1), source).expect("judges"));
+    }
+}
+
+#[test]
+fn stream_counts_the_dropped_marks() {
+    let capture = b"wasmicon esp32p4\r\n> a\r\n<\r\n! dropped 12\r\n> b\r\n<\r\n".to_vec();
+    let mut sink = Vec::new();
+    let stats = monitor::stream(
+        std::io::Cursor::new(capture),
+        &mut sink,
+        Some(std::time::Duration::from_secs(1)),
+        None,
+    )
+    .expect("streams");
+    assert_eq!(stats.trace_lines, 4);
+    assert_eq!(stats.dropped, 1);
+}
+
+#[test]
+fn rtt_target_refuses_a_missing_elf_and_an_unknown_port() {
+    use wasmicon_cli::monitor;
+    let dir = tmp("rtt-target");
+    let missing = dir.join("no-such.elf");
+    let e = monitor::rtt_target("esp32s3", &missing, None).expect_err("no ELF");
+    assert!(format!("{e:#}").contains("is not a file"), "{e:#}");
+    let elf = dir.join("fw.elf");
+    std::fs::write(&elf, b"\x7fELF").expect("cannot write");
+    let e = monitor::rtt_target("esp32s3", &elf, Some(Path::new("/dev/no-such-port")))
+        .expect_err("no such port");
+    assert!(format!("{e:#}").contains("not a serial port"), "{e:#}");
+}
+
+#[test]
+fn deploy_rtt_with_a_missing_elf_stops_before_flashing() {
+    // Settled before the write: flashed halted, a bad `--rtt` would otherwise
+    // leave the board parked in its bootloader.
+    let dir = tmp("rtt-missing-elf");
+    let app = dir.join("blink.wasm");
+    std::fs::write(&app, build("blink-rs")).expect("cannot write");
+    let mut o = opts(app, Some("esp32s3"));
+    o.no_run = false;
+    o.monitor = true;
+    o.rtt = Some(dir.join("no-such.elf"));
+    // `run` would call espflash after the check; the check fails first, so
+    // no flasher runs here.
+    let e = deploy::run(&o).expect_err("refused");
+    assert!(format!("{e:#}").contains("is not a file"), "{e:#}");
 }

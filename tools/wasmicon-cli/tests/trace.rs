@@ -350,3 +350,43 @@ fn touch_reads_extracted_from_a_trace_replay_it_exactly() {
     let again = wasmicon_host::parse_touch_script(&written).expect("the written script parses");
     assert_eq!(run_touch_demo(&wasm, again), first);
 }
+
+#[test]
+fn a_capture_with_dropped_lines_is_not_a_match() {
+    let f = Fixtures::new("dropped");
+    let a = f.write("a.log", TRACE.as_bytes());
+    // The same calls, but the port dropped two lines before the second call
+    // and wrote its mark there. Without the mark both would still differ;
+    // with it, they must not match even when the kept lines happen to.
+    let b = f.write(
+        "b.log",
+        b"> wasmicon:hal/log@0.1.0/log(2, \"blink start\")\r\n<\r\n! dropped 2\r\n",
+    );
+    assert_agree(&a, &b, false, "dropped at the end");
+
+    let bytes = std::fs::read(&b).expect("cannot read");
+    let t = trace::normalize(&bytes);
+    assert_eq!(t.lines.len(), 2);
+    assert_eq!(t.dropped, vec![(3, 2)]);
+
+    // A mark in both captures at the same place is still not a match.
+    let c = f.write("c.log", &bytes);
+    assert_agree(&b, &c, false, "dropped in both");
+}
+
+#[test]
+fn replay_refuses_a_capture_with_dropped_lines() {
+    // Reads lost with the dropped lines would shift every later read.
+    let f = Fixtures::new("replay-dropped");
+    let log = f.write(
+        "late.log",
+        b"> wasmicon:hal/log@0.1.0/log(2, \"x\")\r\n<\r\n! dropped 40\r\n",
+    );
+    let e = trace::replay(&trace::ReplayOptions {
+        log,
+        out: None,
+        touch: false,
+    })
+    .expect_err("refused");
+    assert!(format!("{e:#}").contains("! dropped"), "{e:#}");
+}

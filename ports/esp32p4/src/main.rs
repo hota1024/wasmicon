@@ -117,8 +117,25 @@ static mut SCRATCH: [u8; PROFILE.scratch] = [0; PROFILE.scratch];
 /// be too small.
 const MCU_CONFIG: Config = PROFILE.config;
 
-/// Output to UART0.
-struct SerialPort<'a>(Uart<'a, esp_hal::Blocking>);
+/// Output to UART0, and with `trace-rtt` the trace to an RTT up channel.
+struct SerialPort<'a> {
+    uart: Uart<'a, esp_hal::Blocking>,
+    #[cfg(feature = "trace-rtt")]
+    rtt: rtt_target::UpChannel,
+    #[cfg(feature = "trace-rtt")]
+    drops: wasmicon_port::serial::Drops,
+}
+
+/// Size of the RTT up channel. A line is at most `RTT_LINE_MAX` bytes and a
+/// trace line at most 322, so this holds at least 50 lines and usually
+/// hundreds: the boot lines and the trace of the second or so between the
+/// reset and the probe attaching (`wasmicon monitor --rtt`) fit, and only a
+/// capture that starts later carries `! dropped`.
+///
+/// It lives in `.bss`: the P4's native stack keeps about 51 KB with it, far
+/// above its peak of about 10 KB (docs/verification-report.md §64).
+#[cfg(feature = "trace-rtt")]
+const RTT_TRACE_LEN: usize = 16 * 1024;
 
 impl SerialPort<'_> {
     /// Writes everything. `Uart::write` only queues what fits in the 128-byte
@@ -128,7 +145,7 @@ impl SerialPort<'_> {
     fn write_all(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         while !rest.is_empty() {
-            match self.0.write(rest) {
+            match self.uart.write(rest) {
                 Ok(n) if n > 0 => rest = &rest[n..],
                 // An error or 0 bytes: give up. There is nowhere to report a
                 // serial failure.
@@ -139,15 +156,114 @@ impl SerialPort<'_> {
 }
 
 impl Serial for SerialPort<'_> {
-    /// UART0 carries every kind of line.
-    fn write_line(&mut self, _kind: LineKind, parts: &[&[u8]]) {
+    /// UART0 carries every kind of line, except the trace with `trace-rtt`,
+    /// which goes to RTT only. The firmware's own lines (identity, slot, JIT
+    /// and trap lines) go to both, so an RTT capture holds what
+    /// `deploy --monitor` reads in the boot log too.
+    fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
+        #[cfg(feature = "trace-rtt")]
+        if kind != LineKind::Log {
+            self.rtt_line(parts);
+        }
+        #[cfg(feature = "trace-rtt")]
+        if kind == LineKind::Trace {
+            return;
+        }
+        let _ = kind;
         write_parts(parts, |b| self.write_all(b));
-        let _ = self.0.flush();
+        let _ = self.uart.flush();
     }
+}
+
+#[cfg(feature = "trace-rtt")]
+impl SerialPort<'_> {
+    /// Sends one line to RTT in a single write, through `Drops`: it waits
+    /// for room only while a debugger is attached, and drops the line,
+    /// marked, otherwise (docs/abi-spec.md §9).
+    fn rtt_line(&mut self, parts: &[&[u8]]) {
+        // SAFETY: only this function touches RTT_LINE, and it never runs
+        // twice at once: the firmware has one task, no interrupt handler
+        // writes a line, and the reference ends with this call.
+        let line = unsafe { &mut *core::ptr::addr_of_mut!(RTT_LINE) };
+        let mut out = RttOut(&mut self.rtt);
+        self.drops.send_parts(parts, line, &mut out);
+    }
+}
+
+/// The RTT channel as `serial::Lossy`. The channel stays in `NoBlockSkip`:
+/// a write goes in whole or not at all, and `Drops` decides whether to try
+/// again.
+#[cfg(feature = "trace-rtt")]
+struct RttOut<'a>(&'a mut rtt_target::UpChannel);
+
+#[cfg(feature = "trace-rtt")]
+impl wasmicon_port::serial::Lossy for RttOut<'_> {
+    fn try_write(&mut self, bytes: &[u8]) -> bool {
+        // `write` returns less than `bytes` when `NoBlockSkip` skipped it,
+        // and then it has committed nothing.
+        self.0.write(bytes) == bytes.len()
+    }
+
+    fn reader_attached(&mut self) -> bool {
+        debugger_attached()
+    }
+
+    fn now_us(&mut self) -> u64 {
+        esp_hal::time::Instant::now()
+            .duration_since_epoch()
+            .as_micros()
+    }
+}
+
+/// Whether a debugger has the chip's debug module active: bit 1
+/// (`CORE_0_DEBUG_MODULE_ACTIVE`) of `ASSIST_DEBUG_CORE_0_DEBUG_MODE_REG`,
+/// the bit ESP-IDF's `esp_cpu_dbgr_is_attached` reads on RISC-V.
+/// `esp_hal::debugger::debugger_connected` returns false on the ESP32-P4:
+/// esp-hal 1.2 does not list `ASSIST_DEBUG` for this chip.
+#[cfg(feature = "trace-rtt")]
+fn debugger_attached() -> bool {
+    /// `ASSIST_DEBUG` (0x3FF0_6000) + 0x74, from the `esp32p4` PAC.
+    const CORE_0_DEBUG_MODE: *const u32 = 0x3FF0_6074 as *const u32;
+    // SAFETY: a read-only status register of the ASSIST_DEBUG block, always
+    // clocked; reading it has no side effect and nothing else writes it.
+    // The address is 4-byte aligned and the register is 32 bits wide.
+    let v = unsafe { core::ptr::read_volatile(CORE_0_DEBUG_MODE) };
+    v & (1 << 1) != 0
+}
+
+/// Longest line sent over RTT, line end included. `Hal` formats a trace
+/// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`), so 322
+/// bytes with the line end; a longer line is cut.
+#[cfg(feature = "trace-rtt")]
+const RTT_LINE_MAX: usize = 512;
+
+/// One line, put together before its single RTT write. A static rather than
+/// a local: lines are written from deep in a host call, where 512 bytes more
+/// would raise the stack peak. The P4's stack has room to spare, but a static keeps the peak the same as on the other ports.
+#[cfg(feature = "trace-rtt")]
+static mut RTT_LINE: [u8; RTT_LINE_MAX] = [0; RTT_LINE_MAX];
+
+/// The word-aligned chunk `pick_guest` streams the app through for its CRC.
+#[repr(align(4))]
+struct Chunk([u8; 512]);
+
+/// Fills the unused native stack with `stack::PAINT` for
+/// `verify/stack-peak.sh` (`stack-stats`).
+#[cfg(feature = "stack-stats")]
+fn paint_stack() {
+    unsafe extern "C" {
+        static __stack_chk_guard: u32;
+    }
+    // SAFETY: `__stack_chk_guard` is esp-hal's guard word of the stack `main`
+    // runs on, and this runs first thing in `main`, before anything has used
+    // the stack below it.
+    unsafe { wasmicon_port::stack::paint_unused(core::ptr::addr_of!(__stack_chk_guard)) };
 }
 
 #[esp_hal::main]
 fn main() -> ! {
+    #[cfg(feature = "stack-stats")]
+    paint_stack();
     // Not `CpuClock::max()`: that is 400 MHz, the v3.x maximum. ESP-IDF caps
     // silicon before v3.0 at 360 MHz unless the chips passed extra
     // qualification (`ESP_FORCE_400MHZ_ON_REV_LESS_V3` in
@@ -160,7 +276,23 @@ fn main() -> ! {
         .unwrap()
         .with_tx(p.GPIO37)
         .with_rx(p.GPIO38);
-    let mut serial = SerialPort(uart);
+    let mut serial = SerialPort {
+        uart,
+        #[cfg(feature = "trace-rtt")]
+        rtt: rtt_target::rtt_init! {
+            up: {
+                0: {
+                    size: RTT_TRACE_LEN,
+                    mode: rtt_target::ChannelMode::NoBlockSkip,
+                    name: "trace"
+                }
+            }
+        }
+        .up
+        .0,
+        #[cfg(feature = "trace-rtt")]
+        drops: wasmicon_port::serial::Drops::new(),
+    };
     serial.write_line(LineKind::Firmware, &[b"wasmicon ", PROFILE.name.as_bytes()]);
 
     // This build links the pre-ECO5 ROM tables (`pre-v3.x`), so on v3.x
@@ -342,7 +474,7 @@ fn pick_guest<'a>(
     let mut out = Buf::new(&mut line);
 
     let mut head = [0u8; slot::HEADER_LEN];
-    if storage.read(SLOT.offset, &mut head).is_err() {
+    if board::read_flash(storage, SLOT.offset, &mut head).is_err() {
         serial.write_line(LineKind::Firmware, &[b"wasmicon: slot read failed, idle"]);
         return None;
     }
@@ -369,25 +501,27 @@ fn pick_guest<'a>(
     // `wasmicon check` estimates would no longer match the board. So the app
     // is streamed from flash once just to compute the CRC.
     //
-    // The read is split into small chunks. The `read` of `esp-storage`
-    // allocates a 4 KiB sector buffer on the stack on every call, so a bigger
-    // chunk here would not lower the stack peak; the calls are sequential, so
-    // there is one peak (docs/TODO.md §1.4).
-    let mut chunk = [0u8; 512];
+    // Every read here goes through `board::read_flash`, not
+    // `FlashStorage::read`: that put a 4 KiB sector buffer on the stack on
+    // every call, the deepest frame of the whole firmware
+    // (docs/verification-report.md §61). The chunk is word-aligned so it is
+    // read straight into; the header and other ragged reads go through a
+    // 256-byte window.
+    let mut chunk = Chunk([0u8; 512]);
     let mut crc = wasmicon_port::CRC32_INIT;
     let mut left = header.len;
     let mut at = SLOT.offset + slot::HEADER_LEN as u32;
     while left > 0 {
-        let n = if left < chunk.len() {
+        let n = if left < chunk.0.len() {
             left
         } else {
-            chunk.len()
+            chunk.0.len()
         };
-        if storage.read(at, &mut chunk[..n]).is_err() {
+        if board::read_flash(storage, at, &mut chunk.0[..n]).is_err() {
             serial.write_line(LineKind::Firmware, &[b"wasmicon: slot read failed, idle"]);
             return None;
         }
-        crc = wasmicon_port::crc32_update(crc, &chunk[..n]);
+        crc = wasmicon_port::crc32_update(crc, &chunk.0[..n]);
         at += n as u32;
         left -= n;
     }
@@ -405,10 +539,7 @@ fn pick_guest<'a>(
         );
         return None;
     };
-    if storage
-        .read(SLOT.offset + slot::HEADER_LEN as u32, buf)
-        .is_err()
-    {
+    if board::read_flash(storage, SLOT.offset + slot::HEADER_LEN as u32, buf).is_err() {
         serial.write_line(LineKind::Firmware, &[b"wasmicon: slot read failed, idle"]);
         return None;
     }
@@ -456,7 +587,7 @@ fn pick_roles(
 
 fn read_roles(storage: &mut FlashStorage<'_>) -> Result<Wiring, roles::RolesError> {
     let mut head = [0u8; roles::HEADER_LEN];
-    if storage.read(ROLE_SLOT.offset, &mut head).is_err() {
+    if board::read_flash(storage, ROLE_SLOT.offset, &mut head).is_err() {
         // Unreadable counts as empty: fail toward handing out no roles.
         return Err(roles::RolesError::Empty);
     }
@@ -464,10 +595,7 @@ fn read_roles(storage: &mut FlashStorage<'_>) -> Result<Wiring, roles::RolesErro
     // The body, then the binding that may follow it (`roles::binding`).
     let mut buf = [0u8; roles::MAX_BODY + roles::BIND_LEN];
     let buf = &mut buf[..header.len + roles::BIND_LEN];
-    if storage
-        .read(ROLE_SLOT.offset + roles::HEADER_LEN as u32, buf)
-        .is_err()
-    {
+    if board::read_flash(storage, ROLE_SLOT.offset + roles::HEADER_LEN as u32, buf).is_err() {
         return Err(roles::RolesError::Empty);
     }
     let (body, after) = buf.split_at(header.len);
@@ -480,7 +608,7 @@ fn read_roles(storage: &mut FlashStorage<'_>) -> Result<Wiring, roles::RolesErro
 /// not run then.
 fn app_crc(storage: &mut FlashStorage<'_>) -> Option<u32> {
     let mut head = [0u8; slot::HEADER_LEN];
-    storage.read(SLOT.offset, &mut head).ok()?;
+    board::read_flash(storage, SLOT.offset, &mut head).ok()?;
     slot::parse_header(&head).ok().map(|h| h.crc)
 }
 
@@ -502,7 +630,7 @@ fn pick_assets(storage: &mut FlashStorage<'_>, serial: &mut SerialPort<'static>)
 
 fn read_assets(storage: &mut FlashStorage<'_>) -> Result<Directory, assets::AssetsError> {
     let mut dir = [0u8; assets::DIR_LEN];
-    if storage.read(ASSETS_SLOT.offset, &mut dir).is_err() {
+    if board::read_flash(storage, ASSETS_SLOT.offset, &mut dir).is_err() {
         // Unreadable counts as empty: fail toward having no assets.
         return Err(assets::AssetsError::Empty);
     }
