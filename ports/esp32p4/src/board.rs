@@ -359,9 +359,10 @@ struct Window([u8; 256]);
 /// every call, and the guest's asset reads happen while the interpreter is
 /// running, with the native stack already in use. `read_words` wants a
 /// word-aligned flash offset and length and reads straight into a
-/// word-aligned destination, so an aligned request goes straight into the
-/// guest's memory and anything else goes through a 256-byte window. The same
-/// as on the ESP32-S3 and C5.
+/// word-aligned destination, so the word-aligned head of a request goes
+/// straight into the guest's memory and anything else (an unaligned start,
+/// the last 1-3 bytes) goes through a 256-byte window. The same as on the
+/// ESP32-S3 and C5.
 ///
 /// In the `psram` build the guest's memory is in PSRAM, and as on the
 /// ESP32-S3 only a destination in internal RAM is read straight into: the
@@ -374,14 +375,23 @@ pub(crate) fn read_flash(
 ) -> BoardResult<()> {
     const WORD: u32 = 4;
     const MASK: usize = WORD as usize - 1;
-    let aligned =
-        (at as usize) & MASK == 0 && buf.len() & MASK == 0 && (buf.as_ptr() as usize) & MASK == 0;
-    if aligned && (cfg!(not(feature = "psram")) || in_l2mem(buf)) {
-        return read_words(storage, at, buf).map_err(|_| ErrorCode::Io);
+    let direct_ok = cfg!(not(feature = "psram")) || in_l2mem(buf);
+    // The word-aligned head goes straight in, so only the last 1-3 bytes of
+    // an odd length take the window. Through the window alone, every 256
+    // bytes cost a ROM call: an app copied at boot (whose length is rarely a
+    // multiple of 4) took 16 times the calls of 4 KiB reads.
+    let starts_aligned = (at as usize) & MASK == 0 && (buf.as_ptr() as usize) & MASK == 0;
+    let head = if starts_aligned && direct_ok {
+        buf.len() & !MASK
+    } else {
+        0
+    };
+    if head > 0 {
+        read_words(storage, at, &mut buf[..head]).map_err(|_| ErrorCode::Io)?;
     }
     let cap = u32::try_from(storage.capacity()).unwrap_or(u32::MAX);
     let mut window = Window([0; 256]);
-    let mut done = 0usize;
+    let mut done = head;
     while done < buf.len() {
         let pos = at.checked_add(done as u32).ok_or(ErrorCode::Io)?;
         let start = pos & !(WORD - 1);
