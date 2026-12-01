@@ -147,6 +147,8 @@ struct UsbSerialJtag {
     /// A packet of ours went out with `send` and the host has not been seen
     /// taking it yet.
     in_flight: bool,
+    /// Bytes were put since the last `send`.
+    filled: bool,
 }
 
 impl TxFifo for UsbSerialJtag {
@@ -175,6 +177,7 @@ impl TxFifo for UsbSerialJtag {
             .register_block()
             .ep1()
             .write(|w| unsafe { w.rdwr_byte().bits(byte) });
+        self.filled = true;
     }
 
     /// WR_DONE, with nothing put a zero-length packet. The empty flag is
@@ -183,13 +186,18 @@ impl TxFifo for UsbSerialJtag {
     /// hardware sets it on the change or for as long as the endpoint is
     /// empty. The host cannot take a packet in the few cycles between the
     /// two writes, since even a zero-length one takes microseconds on the
-    /// bus.
+    /// bus. A zero-length packet leaves the flag alone: the endpoint never
+    /// held a byte, and if the flag rises only on the change to empty it
+    /// would never rise again and the console would stop for good, so
+    /// `DATA_FREE` alone gates the packet after it.
     fn send(&mut self) {
         let r = self.dev.register_block();
         r.ep1_conf().modify(|_, w| w.wr_done().set_bit());
-        r.int_clr()
-            .write(|w| w.serial_in_empty().clear_bit_by_one());
-        self.in_flight = true;
+        if core::mem::take(&mut self.filled) {
+            r.int_clr()
+                .write(|w| w.serial_in_empty().clear_bit_by_one());
+            self.in_flight = true;
+        }
     }
 
     /// Reads and drops what the host sent, at most one packet per call.
@@ -372,6 +380,7 @@ fn main() -> ! {
             UsbSerialJtag {
                 dev: p.USB_DEVICE,
                 in_flight: false,
+                filled: false,
             },
             usb_queue,
         ),
