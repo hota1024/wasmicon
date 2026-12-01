@@ -331,6 +331,35 @@ fn in_dram(buf: &[u8]) -> bool {
     DRAM.contains(&(r.start as usize)) && (r.end as usize) <= DRAM.end
 }
 
+/// Reads whole words of flash straight into `buf`: what `read_nor` does for
+/// an aligned request, without its frame. `read_nor` keeps a 4 KiB fallback
+/// buffer in its stack frame whether it uses it or not (a 4,144 B frame), the
+/// deepest frame on every flash read (docs/verification-report.md §62).
+///
+/// `at`, `buf.len()` and `buf`'s address must be multiples of 4.
+fn read_words(storage: &FlashStorage<'_>, at: u32, buf: &mut [u8]) -> Result<(), ()> {
+    /// What `read_nor` reads per ROM call.
+    const SECTOR: usize = 4096;
+    let aligned = at & 3 == 0 && buf.len() & 3 == 0 && (buf.as_ptr() as usize) & 3 == 0;
+    let end = (at as usize).checked_add(buf.len()).ok_or(())?;
+    if !aligned || end > storage.capacity() {
+        return Err(());
+    }
+    let mut at = at;
+    for chunk in buf.chunks_mut(SECTOR) {
+        // SAFETY: `at..at + chunk.len()` lies inside the flash (checked
+        // above), and `chunk` is word-aligned writable memory whose length is
+        // a multiple of 4: `buf` is word-aligned with a length that is a
+        // multiple of 4, and so is every chunk of it, since `SECTOR` is too.
+        unsafe {
+            esp_storage::ll::spiflash_read(at, chunk.as_mut_ptr().cast::<u32>(), chunk.len() as u32)
+        }
+        .map_err(|_| ())?;
+        at += chunk.len() as u32;
+    }
+    Ok(())
+}
+
 /// A word-aligned window for the ragged edges of `read_flash`.
 #[repr(align(4))]
 struct Window([u8; 256]);
@@ -340,14 +369,14 @@ struct Window([u8; 256]);
 /// Not `FlashStorage::read`: that puts a 4 KiB sector buffer on the stack on
 /// every call, and the guest's asset reads happen while the interpreter is
 /// running, with the native stack (about 17 KiB, docs/TODO.md §1.4) already
-/// in use. `read_nor` wants a word-aligned flash offset and length and reads
+/// in use. `read_words` wants a word-aligned flash offset and length and reads
 /// straight into a word-aligned destination, so an aligned request goes
 /// straight into the guest's memory and anything else goes through a
 /// 256-byte window.
 ///
 /// The `psram` build reads straight only into internal SRAM (the asset body
 /// check's chunk on the stack, say), never into the guest's memory in PSRAM.
-/// `read_nor` hands the destination to the ROM routine, which stores into it
+/// `read_words` hands the destination to the ROM routine, which stores into it
 /// while it drives the flash, and flash and PSRAM share the MSPI bus and the
 /// cache; ESP-IDF never lets a flash read land in PSRAM directly. It is safe
 /// on one board and gains little (docs/verification-report.md §33,
@@ -356,7 +385,11 @@ struct Window([u8; 256]);
 /// `psram-direct-read` build lifts that, for measurement only.
 ///
 /// Returns whether the read went straight into `buf`.
-fn read_flash(storage: &mut FlashStorage<'static>, at: u32, buf: &mut [u8]) -> BoardResult<bool> {
+pub(crate) fn read_flash(
+    storage: &mut FlashStorage<'_>,
+    at: u32,
+    buf: &mut [u8],
+) -> BoardResult<bool> {
     const WORD: u32 = 4;
     const MASK: usize = WORD as usize - 1;
     let aligned =
@@ -364,8 +397,7 @@ fn read_flash(storage: &mut FlashStorage<'static>, at: u32, buf: &mut [u8]) -> B
     let direct_ok =
         cfg!(not(feature = "psram")) || cfg!(feature = "psram-direct-read") || in_dram(buf);
     if aligned && direct_ok {
-        return storage
-            .read_nor(at, buf)
+        return read_words(storage, at, buf)
             .map(|()| true)
             .map_err(|_| ErrorCode::Io);
     }
@@ -385,9 +417,7 @@ fn read_flash(storage: &mut FlashStorage<'static>, at: u32, buf: &mut [u8]) -> B
         if span < skip + want {
             return Err(ErrorCode::Io);
         }
-        storage
-            .read_nor(start, &mut window.0[..span])
-            .map_err(|_| ErrorCode::Io)?;
+        read_words(storage, start, &mut window.0[..span]).map_err(|_| ErrorCode::Io)?;
         buf[done..done + want].copy_from_slice(&window.0[skip..skip + want]);
         done += want;
     }

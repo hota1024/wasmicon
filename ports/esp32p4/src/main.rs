@@ -217,6 +217,10 @@ fn debugger_attached() -> bool {
 #[cfg(feature = "trace-rtt")]
 const RTT_LINE_MAX: usize = 512;
 
+/// The word-aligned chunk `pick_guest` streams the app through for its CRC.
+#[repr(align(4))]
+struct Chunk([u8; 512]);
+
 /// Fills the unused native stack with `stack::PAINT` for
 /// `verify/stack-peak.sh` (`stack-stats`).
 #[cfg(feature = "stack-stats")]
@@ -450,7 +454,7 @@ fn pick_guest<'a>(
     let mut out = Buf::new(&mut line);
 
     let mut head = [0u8; slot::HEADER_LEN];
-    if storage.read(SLOT.offset, &mut head).is_err() {
+    if board::read_flash(storage, SLOT.offset, &mut head).is_err() {
         serial.write_line(LineKind::Firmware, &[b"wasmicon: slot read failed, idle"]);
         return None;
     }
@@ -477,25 +481,27 @@ fn pick_guest<'a>(
     // `wasmicon check` estimates would no longer match the board. So the app
     // is streamed from flash once just to compute the CRC.
     //
-    // The read is split into small chunks. The `read` of `esp-storage`
-    // allocates a 4 KiB sector buffer on the stack on every call, so a bigger
-    // chunk here would not lower the stack peak; the calls are sequential, so
-    // there is one peak (docs/TODO.md §1.4).
-    let mut chunk = [0u8; 512];
+    // Every read here goes through `board::read_flash`, not
+    // `FlashStorage::read`: that put a 4 KiB sector buffer on the stack on
+    // every call, the deepest frame of the whole firmware
+    // (docs/verification-report.md §61). The chunk is word-aligned so it is
+    // read straight into; the header and other ragged reads go through a
+    // 256-byte window.
+    let mut chunk = Chunk([0u8; 512]);
     let mut crc = wasmicon_port::CRC32_INIT;
     let mut left = header.len;
     let mut at = SLOT.offset + slot::HEADER_LEN as u32;
     while left > 0 {
-        let n = if left < chunk.len() {
+        let n = if left < chunk.0.len() {
             left
         } else {
-            chunk.len()
+            chunk.0.len()
         };
-        if storage.read(at, &mut chunk[..n]).is_err() {
+        if board::read_flash(storage, at, &mut chunk.0[..n]).is_err() {
             serial.write_line(LineKind::Firmware, &[b"wasmicon: slot read failed, idle"]);
             return None;
         }
-        crc = wasmicon_port::crc32_update(crc, &chunk[..n]);
+        crc = wasmicon_port::crc32_update(crc, &chunk.0[..n]);
         at += n as u32;
         left -= n;
     }
@@ -513,10 +519,7 @@ fn pick_guest<'a>(
         );
         return None;
     };
-    if storage
-        .read(SLOT.offset + slot::HEADER_LEN as u32, buf)
-        .is_err()
-    {
+    if board::read_flash(storage, SLOT.offset + slot::HEADER_LEN as u32, buf).is_err() {
         serial.write_line(LineKind::Firmware, &[b"wasmicon: slot read failed, idle"]);
         return None;
     }
@@ -564,7 +567,7 @@ fn pick_roles(
 
 fn read_roles(storage: &mut FlashStorage<'_>) -> Result<Wiring, roles::RolesError> {
     let mut head = [0u8; roles::HEADER_LEN];
-    if storage.read(ROLE_SLOT.offset, &mut head).is_err() {
+    if board::read_flash(storage, ROLE_SLOT.offset, &mut head).is_err() {
         // Unreadable counts as empty: fail toward handing out no roles.
         return Err(roles::RolesError::Empty);
     }
@@ -572,10 +575,7 @@ fn read_roles(storage: &mut FlashStorage<'_>) -> Result<Wiring, roles::RolesErro
     // The body, then the binding that may follow it (`roles::binding`).
     let mut buf = [0u8; roles::MAX_BODY + roles::BIND_LEN];
     let buf = &mut buf[..header.len + roles::BIND_LEN];
-    if storage
-        .read(ROLE_SLOT.offset + roles::HEADER_LEN as u32, buf)
-        .is_err()
-    {
+    if board::read_flash(storage, ROLE_SLOT.offset + roles::HEADER_LEN as u32, buf).is_err() {
         return Err(roles::RolesError::Empty);
     }
     let (body, after) = buf.split_at(header.len);
@@ -588,7 +588,7 @@ fn read_roles(storage: &mut FlashStorage<'_>) -> Result<Wiring, roles::RolesErro
 /// not run then.
 fn app_crc(storage: &mut FlashStorage<'_>) -> Option<u32> {
     let mut head = [0u8; slot::HEADER_LEN];
-    storage.read(SLOT.offset, &mut head).ok()?;
+    board::read_flash(storage, SLOT.offset, &mut head).ok()?;
     slot::parse_header(&head).ok().map(|h| h.crc)
 }
 
@@ -610,7 +610,7 @@ fn pick_assets(storage: &mut FlashStorage<'_>, serial: &mut SerialPort<'static>)
 
 fn read_assets(storage: &mut FlashStorage<'_>) -> Result<Directory, assets::AssetsError> {
     let mut dir = [0u8; assets::DIR_LEN];
-    if storage.read(ASSETS_SLOT.offset, &mut dir).is_err() {
+    if board::read_flash(storage, ASSETS_SLOT.offset, &mut dir).is_err() {
         // Unreadable counts as empty: fail toward having no assets.
         return Err(assets::AssetsError::Empty);
     }
