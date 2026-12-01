@@ -147,7 +147,7 @@ const OWN_PRODUCT: &str = "wasmicon ";
 
 /// The ESP chips' USB-Serial-JTAG: Espressif's fixed identity, which the
 /// firmware cannot change. Its CDC pair is the board's console on the ESP
-/// ports (docs/decisions.md A-11); it matches any ESP board, since that is
+/// ports (docs/decisions.md A-18); it matches any ESP board, since that is
 /// the board's only console.
 const USB_SERIAL_JTAG: (u16, u16) = (0x303A, 0x1001);
 
@@ -261,6 +261,17 @@ pub fn choose(candidates: &[PortInfo], explicit: Option<&Path>) -> Result<PathBu
     }
     let uart: Vec<&PortInfo> = candidates.iter().filter(|p| p.own().is_none()).collect();
     match uart.as_slice() {
+        // An ESP board on its own USB: its firmware traces over RTT, so
+        // "connect an adapter" would send people to the wiring for nothing.
+        [] if !candidates.is_empty() && candidates.iter().all(PortInfo::is_usb_serial_jtag) => {
+            bail!(
+                "no USB-serial adapter found; only an ESP board's own USB-Serial-JTAG:\n  {}\n  \
+                 read the trace over RTT with `wasmicon monitor --board <board>`,\n  \
+                 and the log and the firmware's lines with `wasmicon monitor --console`;\n  \
+                 UART0 (a `trace-uart` build) needs an adapter on the board's TX",
+                list(candidates)
+            )
+        }
         [] if candidates.iter().any(|p| p.own() == Some(Own::Console)) => bail!(
             "no USB-serial adapter found; only the board's own USB ports:\n  {}\n  \
              the trace goes out on UART0 only. Connect an adapter to the board's TX;\n  \
@@ -1171,6 +1182,29 @@ mod tests {
         let msg = format!("{:#}", choose(&c, None).expect_err("none"));
         assert!(msg.contains("UART0"), "{msg}");
         assert!(msg.contains("wasmicon rp2350 console"), "lists them: {msg}");
+    }
+
+    #[test]
+    fn only_an_esp_board_says_rtt_and_console() {
+        // An ESP board on its own USB-C: its trace is on RTT and its log on
+        // the console, so plain `monitor` points there, not at the wiring.
+        let c = [usb(
+            "/dev/cu.usbmodem101",
+            0x303A,
+            0x1001,
+            "USB JTAG/serial debug unit",
+            0,
+        )];
+        let msg = format!("{:#}", choose(&c, None).expect_err("none"));
+        assert!(msg.contains("monitor --board <board>"), "{msg}");
+        assert!(msg.contains("monitor --console"), "{msg}");
+        assert!(msg.contains("usbmodem101"), "lists it: {msg}");
+        // With a Pico console beside it the trace is on UART0, as before.
+        let mut c = c.to_vec();
+        c.extend(adapter_and_board_on_macos().into_iter().take(1));
+        let msg = format!("{:#}", choose(&c, None).expect_err("none"));
+        assert!(msg.contains("UART0"), "{msg}");
+        assert!(!msg.contains("--console"), "{msg}");
     }
 
     #[test]
