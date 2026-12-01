@@ -3003,3 +3003,48 @@ So the native stack has 5,408 B to spare in the UART0 build (17,472 − 12,064) 
 - Apps this table does not list (the assets apps, the AssemblyScript and C apps, the DOOM port), and
   error paths such as a trap
 - The `psram` and `lcd2` profiles, whose stacks are far larger
+
+## 62. The native stack's peak without esp-storage's sector buffer (2026-12-01)
+
+Question: §61 found the deepest frame of the ESP32-S3 firmware in the boot-time read of the app slot.
+How far does the peak fall when no flash read puts a 4 KiB buffer on the stack?
+
+Two changes, in all three ESP ports (S3, C5, P4):
+
+1. The reads in `main.rs` (app slot, config slot, assets directory) went through `FlashStorage::read`,
+   which puts a 4 KiB sector buffer on the stack on every call. They now go through the port's
+   `read_flash`, which the guest's asset reads already used: a word-aligned request straight into the
+   destination, anything else through a 256-byte window. The CRC pass over the slot reads into a
+   word-aligned 512-byte chunk.
+2. `read_flash` called `FlashStorage::read_nor`, documented to take its 4 KiB fallback only for an
+   unaligned destination. The disassembly shows it reserves the buffer in its frame either way
+   (`entry a1, 4144`). `read_flash` now reads whole words with `esp_storage::ll::spiflash_read` (the
+   ROM routine `read_nor` calls for an aligned request), in 4 KiB calls as `read_nor` does, with its own
+   bounds and alignment checks.
+
+Board, tools and method as in §61 (Freenove ESP32-S3, plain profile, `stack-stats`, read 40 s after
+`espflash reset`), plus `assets-rs` (its assets written with `wasmicon assets write`), whose asset reads
+run inside host calls.
+
+| App | UART0 trace: §61 → after 1 → after 1 and 2 | `trace-rtt`: §61 → after 1 → after 1 and 2 |
+|---|---|---|
+| bench-rs, lcd-demo-rs, life-rs | 12,064 → 8,880 → **5,632 B** | 14,848 → 11,936 → **9,040 B** |
+| assets-rs | (not run) → 11,056 → **6,560 B** | (not run) → 14,112 → **9,968 B** |
+
+With change 1 alone, `read_nor`'s frame still made `assets-rs` the deepest. After both, the stack has
+10,724 B to spare in the UART0 build (17,284 − 6,560) and 7,292 B in the `trace-rtt` build (17,260 −
+9,968), against 5,408 B and 2,412 B in §61. `assets-rs` captured over RTT with `deploy --monitor --rtt`
+matches the host (30 lines, with its asset reads).
+
+`main`'s own frame is 3,840 B in the UART0 build and 7,248 B in the `trace-rtt` build, and that
+3,408 B is most of the gap between the two builds on every path. Not the RTT write path: marking it
+`#[inline(never)]` left `main`'s frame unchanged, and both builds have the same set of functions. Why
+`main` grows is not known.
+
+### What this measurement does not say
+
+- The C5 and P4 ports: the same two changes compile there (fmt, clippy with every feature set), but
+  were not run on hardware after them
+- The `psram` and `lcd2` builds, where a read into PSRAM goes through the window (§33): unchanged
+  in kind, but not run
+- What grows `main`'s frame by 3,408 B with `trace-rtt`

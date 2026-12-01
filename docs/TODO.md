@@ -456,11 +456,12 @@ comes back, expect "blink does not light" as the first outcome.
   but growing `ARENA` shrinks this. An overflow enters the panic handler (which cannot
   report a reason) and stops silently, so suspect this when "the trace stops midway and
   nothing follows"
-  - **About 4 KiB of those 17.4 KiB are used by `esp-storage`.** Its `read` **creates a
-    4096-byte sector buffer on the stack on every call** (`FlashSectorBuffer`; its
-    documentation says so). The slot read calls it many times, but sequentially, so the
-    peak is one buffer. **When growing `ARENA`, budget with this 4 KiB subtracted**
-    (the 17.4 KiB figure does not include it yet)
+  - **`esp-storage` no longer takes 4 KiB of it** (2026-12-01): `read` put a 4096-byte
+    sector buffer on the stack on every call, and `read_nor` keeps one in its frame even
+    when unused. Every flash read now goes through the port's `read_flash` and
+    `esp_storage::ll::spiflash_read` (docs/decisions.md A-17). The measured peak is
+    6,560 B with the UART0 trace and 9,968 B with `trace-rtt` (docs/verification-report.md
+    §62); `stack-stats` and `verify/stack-peak.sh` measure it again after a change
 
 ---
 
