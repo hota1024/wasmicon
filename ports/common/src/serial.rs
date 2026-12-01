@@ -38,6 +38,11 @@ pub trait Serial {
     /// carries the guest's message as the guest wrote it, so a line end in it
     /// shows as more than one line on the wire (docs/TODO.md §5-11).
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]);
+
+    /// Lets an output that sends in the background, with no interrupt of its
+    /// own, move queued bytes on while the firmware waits (`sleep`, parking).
+    /// Does nothing by default.
+    fn poll(&mut self) {}
 }
 
 /// Hands `parts`, then `LINE_END`, to `write` in order. For a `Serial` impl

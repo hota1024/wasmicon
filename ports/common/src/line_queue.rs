@@ -18,8 +18,9 @@
 use crate::fmt::Buf;
 use crate::serial::{LINE_END, LineKind, write_parts};
 
-/// Size of the queue. The guest log and the firmware lines are short; this
-/// holds the boot lines until a host opens the port.
+/// The default size of the queue. The guest log and the firmware lines are
+/// short; this holds the boot lines until a host opens the port. A port short
+/// of RAM picks a smaller `N` (the ESP ports, docs/TODO.md §1.4).
 pub const QUEUE_LEN: usize = 8 * 1024;
 
 /// Room at the end of the queue that only firmware lines may use. Holds a
@@ -46,8 +47,8 @@ const NOTE_MAX: usize = 48;
 
 /// A ring of whole lines, each a little-endian `u16` length and the bytes,
 /// line end included.
-pub struct LineQueue {
-    buf: [u8; QUEUE_LEN],
+pub struct LineQueue<const N: usize = QUEUE_LEN> {
+    buf: [u8; N],
     head: usize,
     len: usize,
     /// Bytes of the first line the host has taken.
@@ -56,12 +57,12 @@ pub struct LineQueue {
     dropped: u32,
 }
 
-impl LineQueue {
+impl<const N: usize> LineQueue<N> {
     /// An empty queue.
     #[must_use]
     pub const fn new() -> Self {
         LineQueue {
-            buf: [0; QUEUE_LEN],
+            buf: [0; N],
             head: 0,
             len: 0,
             sent: 0,
@@ -70,7 +71,7 @@ impl LineQueue {
     }
 
     fn free(&self) -> usize {
-        QUEUE_LEN - self.len
+        N - self.len
     }
 
     /// Adds `parts` and a line end, leaving `reserve` bytes free, or counts the
@@ -115,16 +116,16 @@ impl LineQueue {
     }
 
     fn put(&mut self, bytes: &[u8]) {
-        let at = (self.head + self.len) % QUEUE_LEN;
-        let first = bytes.len().min(QUEUE_LEN - at);
+        let at = (self.head + self.len) % N;
+        let first = bytes.len().min(N - at);
         self.buf[at..at + first].copy_from_slice(&bytes[..first]);
         self.buf[..bytes.len() - first].copy_from_slice(&bytes[first..]);
         self.len += bytes.len();
     }
 
     fn get(&self, at: usize, out: &mut [u8]) {
-        let at = at % QUEUE_LEN;
-        let first = out.len().min(QUEUE_LEN - at);
+        let at = at % N;
+        let first = out.len().min(N - at);
         let n = out.len();
         out[..first].copy_from_slice(&self.buf[at..at + first]);
         out[first..].copy_from_slice(&self.buf[..n - first]);
@@ -158,7 +159,7 @@ impl LineQueue {
         let Some(line) = self.first_len() else { return };
         self.sent += n;
         if self.sent >= line {
-            self.head = (self.head + HEADER + line) % QUEUE_LEN;
+            self.head = (self.head + HEADER + line) % N;
             self.len -= HEADER + line;
             self.sent = 0;
         }
@@ -170,7 +171,7 @@ impl LineQueue {
     }
 }
 
-impl Default for LineQueue {
+impl<const N: usize> Default for LineQueue<N> {
     fn default() -> Self {
         Self::new()
     }

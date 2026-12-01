@@ -186,7 +186,12 @@ pub fn run(opts: &Options) -> Result<bool> {
                     got = true;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                    if !got && kicks < MAX_KICKS && last.elapsed() >= KICK_AFTER {
+                    // Never on a USB-Serial-JTAG: there DTR resets the chip.
+                    if !got
+                        && !port.is_usb_serial_jtag()
+                        && kicks < MAX_KICKS
+                        && last.elapsed() >= KICK_AFTER
+                    {
                         let _ = dev.write_data_terminal_ready(false);
                         std::thread::sleep(Duration::from_millis(50));
                         let _ = dev.write_data_terminal_ready(true);

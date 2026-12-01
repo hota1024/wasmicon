@@ -145,6 +145,12 @@ const OWN_VID: u16 = 0x2E8A;
 /// The start of the firmware's product string (`wasmicon rp2350`).
 const OWN_PRODUCT: &str = "wasmicon ";
 
+/// The ESP chips' USB-Serial-JTAG: Espressif's fixed identity, which the
+/// firmware cannot change. Its CDC pair is the board's console on the ESP
+/// ports (docs/decisions.md A-11); it matches any ESP board, since that is
+/// the board's only console.
+const USB_SERIAL_JTAG: (u16, u16) = (0x303A, 0x1001);
+
 impl PortInfo {
     /// Which port of the firmware's own USB device this is, if it is one.
     /// The console is the first CDC pair (interfaces 0 and 1), the control
@@ -153,6 +159,9 @@ impl PortInfo {
     #[must_use]
     pub fn own(&self) -> Option<Own> {
         let usb = self.usb.as_ref()?;
+        if self.is_usb_serial_jtag() {
+            return matches!(usb.interface?, 0 | 1).then_some(Own::Console);
+        }
         let ours = usb.vid == OWN_VID
             && usb
                 .product
@@ -163,6 +172,15 @@ impl PortInfo {
             (true, 2 | 3) => Some(Own::Control),
             _ => None,
         }
+    }
+
+    /// An ESP chip's USB-Serial-JTAG. Its DTR and RTS reset the chip and pick
+    /// download mode, so nothing may toggle them on this port.
+    #[must_use]
+    pub fn is_usb_serial_jtag(&self) -> bool {
+        self.usb
+            .as_ref()
+            .is_some_and(|u| (u.vid, u.pid) == USB_SERIAL_JTAG)
     }
 
     /// The path and who is behind it, for a list of candidates.
@@ -1057,6 +1075,33 @@ mod tests {
         assert_eq!(mac[0].own(), Some(Own::Console));
         assert_eq!(mac[1].own(), Some(Own::Control));
         assert_eq!(mac[2].own(), None);
+    }
+
+    #[test]
+    fn an_esp_usb_serial_jtag_is_a_console() {
+        // Espressif's fixed identity; the tty hangs off the CDC pair.
+        let usj = usb(
+            "/dev/cu.usbmodem101",
+            0x303A,
+            0x1001,
+            "USB JTAG/serial debug unit",
+            0,
+        );
+        assert_eq!(usj.own(), Some(Own::Console));
+        assert!(usj.is_usb_serial_jtag());
+        // So the trace port of a Freenove board is the CH343, not this one.
+        let ch343 = usb(
+            "/dev/cu.usbmodem5C63",
+            0x1A86,
+            0x55D3,
+            "USB Single Serial",
+            0,
+        );
+        let c = [usj, ch343];
+        assert_eq!(
+            choose(&c, None).expect("chooses"),
+            PathBuf::from("/dev/cu.usbmodem5C63")
+        );
     }
 
     #[test]

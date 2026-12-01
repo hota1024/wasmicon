@@ -20,6 +20,7 @@ mod board;
 mod probe;
 
 use esp_hal::clock::CpuClock;
+use esp_hal::peripherals::USB_DEVICE;
 use esp_hal::uart::{Config as UartConfig, Uart};
 use esp_storage::FlashStorage;
 use wasmicon_core::{decode, instantiate, invoke, validate, Arena, Config, Exec};
@@ -31,6 +32,7 @@ use wasmicon_port::roles::{self, BusPins, Limits, Wiring};
 use wasmicon_port::{idle, slot, tier, Hal};
 
 use board::EspBoard;
+use wasmicon_port::fifo_console::{FifoConsole, TxFifo};
 use wasmicon_port::serial::{write_parts, LineKind, Serial, UART_BAUD};
 
 // Places the app descriptor that the ESP-IDF second-stage bootloader reads
@@ -111,13 +113,51 @@ static mut SCRATCH: [u8; PROFILE.scratch] = [0; PROFILE.scratch];
 /// would be too small.
 const MCU_CONFIG: Config = PROFILE.config;
 
-/// Output to UART0, and the trace to an RTT up channel unless `trace-uart`.
+/// Output to UART0 and the USB console, and the trace to an RTT up channel
+/// unless `trace-uart`.
 struct SerialPort<'a> {
     uart: Uart<'a, esp_hal::Blocking>,
+    usb: FifoConsole<UsbSerialJtag, USB_QUEUE_LEN>,
     #[cfg(trace_rtt)]
     rtt: rtt_target::UpChannel,
     #[cfg(trace_rtt)]
     drops: wasmicon_port::serial::Drops,
+}
+
+/// The USB console's queue. 1 KiB, not the RP2350's 8 KiB: RAM next to the
+/// arena is short here (docs/TODO.md §1.4). It holds the boot lines.
+const USB_QUEUE_LEN: usize = 1024;
+
+/// The transmit FIFO of the chip's USB-Serial-JTAG, through its registers:
+/// esp-hal's driver waits for the host in `write` and `flush_tx`, and the
+/// console must never wait (`wasmicon_port::fifo_console`).
+struct UsbSerialJtag(USB_DEVICE<'static>);
+
+impl TxFifo for UsbSerialJtag {
+    fn has_room(&self) -> bool {
+        self.0
+            .register_block()
+            .ep1_conf()
+            .read()
+            .serial_in_ep_data_free()
+            .bit_is_set()
+    }
+
+    fn put(&mut self, byte: u8) {
+        // SAFETY: RDWR_BYTE takes any byte; writing it pushes the byte into
+        // the FIFO, which `has_room` said has room.
+        self.0
+            .register_block()
+            .ep1()
+            .write(|w| unsafe { w.rdwr_byte().bits(byte) });
+    }
+
+    fn send(&mut self) {
+        self.0
+            .register_block()
+            .ep1_conf()
+            .modify(|_, w| w.wr_done().set_bit());
+    }
 }
 
 /// Size of the RTT up channel. A line is at most `RTT_LINE_MAX` bytes and a
@@ -158,22 +198,29 @@ impl SerialPort<'_> {
 }
 
 impl Serial for SerialPort<'_> {
-    /// UART0 carries every kind of line but the trace, which goes to RTT
-    /// only (to UART0 with `trace-uart`). The firmware's own lines (identity,
-    /// slot, JIT and trap lines) go to both, so an RTT capture holds what
-    /// `deploy --monitor` reads in the boot log too.
+    /// UART0 carries every kind of line but the trace, which goes to RTT only
+    /// (to UART0 with `trace-uart`), and waits until it is sent. The USB
+    /// console takes the log and the firmware's lines and never waits. The
+    /// firmware's own lines (identity, slot, JIT and trap lines) go to RTT
+    /// too, so an RTT capture holds what `deploy --monitor` reads in the boot
+    /// log.
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
         #[cfg(trace_rtt)]
-        if kind != LineKind::Log {
-            self.rtt_line(parts);
-        }
-        #[cfg(trace_rtt)]
         if kind == LineKind::Trace {
+            self.rtt_line(parts);
             return;
         }
-        let _ = kind;
         write_parts(parts, |b| self.write_all(b));
         let _ = self.uart.flush();
+        self.usb.write_line(kind, parts);
+        #[cfg(trace_rtt)]
+        if kind == LineKind::Firmware {
+            self.rtt_line(parts);
+        }
+    }
+
+    fn poll(&mut self) {
+        self.usb.poll();
     }
 }
 
@@ -264,6 +311,7 @@ fn main() -> ! {
         .with_rx(p.GPIO44);
     let mut serial = SerialPort {
         uart,
+        usb: FifoConsole::new(UsbSerialJtag(p.USB_DEVICE)),
         #[cfg(trace_rtt)]
         rtt: rtt_target::rtt_init! {
             up: {
