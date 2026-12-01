@@ -1053,7 +1053,7 @@ change.**
       with the Tab5 named as an exception and why. **The Tab5 check is done (2026-12-02,
       docs/verification-report.md §70)**: the ESP ports' USB-Serial-JTAG carries the log and
       the firmware's lines on the S3, the C5 and the Tab5, beside the RTT trace on the same
-      cable; recording the requirement in docs/decisions.md is what is left. **Not an ABI change**: `wit/log.wit`
+      cable; the requirement is recorded as docs/decisions.md A-18. **Not an ABI change**: `wit/log.wit`
       leaves the destination to the host. The points that were decided with it:
       - ~~How USB output shares the port with the control channel~~ -> **(b), a composite
         device with two CDC ACM interfaces, console + control** (owner decision,
