@@ -2835,3 +2835,42 @@ the same branch: the CLI now sends SIGINT first and kills only after 5 s. After 
 - A probe-rs killed from outside the CLI (a closed terminal, `kill -9`) still leaves the debug module
   active; a power cycle or a clean `probe-rs attach` and Ctrl-C clears it. Not measured which
 - `diff-traces.sh` on a capture with a mark (its self-test covers it; the run above used the CLI)
+
+## 58. The RTT trace on the ESP32-C5 (2026-12-01)
+
+Question: does the RTT trace of §56 and §57 hold on the ESP32-C5, the third condition of
+docs/decisions.md A-16?
+
+Board: the Waveshare ESP32-C5-WIFI6-KIT of §49 and §53 (ESP32-C5 rev v1.0), connected only by its
+native "USB" port (`cu.usbmodem11401`; `probe-rs list` shows `ESP JTAG -- 303a:1001:38:44:BE:AA:0B:9C`).
+The CH343 "UART" port was not connected. The firmware it held was replaced with the owner's consent.
+Firmware: `ports/esp32c5 --features trace-rtt` at the commit that adds `trace-rtt` to this port, the
+same code as the S3 and P4 ports. On the C5, `esp_hal::debugger::debugger_connected()` reads the
+debug-module bit: esp-hal's build script sets `soc_has_assist_debug` for the C5 and not for the P4
+(the `output` of its build script in each port's target directory). App: `bench-rs` (`led = 2`).
+Host and CLI as in §57.
+
+| Run | Result |
+|---|---|
+| `deploy --board esp32c5 --monitor --rtt <elf> --idle 30` | 12,060 trace lines, `trace diff`: **match, 12,028 lines**, no mark |
+| `espflash reset`, then `probe-rs attach` 25 s later | `! dropped 5890` at line 143; `trace diff` reports the capture as incomplete |
+
+The cost of the probe reading (the late run: round 0 before the probe came, round 1 with it):
+
+| Item | Round 0, no probe (us) | Round 1, probe polling (us) | Slower by |
+|---|---|---|---|
+| `loop` | 10,200,099 | 10,222,879 | 0.2 % |
+| `fib` | 1,173,272 | 1,170,289 | -0.3 % |
+| `sieve` | 3,021,996 | 3,031,497 | 0.3 % |
+| `life` | 1,243,905 | 1,247,398 | 0.3 % |
+
+Within noise: in the first run, with the probe there from the start, round 0 `loop` took 10,241,385 us
+and round 1 10,145,941 us.
+
+Speed: `gpio-write` took 0.73-0.79 s for 1,000 calls (56 KB), about 71-77 KB/s: 0.8 times UART0 at
+921600 baud, between the S3 (§54, faster than UART0) and the P4 (§55, 0.6 times).
+
+### What this measurement does not say
+
+- How long a single probe read stops the core
+- A UART0 capture on this board for the same run, so the speed comparison is computed

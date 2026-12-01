@@ -1100,15 +1100,15 @@ change.**
       - **Revisited (owner direction, 2026-12-01): UART becomes a resource the guest uses;
         the trace and debugging move to a debug path (RTT over JTAG / SWD); the guest `log`
         stays on the USB console.** Recorded as docs/decisions.md A-16. The ESP32-S3 and
-        the ESP32-P4 hold (docs/verification-report.md §54, §55, `--features trace-rtt` on
-        both ports); the
-        ESP32-C5 and the RP2350 are open. On the P4 the probe reads at about 55 KB/s,
+        the ESP32-P4 and the ESP32-C5 hold (docs/verification-report.md §54, §55, §58,
+        `--features trace-rtt` on all three ports); the RP2350 is open. On the P4 the probe reads at about 55 KB/s,
         0.6 times UART0 at 921600 baud, so a `trace` build gets slower there.
         `trace-rtt` waits for room only while a debugger is attached and drops otherwise
         (docs/verification-report.md §56, checked on the P4). **Decided (owner,
         2026-12-01; docs/decisions.md A-16)**: dropped lines get a `! dropped <n>` mark
         (docs/abi-spec.md §9), and `trace-rtt` becomes the ESP default once the mark, the
-        CLI's RTT capture, the C5 and the S3 on hardware hold. Before UART goes to the guest:
+        CLI's RTT capture, the C5 and the S3 on hardware hold. Done: the mark and the CLI
+        (§57), the C5 (§58). Left: the S3 with the debugger-aware build on hardware. Before UART goes to the guest:
         how long a probe read stops the core, and reserving the USB pins (GPIO19 / GPIO20
         on the ESP32-S3)
 
