@@ -254,15 +254,13 @@ not marked with a 2026-10 date were measured there and live on only in these not
   to the chip's USB-Serial-JTAG CDC port through its registers (`fifo_console`, never waiting
   for a host) as well as UART0, and `monitor --console` read them on the Tab5's USB-C alone,
   with the trace matching over RTT on the same cable. Espflash flashes through the same USB-C.
-  Left to check on hardware:
-  - a trap reason over the console
-  - an app that runs to the end with no host reading the port (the 1 KiB queue drops whole
-    lines and counts them; not run on the ESP boards)
+  The trap reason, an app running to the end with no host reading, and the packet handling
+  added after §70 held on all three boards (docs/verification-report.md §71). Left to check
+  on hardware:
   - whether a reset with the cable in still lands in download mode (below; the ESP32-S3 shows
-    the same with its `USB-OTG` side in, §1.3)
-  - the packet handling added after §70: one packet in the FIFO at a time, the next only once
-    `SERIAL_IN_EMPTY` is set again; a zero-length packet after a full one; OUT data dropped;
-    the console polled while the firmware halts
+    the same with its `USB-OTG` side in, §1.3); `espflash reset` started the firmware every
+    time in §54-§71, while `probe-rs reset` from the download mode does not
+  - OUT data from a terminal that types (dropped by `poll`; not typed at)
 - [x] **(7) PSRAM as the arena: the `esp32p4-psram` profile** (implemented 2026-10-29, owner
   decisions the same day: its own profile like `esp32s3-psram`, 16 MiB of arena and 240
   pages, a 1 MiB app slot on both P4 profiles). `ports/esp32p4 --features psram` brings

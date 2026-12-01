@@ -3263,3 +3263,36 @@ developed over its own USB port alone: flashing and resets (espflash), the log a
 - A console that no host reads while the app logs heavily: the queue (1 KiB) drops whole lines and
   counts them, as on the RP2350 (§42), but that was not run on the ESP boards
 - A trap reason over the console
+
+## 71. The ESP USB console after the review of PR #35 (2026-12-02)
+
+Question: the review of PR #35 changed how the ESP ports feed the USB-Serial-JTAG console: one packet
+in the FIFO at a time (the next once `SERIAL_IN_EMPTY` is set again), a zero-length packet after a full
+one, OUT data dropped, the console polled on every trace line and while the firmware halts, the queue
+moved to dram2 (S3, C5) or `.bss` (P4). Does it still carry everything, the trap reason included, and
+does an app with no host reading run to the end?
+
+Boards: the ESP32-C5, the Freenove ESP32-S3 and the Tab5, each on its own USB only. Firmware: each port
+with default features at `4e9b033`. Guests: `bench-rs` (20 log lines); two throwaway guests, not
+committed: `trap` (three log lines, the third 70 B so that it crosses a 64-byte packet, then
+`unreachable`) and `flood` (400 numbered log lines of 63 B with no sleep, then `flood done`).
+
+| Run | C5 | S3 | P4 |
+|---|---|---|---|
+| `deploy --monitor --elf` (RTT), bench-rs | match, 12,028 lines | match | match |
+| Console open, board reset over JTAG, bench-rs | every log line through `[wasm] bench done` | same | same |
+| `trap` started with `espflash reset`, the console opened 8 s later | the identity line, the slot line, the three log lines and `wasmicon: unreachable [trap]` | same | same |
+| `flood` started with `espflash reset`, the console opened 8 s later | lines 000-005, then `dropped 395 lines`: 6 + 395 = 401, `flood done` among the dropped | same | same |
+
+So a trap reason that no host was reading waits in the queue and reaches the console once it opens:
+the halt loop keeps polling. With no host, the 1 KiB queue keeps the first lines, drops the rest whole
+and counts them, and the app runs to the end.
+
+A first try started the guests with `probe-rs reset` right after `deploy --no-run`: from the download
+mode that leaves the chip in it (the ROM printed `waiting for download`), as in §54. `espflash reset`
+starts the firmware.
+
+### What this measurement does not say
+
+- OUT data: nothing typed into the console
+- A reset with the console's cable in landing in the download mode on other boards (docs/TODO.md §1.3)
