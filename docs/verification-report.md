@@ -3189,3 +3189,29 @@ it, since a firmware that had stopped would have gone on with round 1 when the p
 - A debugger attached but not reading (gdb): the one-second limit and the stalled output are covered by
   the tests in `ports/common/tests/serial.rs` only
 - The S3 `lcd2` build (board not attached)
+
+## 68. The RTT trace as the ESP boards' default (2026-12-02)
+
+Question: with the default switched (docs/decisions.md A-16: `trace` sends the trace over RTT on the
+ESP ports, `trace-uart` keeps UART0; `deploy --monitor` and `monitor --board` capture over RTT), does
+the whole path work from a firmware-manager build to a capture, with no ELF named by hand?
+
+Boards: the ESP32-C5, the Freenove ESP32-S3 and the Tab5 of §67, on USB at once. Firmware and CLI from
+the commits that switch the default (`69b476c`, `70e843c`).
+
+| Run | Result |
+|---|---|
+| C5: `fw release-build 0.1.0 --board esp32c5`, `fw manifest`, `fw install 0.1.0 --board esp32c5` (a temporary `WASMICON_HOME`, `WASMICON_FW_SOURCE` at the local files), `fw flash 0.1.0/esp32c5/trace` | four files built; `fw current` reads `0.1.0/esp32c5/trace` |
+| C5: `deploy bench_rs.wasm --board esp32c5 --monitor` (no `--elf`, no `--rtt`) | the board's build read, its installed ELF found, captured over RTT: **match, 12,028 lines**, the `wasmicon id` line in the capture |
+| C5: `monitor --board esp32c5` (no `--elf`) | match, 12,028 lines |
+| S3 and P4: default features (`cargo build --release`, so `trace` = RTT), `deploy lcd_demo_rs.wasm --monitor --elf <elf>` | **match, 14,352 lines** on both |
+| S3: `deploy --monitor` with no `--elf`, the board running a build not installed here | stopped before flashing: "the RTT trace needs the firmware's ELF ... pass --elf <file>, or flash an installed build with `wasmicon fw flash`; ... `0.1.0/esp32s3/trace` is not installed; run `wasmicon fw install 0.1.0 --board esp32s3`" |
+
+On the C5 build, the RTT control block (`_SEGGER_RTT`) is in the default build and absent with
+`trace-uart` and with no default features.
+
+### What this measurement does not say
+
+- `--uart` and a `trace-uart` firmware on hardware: no USB-serial adapter or CH343 port was attached,
+  so UART0 could not be read
+- A release from GitHub (`fw install` over HTTPS): the files came from a local directory
