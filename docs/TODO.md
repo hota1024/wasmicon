@@ -1630,7 +1630,10 @@ change.**
         the ESP32-C5 (blink-rs matches the host), and the Tab5 (display-demo-rs matches the
         host over 4,494 lines; the first `present` 4.42 s after the first byte, where §29
         estimated about 18 s at 115200) (docs/verification-report.md §45). On the ESP32-S3
-        the banner now ends the ROM's noise line. **Not done**: the RP2040
+        the banner now ends the ROM's noise line. One capture of flood.wat on the Pico 2 W
+        lost 99 bytes in the middle at 921600 (one of seven on 2026-12-01; the firmware's
+        UART0 writes wait, so the loss is on the CP2102N or host side); not seen again.
+        **Not done**: the RP2040
 - [ ] **Show the `log` level** (owner decision, 2026-10-29). Every `Board::log` and the host
       port drop the `level` argument. Print it after the prefix, as in `[wasm] W: ...`, in all
       six ports. Filtering by level comes later, if at all
