@@ -248,6 +248,7 @@ sh tools/measure-size.sh                                   # core code size
 | [`docs/style-guide.md`](docs/style-guide.md) | Language, comment, file-header, citation, error-string and commit conventions |
 | [`docs/app-workflow.md`](docs/app-workflow.md) | Design of the app workflow: firmware that loads apps over USB / HTTP, and the `wasmicon` CLI |
 | [`docs/firmware-manager.md`](docs/firmware-manager.md) | The `wasmicon fw` firmware manager (install, flash, pin, local builds with chosen backends and the JIT). Adopted, not implemented |
+| [`docs/guest-uart-proposal.md`](docs/guest-uart-proposal.md) | A `uart` resource for the guest (`wasmicon:hal/uart`): WIT draft, traces and replay, pins, the receive path per chip. Proposal awaiting the owner |
 | [`tools/wasmicon-cli`](tools/wasmicon-cli) | The `wasmicon` CLI: `new` / `check` / `run` / `pack` / `deploy` / `monitor` / `trace diff` / `doctor`. Also the source of truth for the guest build flags (`src/flags.rs`) |
 | [`docs/verification-report.md`](docs/verification-report.md) | What has been verified, how far, and what has not |
 | [`docs/design-notes.md`](docs/design-notes.md) | Background, direction and the reasons behind the technical choices |

@@ -798,6 +798,8 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
   (docs/abi-spec.md §8). Opening the UART that carries the console returns `busy`. The
   `len-out` of docs/abi-spec.md §4.4 already covers a variable-length receive. An ABI
   change; the debug console stays `log`, owned by the host
+  - Proposal written after docs/decisions.md A-16 (2026-12-02): docs/guest-uart-proposal.md,
+    with the owner questions in its section 6. Awaiting the owner
 
 ---
 
