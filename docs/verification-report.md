@@ -2804,3 +2804,34 @@ The per-line copy and check cost time: `gpio-write` took 1.11-1.21 s for 1,000 c
 - A probe attached late now gets only what still sits in the buffer; earlier lines are gone, and
   nothing in the trace says so. `trace diff` reports the first missing line as a mismatch
 - A firmware that traps or parks while a probe is attached still waits for room, as before
+
+## 57. The `! dropped` mark and the CLI's RTT capture, on the ESP32-P4 (Tab5) (2026-12-01)
+
+Question: does a capture that starts late carry the `! dropped <n>` mark (docs/abi-spec.md §9), do
+`trace diff` and `verify/diff-traces.sh` report it, and does `wasmicon deploy --monitor --rtt` capture a
+whole trace by itself (docs/decisions.md A-16)?
+
+Board, host and app as in §56 (`bench-rs`, 12,060 trace lines on the host). Firmware: `ports/esp32p4
+--features trace-rtt` at the commit that adds the mark (`fc6327a`). CLI: the commit that adds `--rtt`
+(`ee63ad9`), then the fix below.
+
+| Run | Result |
+|---|---|
+| `deploy --board esp32p4 --monitor --rtt <elf> --idle 30` | flashed with the app halted, `espflash reset`, `probe-rs attach`: 12,060 trace lines, `trace diff`: **match, 12,028 lines**, no mark |
+| The same with `--idle 5` | stopped after 4 lines: `loop` runs 12 s with no host call. Not an RTT matter; a UART capture stops the same way |
+| `espflash reset`, then `probe-rs attach` 25 s later (SIGINT before) | `! dropped 5890` at line 143; 142 + 5,890 + 6,028 = 12,060. `trace diff`: `incomplete: ... is missing 5890 trace lines before trace line 143`, exit 1 |
+| The same right after a `deploy --monitor --rtt` whose probe-rs the CLI had killed | no mark and every line came, but round 0 `gpio-write` took 7.78 s: the firmware waited with no probe attached |
+
+The last row is a fault of the CLI. `capture_cmd` ended the tool with a kill, which skips probe-rs's
+clean-up and leaves the debug module active (`CORE_0_DEBUG_MODULE_ACTIVE` stays 1), even across
+`espflash reset`. So the firmware kept seeing a debugger and waited for a reader that was gone. Fixed in
+the same branch: the CLI now sends SIGINT first and kills only after 5 s. After the fix, a `deploy
+--monitor --rtt` (probe-rs printed `Received Ctrl+C, exiting`) followed by a late attach gave
+`! dropped 5890` again and round 0 `gpio-write` took 1.19 s: no wait.
+
+### What this measurement does not say
+
+- The ESP32-S3: the mark and `--rtt` are untested there
+- A probe-rs killed from outside the CLI (a closed terminal, `kill -9`) still leaves the debug module
+  active; a power cycle or a clean `probe-rs attach` and Ctrl-C clears it. Not measured which
+- `diff-traces.sh` on a capture with a mark (its self-test covers it; the run above used the CLI)
