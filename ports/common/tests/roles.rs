@@ -301,6 +301,46 @@ fn parse_text(text: &str, limits: &Limits<'_>) -> Result<Wiring, RolesError> {
 }
 
 #[test]
+fn the_esp32s3_usb_pins_are_reserved() {
+    // GPIO19/20 are USB D- / D+ of the USB-Serial-JTAG (flashing, the USB
+    // console and the RTT trace). Handing one to the guest would let
+    // `gpio.pin.open` cut the USB link, so neither a role, a bus pin nor a
+    // display pin may take it, on any ESP32-S3 profile.
+    for profile in [
+        &profile::ESP32S3,
+        &profile::ESP32S3_PSRAM,
+        &profile::ESP32S3_LCD2,
+    ] {
+        let limits = Limits::of(profile);
+        for pin in [19, 20] {
+            let name = profile.name;
+            assert!(
+                parse_text(&format!("led={pin}\n"), &limits).err() == Some(RolesError::Reserved),
+                "{name}: role on GPIO{pin}"
+            );
+            assert!(
+                parse_text(&format!("@spi0=sck={pin} mosi=2 miso=3\n"), &limits).err()
+                    == Some(RolesError::BadBus),
+                "{name}: SCK on GPIO{pin}"
+            );
+            let d = DisplayConfig::St7789 {
+                spi: 0,
+                cs: 45,
+                dc: pin,
+                rst: None,
+                bl: Some(1),
+                rotation: 90,
+                scale: 1,
+            };
+            assert!(
+                d.check(&limits, &RoleMap::EMPTY) == Err(RolesError::Reserved),
+                "{name}: display DC on GPIO{pin}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_moved_bus_reads_back_as_version_6() {
     // 35..=37 are octal PSRAM lines on the Freenove board, so take free pins.
     let spi = SpiPins {

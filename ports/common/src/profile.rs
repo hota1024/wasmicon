@@ -224,10 +224,11 @@ const PICO_BUSES: Buses = Buses {
     i2c0: Some(I2cPins { sda: 4, scl: 5 }),
 };
 
-/// Reserved pins of the ESP32-S3. 22..=25 do not exist, 26..=32 are SPI flash /
-/// PSRAM, 33..=37 are the octal PSRAM's extra lines, 43/44 are the trace UART0.
+/// Reserved pins of the ESP32-S3. 19/20 are the USB-Serial-JTAG pads (USB
+/// D- / D+), 22..=25 do not exist, 26..=32 are SPI flash / PSRAM, 33..=37 are
+/// the octal PSRAM's extra lines, 43/44 are the trace UART0.
 const ESP32S3_RESERVED: &[u32] = &[
-    22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44,
+    19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44,
 ];
 
 /// Default bus pins of the ESP32-S3. I2C0 = GPIO8/9, SPI2 = GPIO12 (SCK) /
@@ -250,7 +251,7 @@ const ESP32S3_FIXED_BUS_PINS: &[u32] = &[48];
 /// GPIO41 (the TF card's chip select, which the firmware holds high so the
 /// card stays off the panel's bus).
 const ESP32S3_LCD2_RESERVED: &[u32] = &[
-    0, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 43, 44,
+    0, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 43, 44,
 ];
 
 /// Default bus pins of the Waveshare ESP32-S3-Touch-LCD-2. I2C0 = GPIO8/9

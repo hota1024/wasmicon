@@ -891,10 +891,18 @@ status-led = 2
 
     #[test]
     fn the_wiring_is_checked_against_the_board_offline() {
-        // The trace UART (GP0), an I2C pin (GP4), the same number assigned
-        // twice, a board that does not exist. All stop before flashing.
+        // The trace UART (GP0), the ESP32-S3's USB D- / D+ (GPIO19/20), an
+        // I2C pin (GP4), the same number assigned twice, a board that does
+        // not exist. All stop before flashing.
         for (name, text, needle) in [
             ("reserved", "[board.rp2350.roles]\nx = 0\n", "reserved"),
+            ("usb-dm", "[board.esp32s3.roles]\nx = 19\n", "reserved"),
+            ("usb-dp", "[board.esp32s3.roles]\nx = 20\n", "reserved"),
+            (
+                "lcd2-usb",
+                "[board.esp32s3-lcd2.roles]\nx = 20\n",
+                "reserved",
+            ),
             ("bus", "[board.rp2350.roles]\nx = 4\n", "spi / i2c"),
             ("dup", "[board.rp2350.roles]\na = 15\nb = 15\n", "share"),
             ("range", "[board.rp2350.roles]\nx = 30\n", "out of range"),

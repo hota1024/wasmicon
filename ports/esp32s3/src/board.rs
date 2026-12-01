@@ -79,6 +79,9 @@ const SIG_GPIO_OUT: u16 = 256;
 
 /// GPIOs not released to the guest.
 ///
+/// - 19, 20: USB D- / D+ of the USB-Serial-JTAG, which carries flashing, the
+///   USB console and the RTT trace through probe-rs. Opening either as a
+///   GPIO cuts the USB link
 /// - 22..=25: do not exist on the ESP32-S3
 /// - 26..=32: SPI flash and PSRAM; touching them while executing from XIP
 ///   crashes the firmware
@@ -90,7 +93,7 @@ const SIG_GPIO_OUT: u16 = 256;
 ///   Freenove board)
 #[cfg(not(feature = "lcd2"))]
 const fn reserved(index: u32) -> bool {
-    matches!(index, 22..=37 | 43 | 44)
+    matches!(index, 19 | 20 | 22..=37 | 43 | 44)
 }
 
 /// The LCD-2 also reserves GPIO0 (the BOOT strap, and the panel's reset
@@ -98,7 +101,7 @@ const fn reserved(index: u32) -> bool {
 /// `deselect_sd_card`).
 #[cfg(feature = "lcd2")]
 const fn reserved(index: u32) -> bool {
-    matches!(index, 0 | 22..=37 | 41 | 43 | 44)
+    matches!(index, 0 | 19 | 20 | 22..=37 | 41 | 43 | 44)
 }
 
 // The wiring-table check (CLI and firmware, `wasmicon_port::roles`) uses the

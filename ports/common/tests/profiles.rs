@@ -217,7 +217,7 @@ fn gpio_limits_are_what_the_ports_have() {
     assert_eq!(
         profile::ESP32S3.reserved,
         [
-            22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44
+            19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44
         ]
     );
     assert_eq!(bus_pins(&profile::ESP32S3), [8, 9, 11, 12, 13, 48]);
@@ -225,7 +225,7 @@ fn gpio_limits_are_what_the_ports_have() {
     assert_eq!(
         profile::ESP32S3_LCD2.reserved,
         [
-            0, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 43, 44
+            0, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 43, 44
         ]
     );
     assert_eq!(bus_pins(&profile::ESP32S3_LCD2), [8, 9, 38, 39, 40]);
