@@ -104,12 +104,12 @@ static mut SCRATCH: MaybeUninit<[u8; wasmicon_port::profile::ESP32C5.scratch]> =
 /// be too small.
 const MCU_CONFIG: Config = wasmicon_port::profile::ESP32C5.config;
 
-/// Output to UART0, and with `trace-rtt` the trace to an RTT up channel.
+/// Output to UART0, and the trace to an RTT up channel unless `trace-uart`.
 struct SerialPort<'a> {
     uart: Uart<'a, esp_hal::Blocking>,
-    #[cfg(feature = "trace-rtt")]
+    #[cfg(trace_rtt)]
     rtt: rtt_target::UpChannel,
-    #[cfg(feature = "trace-rtt")]
+    #[cfg(trace_rtt)]
     drops: wasmicon_port::serial::Drops,
 }
 
@@ -124,7 +124,7 @@ struct SerialPort<'a> {
 /// there the native stack gets what the arena leaves, and a 4 KiB channel
 /// once took it from 20,100 B to 15,764 B, below the floor of
 /// `.cargo/config.toml` (docs/verification-report.md §59, §60).
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 const RTT_TRACE_LEN: usize = 16 * 1024;
 
 impl SerialPort<'_> {
@@ -146,16 +146,16 @@ impl SerialPort<'_> {
 }
 
 impl Serial for SerialPort<'_> {
-    /// UART0 carries every kind of line, except the trace with `trace-rtt`,
-    /// which goes to RTT only. The firmware's own lines (identity, slot, JIT
-    /// and trap lines) go to both, so an RTT capture holds what
+    /// UART0 carries every kind of line but the trace, which goes to RTT
+    /// only (to UART0 with `trace-uart`). The firmware's own lines (identity,
+    /// slot, JIT and trap lines) go to both, so an RTT capture holds what
     /// `deploy --monitor` reads in the boot log too.
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
-        #[cfg(feature = "trace-rtt")]
+        #[cfg(trace_rtt)]
         if kind != LineKind::Log {
             self.rtt_line(parts);
         }
-        #[cfg(feature = "trace-rtt")]
+        #[cfg(trace_rtt)]
         if kind == LineKind::Trace {
             return;
         }
@@ -165,7 +165,7 @@ impl Serial for SerialPort<'_> {
     }
 }
 
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 impl SerialPort<'_> {
     /// Sends one line to RTT in a single write, through `Drops`: it waits
     /// for room only while a debugger is attached, and drops the line,
@@ -183,10 +183,10 @@ impl SerialPort<'_> {
 /// The RTT channel as `serial::Lossy`. The channel stays in `NoBlockSkip`:
 /// a write goes in whole or not at all, and `Drops` decides whether to try
 /// again.
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 struct RttOut<'a>(&'a mut rtt_target::UpChannel);
 
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 impl wasmicon_port::serial::Lossy for RttOut<'_> {
     fn try_write(&mut self, bytes: &[u8]) -> bool {
         // `write` returns less than `bytes` when `NoBlockSkip` skipped it,
@@ -208,13 +208,13 @@ impl wasmicon_port::serial::Lossy for RttOut<'_> {
 /// Longest line sent over RTT, line end included. `Hal` formats a trace
 /// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`), so 322
 /// bytes with the line end; a longer line is cut.
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 const RTT_LINE_MAX: usize = 512;
 
 /// One line, put together before its single RTT write. A static rather than
 /// a local: lines are written from deep in a host call, where 512 bytes more
 /// would raise the stack peak. In `dram2` with the channel.
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 #[link_section = ".dram2_uninit"]
 static mut RTT_LINE: [u8; RTT_LINE_MAX] = [0; RTT_LINE_MAX];
 
@@ -250,7 +250,7 @@ fn main() -> ! {
         .with_rx(p.GPIO12);
     let mut serial = SerialPort {
         uart,
-        #[cfg(feature = "trace-rtt")]
+        #[cfg(trace_rtt)]
         rtt: rtt_target::rtt_init! {
             up: {
                 0: {
@@ -264,7 +264,7 @@ fn main() -> ! {
         }
         .up
         .0,
-        #[cfg(feature = "trace-rtt")]
+        #[cfg(trace_rtt)]
         drops: wasmicon_port::serial::Drops::new(),
     };
     serial.write_line(LineKind::Firmware, &[b"wasmicon esp32c5"]);
