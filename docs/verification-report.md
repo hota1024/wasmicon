@@ -2293,7 +2293,7 @@ whole `[wasm]` line, and the two added up to 400 with nothing dropped. `picotool
 `reboot -f -u` and `reboot -f` work. blink-rs: UART0 byte-identical apart from `git=` to the capture
 taken the same day before the fixes, and `trace diff` against the host matches 20 lines. A bus
 reset in the middle of a line was not produced on hardware; a host-side simulation of the queue
-(not in the repository) with random packet completions, bus resets and closes between packets
+(not in the repository then; since 2026-12-01 `ports/common/tests/line_queue.rs`) with random packet completions, bus resets and closes between packets
 gave every line once, whole, or counted as dropped.
 
 ### What this measurement does not say
@@ -3215,3 +3215,84 @@ On the C5 build, the RTT control block (`_SEGGER_RTT`) is in the default build a
 - `--uart` and a `trace-uart` firmware on hardware: no USB-serial adapter or CH343 port was attached,
   so UART0 could not be read
 - A release from GitHub (`fw install` over HTTPS): the files came from a local directory
+
+## 69. The line queue moved to `ports/common`, on the Pico 2 W (2026-12-01)
+
+Question: does `ports/rp2350`'s USB console behave as before once its queue lives in
+`ports/common/src/line_queue.rs`?
+
+Firmware: `ports/rp2350` at the commit that moves the queue, trace on. Host: macOS, the CP2102N on
+UART0. Guest: verify/usb-console/flood.wat.
+
+| Check | Result |
+|---|---|
+| `monitor --console` after the run, twice | The banner, 237 test lines, `wasmicon: usb console dropped 163 lines`, the trap reason: the counts of §42 |
+| UART0, seven captures (one `deploy --monitor`, three `monitor` with `picotool reboot -f`, three more `deploy --monitor`) | Six: 36,750 B and 800 trace lines. The first lost 99 bytes in the middle (36,651 B, 797 trace lines): one line ends at `[wasm] usb console test` and runs into a trace line |
+| `ports/common/tests/line_queue.rs` | 200 simulated rounds and three cases pass on the host |
+
+### What this measurement does not say
+
+- Where the 99 bytes went. The firmware's UART0 writes wait for room, so it is the CP2102N or the
+  host; the CP2102N was on a different USB port from §45 (`cu.usbserial-110`). It did not happen
+  again in six captures, and none of §45's captures lost bytes
+
+## 70. The ESP ports' USB console beside the RTT trace (2026-12-02)
+
+Question: the ESP ports now write the guest `log` and the firmware's lines to the chip's
+USB-Serial-JTAG CDC port (`fifo_console`, never waiting for a host) while the trace goes to RTT through
+the same USB device's JTAG side. Do both work on one cable, on every ESP board?
+
+Boards: the ESP32-C5, the Freenove ESP32-S3 (`USB-OTG` port) and the Tab5, each on its own USB only.
+Firmware: each port with default features (the RTT trace) at the commit that adds the console.
+App: `bench-rs`, which logs 20 lines. For each board: `deploy --monitor --elf <elf>` (RTT), then
+`wasmicon monitor --console --port <the same port>` left open while the board was reset over JTAG
+(`probe-rs reset`), read for 70 s.
+
+| Board | Trace over RTT | USB console |
+|---|---|---|
+| ESP32-C5 | match, 12,028 lines | 54 lines: `wasmicon esp32c5`, the identity line, the slot and roles lines, the 20 `[wasm]` lines |
+| ESP32-S3 | match, 12,028 lines | 58 lines, the identity line and the 20 `[wasm]` lines |
+| ESP32-P4 (Tab5) | match, 12,028 lines | 55 lines, the identity line and the 20 `[wasm]` lines |
+
+So the Tab5's USB-C carries the log (docs/TODO.md §1.3.2 item (6)), and every ESP board can be
+developed over its own USB port alone: flashing and resets (espflash), the log and the firmware's lines
+(the console), and the trace (RTT). `probe-rs reset` from running firmware restarted it on all three.
+
+### What this measurement does not say
+
+- A console that no host reads while the app logs heavily: the queue (1 KiB) drops whole lines and
+  counts them, as on the RP2350 (§42), but that was not run on the ESP boards
+- A trap reason over the console
+
+## 71. The ESP USB console after the review of PR #35 (2026-12-02)
+
+Question: the review of PR #35 changed how the ESP ports feed the USB-Serial-JTAG console: one packet
+in the FIFO at a time (the next once `SERIAL_IN_EMPTY` is set again), a zero-length packet after a full
+one, OUT data dropped, the console polled on every trace line and while the firmware halts, the queue
+moved to dram2 (S3, C5) or `.bss` (P4). Does it still carry everything, the trap reason included, and
+does an app with no host reading run to the end?
+
+Boards: the ESP32-C5, the Freenove ESP32-S3 and the Tab5, each on its own USB only. Firmware: each port
+with default features at `4e9b033`. Guests: `bench-rs` (20 log lines); two throwaway guests, not
+committed: `trap` (three log lines, the third 70 B so that it crosses a 64-byte packet, then
+`unreachable`) and `flood` (400 numbered log lines of 63 B with no sleep, then `flood done`).
+
+| Run | C5 | S3 | P4 |
+|---|---|---|---|
+| `deploy --monitor --elf` (RTT), bench-rs | match, 12,028 lines | match | match |
+| Console open, board reset over JTAG, bench-rs | every log line through `[wasm] bench done` | same | same |
+| `trap` started with `espflash reset`, the console opened 8 s later | the identity line, the slot line, the three log lines and `wasmicon: unreachable [trap]` | same | same |
+| `flood` started with `espflash reset`, the console opened 8 s later | lines 000-005, then `dropped 395 lines`: 6 + 395 = 401, `flood done` among the dropped | same | same |
+
+So a trap reason that no host was reading waits in the queue and reaches the console once it opens:
+the halt loop keeps polling. With no host, the 1 KiB queue keeps the first lines, drops the rest whole
+and counts them, and the app runs to the end.
+
+A first try started the guests with `probe-rs reset` right after `deploy --no-run`: from the download
+mode that leaves the chip in it (the ROM printed `waiting for download`), as in §54. `espflash reset`
+starts the firmware.
+
+### What this measurement does not say
+
+- OUT data: nothing typed into the console
+- A reset with the console's cable in landing in the download mode on other boards (docs/TODO.md §1.3)

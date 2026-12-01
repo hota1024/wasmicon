@@ -2,8 +2,8 @@
 //!
 //! Every line the firmware prints goes through `Serial::write_line` whole: the
 //! guest `log`, the trace, and the firmware's own messages (banner, slot lines,
-//! trap reason). An output that may drop (the USB console of
-//! docs/decisions.md A-11, which must not hang without a host) can then drop a
+//! trap reason). An output that may drop (a USB console of
+//! docs/decisions.md A-18, which must not hang without a host) can then drop a
 //! whole line and never cut one in two, which would glue the next trace line
 //! to its tail (docs/TODO.md §5-11). The kind lets an output pick what it
 //! carries. There is no method for bare bytes, so a caller cannot write half a
@@ -38,6 +38,11 @@ pub trait Serial {
     /// carries the guest's message as the guest wrote it, so a line end in it
     /// shows as more than one line on the wire (docs/TODO.md §5-11).
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]);
+
+    /// Lets an output that sends in the background, with no interrupt of its
+    /// own, move queued bytes on while the firmware waits (`sleep`, parking).
+    /// Does nothing by default.
+    fn poll(&mut self) {}
 }
 
 /// Hands `parts`, then `LINE_END`, to `write` in order. For a `Serial` impl

@@ -19,7 +19,10 @@ mod board;
 #[cfg(feature = "hw-probe")]
 mod probe;
 
+use core::mem::MaybeUninit;
+
 use esp_hal::clock::CpuClock;
+use esp_hal::peripherals::USB_DEVICE;
 use esp_hal::uart::{Config as UartConfig, Uart};
 use esp_storage::FlashStorage;
 use wasmicon_core::{decode, instantiate, invoke, validate, Arena, Config, Exec};
@@ -31,6 +34,8 @@ use wasmicon_port::roles::{self, BusPins, Limits, Wiring};
 use wasmicon_port::{idle, slot, tier, Hal};
 
 use board::EspBoard;
+use wasmicon_port::fifo_console::{FifoConsole, TxFifo};
+use wasmicon_port::line_queue::LineQueue;
 use wasmicon_port::serial::{write_parts, LineKind, Serial, UART_BAUD};
 
 // Places the app descriptor that the ESP-IDF second-stage bootloader reads
@@ -111,13 +116,104 @@ static mut SCRATCH: [u8; PROFILE.scratch] = [0; PROFILE.scratch];
 /// would be too small.
 const MCU_CONFIG: Config = PROFILE.config;
 
-/// Output to UART0, and the trace to an RTT up channel unless `trace-uart`.
+/// Output to UART0 and the USB console, and the trace to an RTT up channel
+/// unless `trace-uart`.
 struct SerialPort<'a> {
     uart: Uart<'a, esp_hal::Blocking>,
+    usb: FifoConsole<'static, UsbSerialJtag, USB_QUEUE_LEN>,
     #[cfg(trace_rtt)]
     rtt: rtt_target::UpChannel,
     #[cfg(trace_rtt)]
     drops: wasmicon_port::serial::Drops,
+}
+
+/// The USB console's queue. 1 KiB, not the RP2350's 8 KiB: RAM next to the
+/// arena is short here (docs/TODO.md §1.4). It holds the boot lines.
+const USB_QUEUE_LEN: usize = 1024;
+
+/// The queue itself, in `dram2_seg` with the RTT buffers (`.dram2_uninit`,
+/// docs/decisions.md A-17), not on `main`'s stack, which gets what the arena
+/// and the statics leave of main DRAM, and where `SerialPort` would carry it
+/// through every move. The region is not initialized; `main` writes an empty
+/// queue first.
+#[link_section = ".dram2_uninit"]
+static mut USB_QUEUE: MaybeUninit<LineQueue<USB_QUEUE_LEN>> = MaybeUninit::uninit();
+
+/// The transmit FIFO of the chip's USB-Serial-JTAG, through its registers:
+/// esp-hal's driver waits for the host in `write` and `flush_tx`, and the
+/// console must never wait (`wasmicon_port::fifo_console`).
+struct UsbSerialJtag {
+    dev: USB_DEVICE<'static>,
+    /// A packet of ours went out with `send` and the host has not been seen
+    /// taking it yet.
+    in_flight: bool,
+    /// Bytes were put since the last `send`.
+    filled: bool,
+}
+
+impl TxFifo for UsbSerialJtag {
+    /// Right after WR_DONE, `SERIAL_IN_EP_DATA_FREE` may still show the
+    /// state before it (esp-hal's `wait_tx_ready`), so while a packet of ours
+    /// is in flight the IN endpoint must also have gone empty
+    /// (`SERIAL_IN_EMPTY`, cleared in `send`). Before the first packet
+    /// `DATA_FREE` alone decides: the boot ROM may have left the empty flag
+    /// clear, and the console would then never start.
+    fn ready(&mut self) -> bool {
+        let r = self.dev.register_block();
+        if self.in_flight {
+            if r.int_raw().read().serial_in_empty().bit_is_clear() {
+                return false;
+            }
+            self.in_flight = false;
+        }
+        r.ep1_conf().read().serial_in_ep_data_free().bit_is_set()
+    }
+
+    fn put(&mut self, byte: u8) {
+        // SAFETY: RDWR_BYTE is 8 bits wide and takes any byte; writing it
+        // pushes the byte into the FIFO, which `ready` said is free, and
+        // `fifo_console` puts at most one 64-byte packet before `send`.
+        self.dev
+            .register_block()
+            .ep1()
+            .write(|w| unsafe { w.rdwr_byte().bits(byte) });
+        self.filled = true;
+    }
+
+    /// WR_DONE, with nothing put a zero-length packet. The empty flag is
+    /// cleared after it, not before: the endpoint holds the packet by then,
+    /// so the flag rises again only once the host has taken it, whether the
+    /// hardware sets it on the change or for as long as the endpoint is
+    /// empty. The host cannot take a packet in the few cycles between the
+    /// two writes, since even a zero-length one takes microseconds on the
+    /// bus. A zero-length packet leaves the flag alone: the endpoint never
+    /// held a byte, and if the flag rises only on the change to empty it
+    /// would never rise again and the console would stop for good, so
+    /// `DATA_FREE` alone gates the packet after it.
+    fn send(&mut self) {
+        let r = self.dev.register_block();
+        r.ep1_conf().modify(|_, w| w.wr_done().set_bit());
+        if core::mem::take(&mut self.filled) {
+            r.int_clr()
+                .write(|w| w.serial_in_empty().clear_bit_by_one());
+            self.in_flight = true;
+        }
+    }
+
+    /// Reads and drops what the host sent, at most one packet per call.
+    fn discard_input(&mut self) {
+        let r = self.dev.register_block();
+        for _ in 0..wasmicon_port::fifo_console::PACKET {
+            if r.ep1_conf()
+                .read()
+                .serial_out_ep_data_avail()
+                .bit_is_clear()
+            {
+                break;
+            }
+            let _ = r.ep1().read().rdwr_byte().bits();
+        }
+    }
 }
 
 /// Size of the RTT up channel. A line is at most `RTT_LINE_MAX` bytes and a
@@ -158,22 +254,32 @@ impl SerialPort<'_> {
 }
 
 impl Serial for SerialPort<'_> {
-    /// UART0 carries every kind of line but the trace, which goes to RTT
-    /// only (to UART0 with `trace-uart`). The firmware's own lines (identity,
-    /// slot, JIT and trap lines) go to both, so an RTT capture holds what
-    /// `deploy --monitor` reads in the boot log too.
+    /// UART0 carries every kind of line but the trace, which goes to RTT only
+    /// (to UART0 with `trace-uart`), and waits until it is sent. The USB
+    /// console takes the log and the firmware's lines and never waits. The
+    /// firmware's own lines (identity, slot, JIT and trap lines) go to RTT
+    /// too, so an RTT capture holds what `deploy --monitor` reads in the boot
+    /// log.
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
         #[cfg(trace_rtt)]
-        if kind != LineKind::Log {
-            self.rtt_line(parts);
-        }
-        #[cfg(trace_rtt)]
         if kind == LineKind::Trace {
+            self.rtt_line(parts);
+            // The busiest path moves the console on too; cheap when nothing
+            // is queued.
+            self.usb.poll();
             return;
         }
-        let _ = kind;
         write_parts(parts, |b| self.write_all(b));
         let _ = self.uart.flush();
+        self.usb.write_line(kind, parts);
+        #[cfg(trace_rtt)]
+        if kind == LineKind::Firmware {
+            self.rtt_line(parts);
+        }
+    }
+
+    fn poll(&mut self) {
+        self.usb.poll();
     }
 }
 
@@ -262,8 +368,22 @@ fn main() -> ! {
         .unwrap()
         .with_tx(p.GPIO43)
         .with_rx(p.GPIO44);
+    // SAFETY: this is the only place that touches USB_QUEUE, and it runs
+    // once, so the reference is the only one; the console keeps it, and the
+    // firmware has one task and writes no line from an interrupt handler.
+    // USB_QUEUE lies in uninitialized RAM, and `write` stores an empty queue
+    // before the reference is made.
+    let usb_queue = unsafe { (*core::ptr::addr_of_mut!(USB_QUEUE)).write(LineQueue::new()) };
     let mut serial = SerialPort {
         uart,
+        usb: FifoConsole::new(
+            UsbSerialJtag {
+                dev: p.USB_DEVICE,
+                in_flight: false,
+                filled: false,
+            },
+            usb_queue,
+        ),
         #[cfg(trace_rtt)]
         rtt: rtt_target::rtt_init! {
             up: {
@@ -309,9 +429,7 @@ fn main() -> ! {
             LineKind::Firmware,
             &[b"wasmicon: psram missing or smaller than the arena, halt"],
         );
-        loop {
-            core::hint::spin_loop();
-        }
+        idle::halt(&mut serial)
     };
 
     // Names the asset read path at boot, so the two firmwares of the A/B of
@@ -405,7 +523,7 @@ fn main() -> ! {
     // The firmware embeds no app (docs/app-workflow.md §3.3). If the slot is
     // empty or corrupt, pick_guest has already printed the reason.
     if let Ok(false) = outcome {
-        idle::park(hal.board_mut());
+        idle::halt(hal.board_mut().serial());
     }
 
     // Print the reason first. release_all below may wait without bound (the
@@ -432,9 +550,8 @@ fn main() -> ! {
     // every handle still open. Guest destructors never run, so this is the
     // only cleanup. No trace line is written (see `Hal::release_all`).
     hal.release_all();
-    loop {
-        core::hint::spin_loop();
-    }
+    // Keep polling: the trap reason may still be queued for the USB console.
+    idle::halt(hal.board_mut().serial())
 }
 
 /// Picks the app to run from the slot.

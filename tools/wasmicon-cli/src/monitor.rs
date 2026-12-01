@@ -145,6 +145,12 @@ const OWN_VID: u16 = 0x2E8A;
 /// The start of the firmware's product string (`wasmicon rp2350`).
 const OWN_PRODUCT: &str = "wasmicon ";
 
+/// The ESP chips' USB-Serial-JTAG: Espressif's fixed identity, which the
+/// firmware cannot change. Its CDC pair is the board's console on the ESP
+/// ports (docs/decisions.md A-18); it matches any ESP board, since that is
+/// the board's only console.
+const USB_SERIAL_JTAG: (u16, u16) = (0x303A, 0x1001);
+
 impl PortInfo {
     /// Which port of the firmware's own USB device this is, if it is one.
     /// The console is the first CDC pair (interfaces 0 and 1), the control
@@ -153,6 +159,9 @@ impl PortInfo {
     #[must_use]
     pub fn own(&self) -> Option<Own> {
         let usb = self.usb.as_ref()?;
+        if self.is_usb_serial_jtag() {
+            return matches!(usb.interface?, 0 | 1).then_some(Own::Console);
+        }
         let ours = usb.vid == OWN_VID
             && usb
                 .product
@@ -163,6 +172,15 @@ impl PortInfo {
             (true, 2 | 3) => Some(Own::Control),
             _ => None,
         }
+    }
+
+    /// An ESP chip's USB-Serial-JTAG. Its DTR and RTS reset the chip and pick
+    /// download mode, so nothing may toggle them on this port.
+    #[must_use]
+    pub fn is_usb_serial_jtag(&self) -> bool {
+        self.usb
+            .as_ref()
+            .is_some_and(|u| (u.vid, u.pid) == USB_SERIAL_JTAG)
     }
 
     /// The path and who is behind it, for a list of candidates.
@@ -243,6 +261,17 @@ pub fn choose(candidates: &[PortInfo], explicit: Option<&Path>) -> Result<PathBu
     }
     let uart: Vec<&PortInfo> = candidates.iter().filter(|p| p.own().is_none()).collect();
     match uart.as_slice() {
+        // An ESP board on its own USB: its firmware traces over RTT, so
+        // "connect an adapter" would send people to the wiring for nothing.
+        [] if !candidates.is_empty() && candidates.iter().all(PortInfo::is_usb_serial_jtag) => {
+            bail!(
+                "no USB-serial adapter found; only an ESP board's own USB-Serial-JTAG:\n  {}\n  \
+                 read the trace over RTT with `wasmicon monitor --board <board>`,\n  \
+                 and the log and the firmware's lines with `wasmicon monitor --console`;\n  \
+                 UART0 (a `trace-uart` build) needs an adapter on the board's TX",
+                list(candidates)
+            )
+        }
         [] if candidates.iter().any(|p| p.own() == Some(Own::Console)) => bail!(
             "no USB-serial adapter found; only the board's own USB ports:\n  {}\n  \
              the trace goes out on UART0 only. Connect an adapter to the board's TX;\n  \
@@ -253,6 +282,27 @@ pub fn choose(candidates: &[PortInfo], explicit: Option<&Path>) -> Result<PathBu
             "no serial port found (no /dev/cu.usb*).\n  \
              plug in a USB-serial adapter and connect the board's TX"
         ),
+        [one] => Ok(one.path.clone()),
+        many => bail!(
+            "{} serial ports found; pick one with --port:\n  {}",
+            many.len(),
+            list(many.iter().copied())
+        ),
+    }
+}
+
+/// Picks the port espflash writes through when none is named: a USB-serial
+/// bridge or an ESP chip's own USB-Serial-JTAG, never a Pico's console.
+///
+/// # Errors
+/// When there is none, or several.
+pub fn choose_flash(candidates: &[PortInfo]) -> Result<PathBuf> {
+    let flash: Vec<&PortInfo> = candidates
+        .iter()
+        .filter(|p| p.own().is_none() || p.is_usb_serial_jtag())
+        .collect();
+    match flash.as_slice() {
+        [] => bail!("no serial port to flash through found (no /dev/cu.usb*)"),
         [one] => Ok(one.path.clone()),
         many => bail!(
             "{} serial ports found; pick one with --port:\n  {}",
@@ -585,11 +635,6 @@ pub fn rtt_chip(board: &Profile) -> Option<&'static str> {
     }
 }
 
-/// The VID and PID of the ESP chips' USB-Serial-JTAG: one USB device that
-/// is both the serial port espflash resets through and the probe probe-rs
-/// reads RTT through.
-const ESP_USB_JTAG: (u16, u16) = (0x303A, 0x1001);
-
 /// The `--probe` selector of the probe behind a serial port, when the port
 /// is an ESP chip's USB-Serial-JTAG with a serial number. probe-rs lists
 /// such a probe as `303a:1001:<serial>` (the serial is the chip's MAC), so
@@ -597,18 +642,11 @@ const ESP_USB_JTAG: (u16, u16) = (0x303A, 0x1001);
 #[must_use]
 pub fn probe_selector(port: &PortInfo) -> Option<String> {
     let usb = port.usb.as_ref()?;
-    if (usb.vid, usb.pid) != ESP_USB_JTAG {
+    if (usb.vid, usb.pid) != USB_SERIAL_JTAG {
         return None;
     }
     let serial = usb.serial.as_deref()?;
     Some(format!("{:04x}:{:04x}:{serial}", usb.vid, usb.pid))
-}
-
-/// Whether a port is an ESP chip's USB-Serial-JTAG.
-fn is_usb_jtag(port: &PortInfo) -> bool {
-    port.usb
-        .as_ref()
-        .is_some_and(|u| (u.vid, u.pid) == ESP_USB_JTAG)
 }
 
 /// Decides which port an RTT capture goes through when no `--port` is
@@ -619,14 +657,17 @@ fn is_usb_jtag(port: &PortInfo) -> bool {
 /// # Errors
 /// When there is no USB-Serial-JTAG port, or several.
 pub fn choose_usb_jtag(candidates: &[PortInfo]) -> Result<PathBuf> {
-    let jtag: Vec<&PortInfo> = candidates.iter().filter(|p| is_usb_jtag(p)).collect();
+    let jtag: Vec<&PortInfo> = candidates
+        .iter()
+        .filter(|p| p.is_usb_serial_jtag())
+        .collect();
     match jtag.as_slice() {
         [] => bail!(
             "no ESP32 USB-Serial-JTAG port found ({:04x}:{:04x}): the RTT trace is read through \
              the board's own USB port, which carries the probe.\n  \
              plug in the board's USB port (not the USB-UART one), or capture UART0 with --uart",
-            ESP_USB_JTAG.0,
-            ESP_USB_JTAG.1
+            USB_SERIAL_JTAG.0,
+            USB_SERIAL_JTAG.1
         ),
         [one] => Ok(one.path.clone()),
         many => bail!(
@@ -769,8 +810,8 @@ pub fn rtt_target(
             "the RTT trace needs the board's own USB port (USB-Serial-JTAG, {:04x}:{:04x}), \
              which carries the probe;\n  `{}` is not one. Pass that port with --port, or \
              capture UART0 with --uart",
-            ESP_USB_JTAG.0,
-            ESP_USB_JTAG.1,
+            USB_SERIAL_JTAG.0,
+            USB_SERIAL_JTAG.1,
             info.describe()
         );
     };
@@ -1046,6 +1087,45 @@ mod tests {
     }
 
     #[test]
+    fn rtt_and_flashing_choose_among_the_esp_boards_own_ports() {
+        // An ESP board's USB-Serial-JTAG is its console, so `choose` (UART0)
+        // leaves it out; the RTT capture takes only it, and flashing takes it
+        // or a bridge, never a Pico's console.
+        let esp = usb(
+            "/dev/cu.usbmodem11401",
+            0x303A,
+            0x1001,
+            "USB JTAG/serial debug unit",
+            1,
+        );
+        let mut c = adapter_and_board_on_macos();
+        c.push(esp.clone());
+        assert_eq!(choose_usb_jtag(&c).expect("chooses"), esp.path);
+        let e = choose_flash(&c).expect_err("the bridge and the ESP board");
+        assert!(format!("{e:#}").contains("--port"), "{e:#}");
+        assert!(
+            !format!("{e:#}").contains("usbmodem1101"),
+            "a Pico console: {e:#}"
+        );
+        assert_eq!(
+            choose_flash(std::slice::from_ref(&esp)).expect("chooses"),
+            esp.path
+        );
+        assert!(choose_usb_jtag(&adapter_and_board_on_macos()).is_err());
+        let two = [
+            esp.clone(),
+            usb(
+                "/dev/cu.usbmodem1101",
+                0x303A,
+                0x1001,
+                "USB JTAG/serial debug unit",
+                1,
+            ),
+        ];
+        assert!(format!("{:#}", choose_usb_jtag(&two).expect_err("two")).contains("--port"));
+    }
+
+    #[test]
     fn linux_names_the_communication_interfaces() {
         // On Linux the ttyACM hangs off the CDC communication interface
         // (0 and 2), on macOS off the data interface (1 and 3).
@@ -1057,6 +1137,33 @@ mod tests {
         assert_eq!(mac[0].own(), Some(Own::Console));
         assert_eq!(mac[1].own(), Some(Own::Control));
         assert_eq!(mac[2].own(), None);
+    }
+
+    #[test]
+    fn an_esp_usb_serial_jtag_is_a_console() {
+        // Espressif's fixed identity; the tty hangs off the CDC pair.
+        let usj = usb(
+            "/dev/cu.usbmodem101",
+            0x303A,
+            0x1001,
+            "USB JTAG/serial debug unit",
+            0,
+        );
+        assert_eq!(usj.own(), Some(Own::Console));
+        assert!(usj.is_usb_serial_jtag());
+        // So the trace port of a Freenove board is the CH343, not this one.
+        let ch343 = usb(
+            "/dev/cu.usbmodem5C63",
+            0x1A86,
+            0x55D3,
+            "USB Single Serial",
+            0,
+        );
+        let c = [usj, ch343];
+        assert_eq!(
+            choose(&c, None).expect("chooses"),
+            PathBuf::from("/dev/cu.usbmodem5C63")
+        );
     }
 
     #[test]
@@ -1075,6 +1182,29 @@ mod tests {
         let msg = format!("{:#}", choose(&c, None).expect_err("none"));
         assert!(msg.contains("UART0"), "{msg}");
         assert!(msg.contains("wasmicon rp2350 console"), "lists them: {msg}");
+    }
+
+    #[test]
+    fn only_an_esp_board_says_rtt_and_console() {
+        // An ESP board on its own USB-C: its trace is on RTT and its log on
+        // the console, so plain `monitor` points there, not at the wiring.
+        let c = [usb(
+            "/dev/cu.usbmodem101",
+            0x303A,
+            0x1001,
+            "USB JTAG/serial debug unit",
+            0,
+        )];
+        let msg = format!("{:#}", choose(&c, None).expect_err("none"));
+        assert!(msg.contains("monitor --board <board>"), "{msg}");
+        assert!(msg.contains("monitor --console"), "{msg}");
+        assert!(msg.contains("usbmodem101"), "lists it: {msg}");
+        // With a Pico console beside it the trace is on UART0, as before.
+        let mut c = c.to_vec();
+        c.extend(adapter_and_board_on_macos().into_iter().take(1));
+        let msg = format!("{:#}", choose(&c, None).expect_err("none"));
+        assert!(msg.contains("UART0"), "{msg}");
+        assert!(!msg.contains("--console"), "{msg}");
     }
 
     #[test]
@@ -1112,9 +1242,13 @@ mod tests {
 
     #[test]
     fn rtt_takes_the_usb_jtag_port_beside_a_bridge() {
-        // `choose` would count the CH343 too and refuse two ports.
+        // The USB-Serial-JTAG is the board's own console, so `choose`
+        // (UART0) takes the CH343, and the RTT capture takes the other one.
         let c = freenove_s3_both_ports();
-        assert!(choose(&c, None).is_err());
+        assert_eq!(
+            choose(&c, None).expect("chooses"),
+            PathBuf::from("/dev/cu.usbmodem5B901647841")
+        );
         assert_eq!(
             choose_usb_jtag(&c).expect("chooses"),
             PathBuf::from("/dev/cu.usbmodem1101")

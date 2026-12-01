@@ -249,13 +249,18 @@ not marked with a 2026-10 date were measured there and live on only in these not
 - [x] **(5) The Tab5's own display** (2026-10-28): `display-demo-rs` through the `tab5` backend,
   the trace identical to the host mock at 720x1280 (§6, stage 4; docs/verification-report.md
   §28, §29). It uses PSRAM (the frame buffer) and enables no interrupt
-- [ ] **(6) The log over the Tab5's own USB-C** (§5-11). Write the log and trap messages to
-  USB-Serial-JTAG as well as UART0 (`usb_serial_jtag` in `esp-hal`, no extra crate) and read
-  them through the USB-C cable alone. No port writes to USB-Serial-JTAG today, so the "no
-  output" note below does not show that this path fails. Espflash flashes through the same
-  USB-C, so the ROM reaches the host over it. Check as well whether a reset with the cable
-  in still lands in download mode (below; the ESP32-S3 shows the same with its `USB-OTG`
-  side in, §1.3), and that an app runs to the end with no host reading the port
+- [ ] **(6) The log over the Tab5's own USB-C** (§5-11). Done 2026-12-02
+  (docs/verification-report.md §70): the ESP ports write the guest log and the firmware's lines
+  to the chip's USB-Serial-JTAG CDC port through its registers (`fifo_console`, never waiting
+  for a host) as well as UART0, and `monitor --console` read them on the Tab5's USB-C alone,
+  with the trace matching over RTT on the same cable. Espflash flashes through the same USB-C.
+  The trap reason, an app running to the end with no host reading, and the packet handling
+  added after §70 held on all three boards (docs/verification-report.md §71). Left to check
+  on hardware:
+  - whether a reset with the cable in still lands in download mode (below; the ESP32-S3 shows
+    the same with its `USB-OTG` side in, §1.3); `espflash reset` started the firmware every
+    time in §54-§71, while `probe-rs reset` from the download mode does not
+  - OUT data from a terminal that types (dropped by `poll`; not typed at)
 - [x] **(7) PSRAM as the arena: the `esp32p4-psram` profile** (implemented 2026-10-29, owner
   decisions the same day: its own profile like `esp32s3-psram`, 16 MiB of arena and 240
   pages, a 1 MiB app slot on both P4 profiles). `ports/esp32p4 --features psram` brings
@@ -352,8 +357,8 @@ not marked with a 2026-10 date were measured there and live on only in these not
   a 3.3 V USB serial adapter takes it at 921600 8N1 (115200 before 2026-11-23). Pin 12 next to it is 3V3. The Tab5's own
   USB-C gave no output through USB-Serial-JTAG or USB-OTG in the earlier attempt, the port
   dropped before PR #10. The record does not say whether that firmware wrote to either; the
-  current one writes only to UART0, so the USB-C staying silent is expected (item (6)
-  above). On macOS, set the baud rate on the open descriptor: closing a `cu.*` device
+  firmware since 2026-12-02 writes the log and its own lines to USB-Serial-JTAG as well, and
+  the trace to RTT over the same USB-C (item (6) above). On macOS, set the baud rate on the open descriptor: closing a `cu.*` device
   resets termios to 9600
 - **Reset on the Tab5.** With the USB-C cable plugged into a PC, a reset from espflash always
   lands in download mode (`boot:0x204 DOWNLOAD`). The power button (double press off, single
@@ -1048,7 +1053,10 @@ change.**
       left is recording it in docs/decisions.md, after the Tab5 check**: no firmware has
       written to the Tab5's USB-Serial-JTAG, so whether its USB-C can carry the log is open
       (§1.3.2 item (6)). If it can, record the requirement for every port; if not, record it
-      with the Tab5 named as an exception and why. **Not an ABI change**: `wit/log.wit`
+      with the Tab5 named as an exception and why. **The Tab5 check is done (2026-12-02,
+      docs/verification-report.md §70)**: the ESP ports' USB-Serial-JTAG carries the log and
+      the firmware's lines on the S3, the C5 and the Tab5, beside the RTT trace on the same
+      cable; the requirement is recorded as docs/decisions.md A-18. **Not an ABI change**: `wit/log.wit`
       leaves the destination to the host. The points that were decided with it:
       - ~~How USB output shares the port with the control channel~~ -> **(b), a composite
         device with two CDC ACM interfaces, console + control** (owner decision,
@@ -1737,7 +1745,10 @@ change.**
         the ESP32-C5 (blink-rs matches the host), and the Tab5 (display-demo-rs matches the
         host over 4,494 lines; the first `present` 4.42 s after the first byte, where §29
         estimated about 18 s at 115200) (docs/verification-report.md §45). On the ESP32-S3
-        the banner now ends the ROM's noise line. **Not done**: the RP2040
+        the banner now ends the ROM's noise line. One capture of flood.wat on the Pico 2 W
+        lost 99 bytes in the middle at 921600 (one of seven on 2026-12-01; the firmware's
+        UART0 writes wait, so the loss is on the CP2102N or host side); not seen again.
+        **Not done**: the RP2040
 - [ ] **Show the `log` level** (owner decision, 2026-10-29). Every `Board::log` and the host
       port drop the `level` argument. Print it after the prefix, as in `[wasm] W: ...`, in all
       six ports. Filtering by level comes later, if at all
