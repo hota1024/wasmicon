@@ -2663,7 +2663,7 @@ So docs/TODO.md §1.3.1 (3) is done: lcd-demo-rs (§20) and life-rs both draw on
 - The FPS on the screen was not recorded, and no `trace=off` build was run
 - Whether the RTS pulse boots the board every time: it worked on the one run above
 
-## 50. Resetting the Waveshare ESP32-S3-Touch-LCD-2 over its native USB (2026-11-30)
+## 54. Resetting the Waveshare ESP32-S3-Touch-LCD-2 over its native USB (2026-11-30)
 
 Question: does a reset from `espflash` over the board's only USB (USB-Serial-JTAG) leave the chip
 in download mode, as docs/TODO.md §1.3.3 item (4) recorded on 2026-11-16?
