@@ -2293,7 +2293,7 @@ whole `[wasm]` line, and the two added up to 400 with nothing dropped. `picotool
 `reboot -f -u` and `reboot -f` work. blink-rs: UART0 byte-identical apart from `git=` to the capture
 taken the same day before the fixes, and `trace diff` against the host matches 20 lines. A bus
 reset in the middle of a line was not produced on hardware; a host-side simulation of the queue
-(not in the repository) with random packet completions, bus resets and closes between packets
+(not in the repository then; since 2026-12-01 `ports/common/tests/line_queue.rs`) with random packet completions, bus resets and closes between packets
 gave every line once, whole, or counted as dropped.
 
 ### What this measurement does not say
@@ -3215,3 +3215,23 @@ On the C5 build, the RTT control block (`_SEGGER_RTT`) is in the default build a
 - `--uart` and a `trace-uart` firmware on hardware: no USB-serial adapter or CH343 port was attached,
   so UART0 could not be read
 - A release from GitHub (`fw install` over HTTPS): the files came from a local directory
+
+## 69. The line queue moved to `ports/common`, on the Pico 2 W (2026-12-01)
+
+Question: does `ports/rp2350`'s USB console behave as before once its queue lives in
+`ports/common/src/line_queue.rs`?
+
+Firmware: `ports/rp2350` at the commit that moves the queue, trace on. Host: macOS, the CP2102N on
+UART0. Guest: verify/usb-console/flood.wat.
+
+| Check | Result |
+|---|---|
+| `monitor --console` after the run, twice | The banner, 237 test lines, `wasmicon: usb console dropped 163 lines`, the trap reason: the counts of §42 |
+| UART0, seven captures (one `deploy --monitor`, three `monitor` with `picotool reboot -f`, three more `deploy --monitor`) | Six: 36,750 B and 800 trace lines. The first lost 99 bytes in the middle (36,651 B, 797 trace lines): one line ends at `[wasm] usb console test` and runs into a trace line |
+| `ports/common/tests/line_queue.rs` | 200 simulated rounds and three cases pass on the host |
+
+### What this measurement does not say
+
+- Where the 99 bytes went. The firmware's UART0 writes wait for room, so it is the CP2102N or the
+  host; the CP2102N was on a different USB port from §45 (`cu.usbserial-110`). It did not happen
+  again in six captures, and none of §45's captures lost bytes

@@ -41,8 +41,8 @@ use usb_device::control::{Recipient, RequestType};
 use usb_device::descriptor::DescriptorWriter;
 use usb_device::device::{StringDescriptors, UsbDevice, UsbDeviceBuilder, UsbVidPid};
 use usbd_serial::{CdcAcmClass, SerialPort};
-use wasmicon_port::fmt::Buf;
-use wasmicon_port::serial::{LINE_END, LineKind, write_parts};
+use wasmicon_port::line_queue::{self, LineQueue};
+use wasmicon_port::serial::LineKind;
 
 use hal::pac::interrupt;
 use hal::usb::UsbBus as Bus;
@@ -51,14 +51,6 @@ use hal::usb::UsbBus as Bus;
 /// A temporary pair (docs/TODO.md §5-11): picotool finds the reset interface
 /// without `--vid` / `--pid` only under this VID and a PID it knows.
 const VID_PID: UsbVidPid = UsbVidPid(0x2E8A, 0x0009);
-
-/// Lines waiting for the host. The guest log and the firmware lines are
-/// short; this holds the boot lines until a host opens the port.
-const QUEUE_LEN: usize = 8 * 1024;
-
-/// Room at the end of the queue that only firmware lines may use. Holds a
-/// trap reason and the dropped count.
-const FIRMWARE_RESERVE: usize = 256;
 
 /// The console's packet size, the most a full-speed bulk endpoint takes.
 const PACKET: usize = 64;
@@ -74,7 +66,7 @@ static mut SERIAL: [u8; 16] = [b'0'; 16];
 
 /// Lines waiting for the host. Apart from `STATE` so it is built at compile
 /// time: it sits in .bss instead of passing through the stack in `init`.
-static QUEUE: Mutex<RefCell<Queue>> = Mutex::new(RefCell::new(Queue::new()));
+static QUEUE: Mutex<RefCell<LineQueue>> = Mutex::new(RefCell::new(LineQueue::new()));
 
 /// Shared by `main` (which queues lines) and `USBCTRL_IRQ` (which drains them).
 static STATE: Mutex<RefCell<Option<State>>> = Mutex::new(RefCell::new(None));
@@ -159,10 +151,8 @@ fn serial_number() -> &'static str {
 /// that does not fit is dropped whole and counted. The trace is not queued;
 /// it stays on UART0 (docs/TODO.md §5-11).
 pub fn write_line(kind: LineKind, parts: &[&[u8]]) {
-    let reserve = match kind {
-        LineKind::Trace => return,
-        LineKind::Firmware => 0,
-        LineKind::Log => FIRMWARE_RESERVE,
+    let Some(reserve) = line_queue::reserve(kind) else {
+        return;
     };
     critical_section::with(|cs| {
         let mut queue = QUEUE.borrow_ref_mut(cs);
@@ -231,7 +221,7 @@ impl Console {
     /// Hands the next packet of the queue to the endpoint, if it is free and
     /// a host has the port open. Only while DTR is up: a packet sent before
     /// that goes out to nobody.
-    fn drain(&mut self, queue: &mut Queue) {
+    fn drain(&mut self, queue: &mut LineQueue) {
         if let Some(n) = self.taken.take() {
             queue.advance(n);
         }
@@ -239,7 +229,7 @@ impl Console {
             queue.restart();
         }
         // Sending made room: the dropped count need not wait for a new line.
-        queue.note_dropped(FIRMWARE_RESERVE);
+        queue.note_dropped(line_queue::FIRMWARE_RESERVE);
         if !self.cdc.dtr() {
             if self.open && self.in_flight.is_none() {
                 // Closed between two packets: the next session gets the
@@ -309,136 +299,6 @@ impl UsbClass<Bus> for Console {
             let n = self.in_flight.take().unwrap_or(0);
             self.taken = Some(self.taken.unwrap_or(0) + n);
         }
-    }
-}
-
-/// Length of a queued line, before its bytes.
-const HEADER: usize = 2;
-
-/// The longest dropped count: "wasmicon: usb console dropped " (30 bytes),
-/// ten digits, " lines" (6) and the line end (2).
-const NOTE_MAX: usize = 48;
-
-/// A ring of whole lines, each a little-endian `u16` length and the bytes,
-/// line end included.
-struct Queue {
-    buf: [u8; QUEUE_LEN],
-    head: usize,
-    len: usize,
-    /// Bytes of the first line the host has taken.
-    sent: usize,
-    /// Lines dropped since the last count went out.
-    dropped: u32,
-}
-
-impl Queue {
-    const fn new() -> Self {
-        Queue {
-            buf: [0; QUEUE_LEN],
-            head: 0,
-            len: 0,
-            sent: 0,
-            dropped: 0,
-        }
-    }
-
-    fn free(&self) -> usize {
-        QUEUE_LEN - self.len
-    }
-
-    /// Adds `parts` and a line end, leaving `reserve` bytes free, or counts the
-    /// line as dropped. A count still waiting goes in first, and only with the
-    /// line, so the count stands where the gap is and two counts never meet.
-    fn push(&mut self, parts: &[&[u8]], reserve: usize) {
-        let line = parts.iter().map(|p| p.len()).sum::<usize>() + LINE_END.len();
-        let note = if self.dropped > 0 {
-            HEADER + NOTE_MAX
-        } else {
-            0
-        };
-        if note + HEADER + line + reserve > self.free() {
-            self.dropped = self.dropped.saturating_add(1);
-            return;
-        }
-        self.note_dropped(0);
-        self.put_line(line, parts);
-    }
-
-    /// Queues the count of dropped lines, if any and if it fits with `reserve`
-    /// bytes left over.
-    fn note_dropped(&mut self, reserve: usize) {
-        if self.dropped == 0 || HEADER + NOTE_MAX + reserve > self.free() {
-            return;
-        }
-        let mut raw = [0u8; NOTE_MAX];
-        let mut note = Buf::new(&mut raw);
-        note.str("wasmicon: usb console dropped ");
-        note.u32(self.dropped);
-        note.str(if self.dropped == 1 { " line" } else { " lines" });
-        let len = note.as_bytes().len() + LINE_END.len();
-        self.put_line(len, &[note.as_bytes()]);
-        self.dropped = 0;
-    }
-
-    /// Writes one line of `len` bytes (`parts` and the line end), which fits.
-    fn put_line(&mut self, len: usize, parts: &[&[u8]]) {
-        // A line that fits is shorter than the queue, so `u16` holds it.
-        self.put(&(len as u16).to_le_bytes());
-        write_parts(parts, |b| self.put(b));
-    }
-
-    fn put(&mut self, bytes: &[u8]) {
-        let at = (self.head + self.len) % QUEUE_LEN;
-        let first = bytes.len().min(QUEUE_LEN - at);
-        self.buf[at..at + first].copy_from_slice(&bytes[..first]);
-        self.buf[..bytes.len() - first].copy_from_slice(&bytes[first..]);
-        self.len += bytes.len();
-    }
-
-    fn get(&self, at: usize, out: &mut [u8]) {
-        let at = at % QUEUE_LEN;
-        let first = out.len().min(QUEUE_LEN - at);
-        let n = out.len();
-        out[..first].copy_from_slice(&self.buf[at..at + first]);
-        out[first..].copy_from_slice(&self.buf[..n - first]);
-    }
-
-    /// Length of the first line, if any.
-    fn first_len(&self) -> Option<usize> {
-        if self.len == 0 {
-            return None;
-        }
-        let mut raw = [0u8; HEADER];
-        self.get(self.head, &mut raw);
-        Some(usize::from(u16::from_le_bytes(raw)))
-    }
-
-    /// Copies the next bytes of the first line the host has not taken into
-    /// `out`, as many as fit. Returns how many; 0 when the queue is empty.
-    fn peek(&self, out: &mut [u8]) -> usize {
-        let Some(line) = self.first_len() else {
-            return 0;
-        };
-        let n = (line - self.sent).min(out.len());
-        self.get(self.head + HEADER + self.sent, &mut out[..n]);
-        n
-    }
-
-    /// The host took `n` more bytes of the first line; the line leaves the
-    /// queue once all of it is taken.
-    fn advance(&mut self, n: usize) {
-        let Some(line) = self.first_len() else { return };
-        self.sent += n;
-        if self.sent >= line {
-            self.head = (self.head + HEADER + line) % QUEUE_LEN;
-            self.len -= HEADER + line;
-            self.sent = 0;
-        }
-    }
-
-    /// Sends the first line again from its start.
-    fn restart(&mut self) {
-        self.sent = 0;
     }
 }
 

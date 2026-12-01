@@ -18,6 +18,7 @@ pub mod fmt;
 pub mod identity;
 pub mod idle;
 pub mod ili9341;
+pub mod line_queue;
 pub mod profile;
 pub mod roles;
 pub mod serial;
