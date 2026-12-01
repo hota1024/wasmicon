@@ -2721,3 +2721,50 @@ RTT buffer, which `probe-rs attach` read back as if it were new. `espflash reset
   all three chips
 - GPIO19 / GPIO20 (the USB D- / D+) are not reserved on the ESP32-S3, so a guest can open them and cut
   the probe off
+
+## 55. The trace over RTT on the ESP32-P4 (Tab5) (2026-12-01)
+
+Question: does §54 hold on the ESP32-P4, a RISC-V core whose debug access differs from the
+ESP32-S3's Xtensa?
+
+Board: the M5Stack Tab5 (ESP32-P4 rev v1.0), connected only by its USB-C (`cu.usbmodem11401`,
+USB-Serial-JTAG; `probe-rs list` shows `ESP JTAG -- 303a:1001:30:ED:A0:E2:9D:0A`). The firmware it
+held before was replaced with the owner's consent. Firmware: `ports/esp32p4 --features trace-rtt`
+at the commit that adds `trace-rtt` to this port, the same change as the ESP32-S3's (4 KiB
+`BlockIfFull` up channel, `rtt-target` 0.6.2), built from `4e9eaa3` with the change uncommitted.
+Host and capture as in §54 (espflash 4.5.0, probe-rs 0.32.0, `--chip esp32p4`, plain redirect,
+SIGINT, no editing). The firmware was started with `espflash reset` (4 times out of 4).
+
+| Run | Result |
+|---|---|
+| `display-demo-rs` on the Tab5's own panel (`driver = "tab5"`), against `wasmicon run --trace --display-size 720x1280` | **match, 4,494 lines**, no NUL byte |
+| `bench-rs` (`led = 16`), probe attached 60 s after the reset | **match, 12,028 lines** (`--ignore "bench name="`). The firmware waited for the probe as on the S3 |
+
+The cost of the probe reading, from the same `bench-rs` run (round 0 before the probe was attached,
+round 1 with it polling):
+
+| Item | Round 0, no probe (us) | Round 1, probe polling (us) | Slower by |
+|---|---|---|---|
+| `loop` | 12,185,106 | 12,489,076 | 2.5 % |
+| `fib` | 1,386,119 | 1,437,522 | 3.7 % |
+| `sieve` | 3,559,520 | 3,719,884 | 4.5 % |
+| `life` | 1,483,764 | 1,549,793 | 4.5 % |
+
+Speed: `gpio-write` took 1.00-1.03 s for 1,000 calls (56 KB of trace) in every run, about 55 KB/s,
+**below** the 92,160 B/s of UART0 at 921600 baud. The probe is the limit, not the firmware:
+
+- `--speed 40000` gave the same time (probe-rs fell back to 24,000 kHz)
+- A 16 KiB channel instead of 4 KiB gave the same time (1.016-1.030 s), so it is not the poll interval
+- `probe-rs read` of 64 KiB of RAM took 1.02 s more than 1 KiB did, about 63 KB/s: the JTAG read rate
+  itself
+
+So on the ESP32-P4 a trace over RTT runs at about 0.6 times the speed of UART0, while on the ESP32-S3
+it ran faster than UART0 (§54).
+
+### What this measurement does not say
+
+- A `trace=off` baseline on the Tab5: its UART0 is reachable only on the M5-Bus, and no adapter was
+  attached, so how much of the 1.0 s is the firmware's own work is inferred, not measured
+- `probe-rs reset` on the P4
+- Whether another probe (an external JTAG adapter on the P4's JTAG pins) reads faster
+- The ESP32-C5 and the RP2350
