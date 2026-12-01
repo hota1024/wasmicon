@@ -346,10 +346,16 @@ pub fn run(opts: &Options) -> Result<bool> {
     }
 
     let mode = Mode::of(opts, plan.slot.flasher);
-    // Refused before anything is flashed, like every other bad option.
-    if opts.rtt.is_some() {
-        monitor::rtt_chip(plan.board.name)?;
-    }
+    // Settled before anything is flashed, like every other bad option: the
+    // app is flashed halted for `--rtt`, so a failure after the write would
+    // leave the board parked in its bootloader.
+    let rtt = match &opts.rtt {
+        Some(elf) if opts.monitor && !opts.no_run => {
+            let chip = monitor::rtt_chip(plan.board.name)?;
+            Some(monitor::rtt_target(chip, elf, opts.port.as_deref())?)
+        }
+        _ => None,
+    };
 
     // With `--monitor` on a board whose trace has its own port, open the port
     // and set the baud rate before anything is flashed: the app starts right
@@ -368,6 +374,8 @@ pub fn run(opts: &Options) -> Result<bool> {
     // espflash picks a port on each call (and asks, on a terminal), so pick
     // it once here.
     let port = match (opts.port.clone(), plan.writes.len(), plan.slot.flasher) {
+        // `--rtt` flashes through the port it resets and reads through.
+        _ if rtt.is_some() => rtt.as_ref().map(|t| t.port.clone()),
         (None, 2.., Flasher::Espflash { .. }) => Some(
             monitor::choose(&monitor::ports(), None)
                 .context("the espflash calls must reach one board")?,
@@ -393,12 +401,10 @@ pub fn run(opts: &Options) -> Result<bool> {
         return Ok(true);
     }
 
-    if let (Some(elf), Flasher::Espflash { chip }) = (&opts.rtt, plan.slot.flasher) {
+    if let Some(target) = &rtt {
         println!("-> resetting and capturing the trace over RTT:");
-        return monitor::run_rtt(
-            chip,
-            elf,
-            port.as_deref(),
+        let taken = monitor::run_rtt(
+            target,
             &monitor::Options {
                 port: None,
                 baud: monitor::DEFAULT_BAUD,
@@ -407,6 +413,15 @@ pub fn run(opts: &Options) -> Result<bool> {
                 timeout: opts.timeout,
             },
         );
+        if taken.is_err() {
+            eprintln!(
+                "  the board may be parked in the bootloader (flashed with --after no-reset).\n  \
+                 press RST or run deploy again"
+            );
+        }
+        // The firmware's own lines go to RTT too, so the boot log's JIT line
+        // is there to judge.
+        return judge_capture(&plan, &taken?, monitor::Source::Rtt);
     }
 
     // Only espflash hands off, so the chip name is there.
@@ -438,7 +453,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                  press EN or run deploy again"
             );
         }
-        return judge_capture(&plan, &taken?);
+        return judge_capture(&plan, &taken?, monitor::Source::Uart);
     }
 
     // Both flashers have started the app by now (`write-bin` resets,
@@ -461,7 +476,7 @@ pub fn run(opts: &Options) -> Result<bool> {
             timeout: opts.timeout,
         },
     )?;
-    judge_capture(&plan, &stats)
+    judge_capture(&plan, &stats, monitor::Source::Uart)
 }
 
 /// Judges a `--monitor` capture: usable, and for a `[runtime] jit` app, run
@@ -472,8 +487,8 @@ pub fn run(opts: &Options) -> Result<bool> {
 ///
 /// # Errors
 /// As `monitor::report`.
-pub fn judge_capture(plan: &Plan, stats: &monitor::Stats) -> Result<bool> {
-    let usable = monitor::report(stats)?;
+pub fn judge_capture(plan: &Plan, stats: &monitor::Stats, source: monitor::Source) -> Result<bool> {
+    let usable = monitor::report(stats, source)?;
     if plan.jit && stats.no_jit {
         eprintln!(
             "  the app asks for the JIT, but the firmware on {} has none, so it ran interpreted.\n  \

@@ -373,3 +373,20 @@ fn a_capture_with_dropped_lines_is_not_a_match() {
     let c = f.write("c.log", &bytes);
     assert_agree(&b, &c, false, "dropped in both");
 }
+
+#[test]
+fn replay_refuses_a_capture_with_dropped_lines() {
+    // Reads lost with the dropped lines would shift every later read.
+    let f = Fixtures::new("replay-dropped");
+    let log = f.write(
+        "late.log",
+        b"> wasmicon:hal/log@0.1.0/log(2, \"x\")\r\n<\r\n! dropped 40\r\n",
+    );
+    let e = trace::replay(&trace::ReplayOptions {
+        log,
+        out: None,
+        touch: false,
+    })
+    .expect_err("refused");
+    assert!(format!("{e:#}").contains("! dropped"), "{e:#}");
+}

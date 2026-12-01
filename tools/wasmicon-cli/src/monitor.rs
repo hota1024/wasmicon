@@ -60,6 +60,9 @@ pub struct Stats {
     /// The firmware said it has no JIT tier for an app that asks for one
     /// (`tier::NOT_BUILT_IN`, docs/decisions.md A-14).
     pub no_jit: bool,
+    /// `! dropped <n>` lines: the port dropped lines while no reader kept up
+    /// (docs/abi-spec.md §9), so the capture is not the whole trace.
+    pub dropped: usize,
     /// Why it stopped.
     pub stopped: Stopped,
 }
@@ -335,6 +338,8 @@ pub fn stream<R: Read + Send + 'static>(
     let mut bytes = 0usize;
     let mut trace_lines = 0usize;
     let mut no_jit = false;
+    let mut dropped = 0usize;
+    let mark = wasmicon_port::serial::DROPPED_MARK.as_bytes();
     let mut partial: Vec<u8> = Vec::new();
     let stopped;
 
@@ -360,6 +365,7 @@ pub fn stream<R: Read + Send + 'static>(
                 scan_lines(&chunk, &mut partial, |line| {
                     trace_lines += usize::from(is_trace(line));
                     no_jit |= line.ends_with(tier::NOT_BUILT_IN);
+                    dropped += usize::from(line.starts_with(mark));
                 });
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -391,6 +397,7 @@ pub fn stream<R: Read + Send + 'static>(
         bytes,
         trace_lines,
         no_jit,
+        dropped,
         stopped,
     })
 }
@@ -450,7 +457,7 @@ pub fn run(opts: &Options) -> Result<bool> {
 /// # Errors
 /// When writing fails.
 pub fn capture(session: Session, opts: &Options) -> Result<bool> {
-    report(&capture_stats(session, opts)?)
+    report(&capture_stats(session, opts)?, Source::Uart)
 }
 
 /// `capture`, returning what was seen instead of judging it (for `deploy`).
@@ -479,7 +486,7 @@ pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
 /// # Errors
 /// When the tool cannot be started or writing fails.
 pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options) -> Result<bool> {
-    report(&capture_cmd_stats(cmd, args, opts)?)
+    report(&capture_cmd_stats(cmd, args, opts)?, Source::Uart)
 }
 
 /// `capture_cmd`, returning what was seen instead of judging it (for
@@ -491,6 +498,11 @@ pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Sta
     if let Some(idle) = opts.idle {
         eprintln!("(stops after {} s of silence)", idle.as_secs());
     }
+
+    // Before the tool starts: a capture file that cannot be written must not
+    // leave the tool running with nobody reading its output, which ends it
+    // without its clean-up (`stop`).
+    let mut sink = Sink::new(opts.out.as_deref())?;
 
     // stderr is passed through (the tool's progress and failure reasons go
     // there).
@@ -506,9 +518,9 @@ pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Sta
         .take()
         .with_context(|| format!("cannot take the stdout of {cmd}"))?;
 
-    let mut sink = Sink::new(opts.out.as_deref())?;
-    let stats = stream(out, &mut sink, opts.idle, opts.timeout)?;
-    sink.finish()?;
+    // Whatever happens to the capture, the tool is stopped through `stop`.
+    let streamed = stream(out, &mut sink, opts.idle, opts.timeout);
+    let finished = sink.finish();
 
     // Check first whether the tool has already died. When `espflash` exits at
     // once because it cannot open the port (`Resource busy`, wrong `--port`),
@@ -529,7 +541,8 @@ pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Sta
     if failed {
         bail!("{cmd} failed (see the output above)");
     }
-
+    let stats = streamed?;
+    finished?;
     Ok(stats)
 }
 
@@ -612,18 +625,33 @@ pub fn probe_rs_attach_args(chip: &str, elf: &Path, probe: Option<&str>) -> Vec<
     args
 }
 
-/// Resets the board with `espflash reset` and captures the trace over RTT
-/// with `probe-rs attach` (docs/decisions.md A-16).
+/// Where an RTT capture goes, settled before anything is flashed or reset.
+#[derive(Debug)]
+pub struct RttTarget {
+    /// The probe-rs chip name (`rtt_chip`).
+    pub chip: &'static str,
+    /// The firmware's ELF: probe-rs finds the RTT control block through it.
+    pub elf: PathBuf,
+    /// The board's own USB port (USB-Serial-JTAG): espflash flashes and
+    /// resets through it.
+    pub port: PathBuf,
+    /// The probe behind `port` (`probe_selector`).
+    pub probe: String,
+}
+
+/// Settles an RTT capture: the ELF exists, one port is chosen, and it is an
+/// ESP chip's USB-Serial-JTAG with its probe behind it. `deploy` calls this
+/// before flashing, so a wrong `--rtt` or `--port` stops before the board is
+/// left halted in its bootloader.
 ///
-/// The reset comes first: attached before it, probe-rs would first print
-/// what the previous run left unread in the buffer. The firmware keeps the
-/// lines of the second before the probe arrives in its buffer, and marks
-/// any it had to drop (`! dropped`, docs/abi-spec.md §9). `elf` is the
-/// firmware's ELF: probe-rs finds the RTT control block through it.
+/// A USB-serial bridge such as the CH343 is refused: espflash's reset
+/// through it may never return (docs/verification-report.md §10), and with
+/// no probe behind the port probe-rs could attach to another board.
 ///
 /// # Errors
-/// When the reset fails, probe-rs cannot start, or writing fails.
-pub fn run_rtt(chip: &str, elf: &Path, port: Option<&Path>, opts: &Options) -> Result<bool> {
+/// When the ELF is not a file, no single port can be chosen, or the port is
+/// not a USB-Serial-JTAG with a serial number.
+pub fn rtt_target(chip: &'static str, elf: &Path, port: Option<&Path>) -> Result<RttTarget> {
     if !elf.is_file() {
         bail!(
             "--rtt needs the firmware's ELF, built with `trace-rtt`: `{}` is not a file",
@@ -631,36 +659,78 @@ pub fn run_rtt(chip: &str, elf: &Path, port: Option<&Path>, opts: &Options) -> R
         );
     }
     // One port for both tools: espflash resets through it, and the probe
-    // behind it is the one probe-rs reads (`probe_selector`). With several
-    // boards and no `--port`, `choose` refuses rather than guess.
+    // behind it is the one probe-rs reads. With several boards and no
+    // `--port`, `choose` refuses rather than guess.
     let all = ports();
     let dev = match port {
         Some(p) => p.to_path_buf(),
         None => choose(&all, None)?,
     };
-    let probe = all.iter().find(|p| p.path == dev).and_then(probe_selector);
-    let mut reset = Command::new("espflash");
-    reset
-        .args(["reset", "--chip", chip])
+    let Some(info) = all.iter().find(|p| p.path == dev) else {
+        bail!(
+            "--rtt: `{}` is not a serial port on this machine",
+            dev.display()
+        );
+    };
+    let Some(probe) = probe_selector(info) else {
+        bail!(
+            "--rtt needs the board's own USB port (USB-Serial-JTAG, {:04x}:{:04x}), \
+             which carries the probe;\n  `{}` is not one. Pass that port with --port",
+            ESP_USB_JTAG.0,
+            ESP_USB_JTAG.1,
+            info.describe()
+        );
+    };
+    Ok(RttTarget {
+        chip,
+        elf: elf.to_path_buf(),
+        port: dev,
+        probe,
+    })
+}
+
+/// Resets the board with `espflash reset` and captures over RTT with
+/// `probe-rs attach` (docs/decisions.md A-16).
+///
+/// The reset comes first: attached before it, probe-rs would first print
+/// what the previous run left unread in the buffer. The firmware keeps the
+/// boot lines and the trace of the second before the probe arrives in its
+/// 16 KiB buffer, and marks any line it had to drop (`! dropped`,
+/// docs/abi-spec.md §9).
+///
+/// # Errors
+/// When the reset fails, probe-rs cannot start, or writing fails.
+pub fn run_rtt(target: &RttTarget, opts: &Options) -> Result<Stats> {
+    let status = Command::new("espflash")
+        .args(["reset", "--chip", target.chip])
         .arg("--port")
-        .arg(&dev);
-    let status = reset
+        .arg(&target.port)
         .status()
         .context("cannot start espflash (run `wasmicon doctor` to see what is installed)")?;
     if !status.success() {
         bail!("espflash reset failed (see the output above)");
     }
-    eprintln!("reset; attaching probe-rs to the {chip}");
-    let args = probe_rs_attach_args(chip, elf, probe.as_deref());
+    eprintln!("reset; attaching probe-rs to the {}", target.chip);
+    let args = probe_rs_attach_args(target.chip, &target.elf, Some(&target.probe));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    capture_cmd("probe-rs", &args, opts)
+    capture_cmd_stats("probe-rs", &args, opts)
 }
 
-/// Prints the capture result and returns whether the capture is usable.
+/// Where a capture came from, for what `report` suspects when it is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// UART0 through a USB-serial bridge.
+    Uart,
+    /// RTT through the chip's USB-Serial-JTAG (`--rtt`).
+    Rtt,
+}
+
+/// Prints the capture result and returns whether the capture is usable: it
+/// has trace lines and lost none (`! dropped`).
 ///
 /// # Errors
 /// None today; `Result` keeps the callers' shape.
-pub fn report(stats: &Stats) -> Result<bool> {
+pub fn report(stats: &Stats, source: Source) -> Result<bool> {
     eprintln!(
         "{}: {} B / {} trace lines",
         stats.stopped.reason(),
@@ -670,9 +740,23 @@ pub fn report(stats: &Stats) -> Result<bool> {
     if stats.trace_lines == 0 {
         // "Nothing captured" is never a silent success
         // (docs/verification-report.md §9).
+        match source {
+            Source::Uart => eprintln!(
+                "  no trace line at all. Suspect one of: wrong baud rate (everything is noise),\n  \
+                 wrong port, board not reset, or firmware flashed with the trace feature off"
+            ),
+            Source::Rtt => eprintln!(
+                "  no trace line at all. Suspect one of: an ELF that is not the flashed firmware,\n  \
+                 a firmware built without `trace-rtt`, or a board that did not boot"
+            ),
+        }
+        return Ok(false);
+    }
+    if stats.dropped > 0 {
         eprintln!(
-            "  no trace line at all. Suspect one of: wrong baud rate (everything is noise),\n  \
-             wrong port, board not reset, or firmware flashed with the trace feature off"
+            "  incomplete: the port dropped lines {} time(s) (`! dropped`, docs/abi-spec.md §9);\n  \
+             the reader came late or fell behind, so `trace diff` will refuse this capture",
+            stats.dropped
         );
         return Ok(false);
     }

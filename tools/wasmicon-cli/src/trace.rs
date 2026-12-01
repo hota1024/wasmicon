@@ -172,7 +172,7 @@ pub fn diff(opts: &Options) -> Result<bool> {
     for (path, t) in [(&opts.a, &a), (&opts.b, &b)] {
         for &(k, n) in &t.dropped {
             eprintln!(
-                "incomplete: {} is missing {n} trace lines before trace line {k} \
+                "incomplete: {} is missing {n} lines before trace line {k} \
                  (`! dropped`, docs/abi-spec.md §9)",
                 path.display()
             );
@@ -182,7 +182,7 @@ pub fn diff(opts: &Options) -> Result<bool> {
     if incomplete {
         eprintln!(
             "  the port dropped them while no reader kept up (RTT with no debugger attached);\n  \
-             attach the probe before the reset and capture again"
+             capture again from the reset: wasmicon monitor --rtt (or deploy --monitor --rtt)"
         );
         return Ok(false);
     }
@@ -462,10 +462,19 @@ pub fn format_replay(reads: &[Vec<u8>], source: &str) -> String {
 /// Writes the replay extracted from a trace.
 ///
 /// # Errors
-/// When a file cannot be read or written, the log has no trace line, or it
-/// has no successful read.
+/// When a file cannot be read or written, the log has no trace line, it
+/// lost lines (`! dropped`), or it has no successful read.
 pub fn replay(opts: &ReplayOptions) -> Result<bool> {
     let t = read(&opts.log)?;
+    // A capture with dropped lines may have lost reads: replayed, every read
+    // after the gap would return the wrong bytes.
+    if let Some(&(k, n)) = t.dropped.first() {
+        bail!(
+            "`{}` is missing {n} lines before trace line {k} (`! dropped`, docs/abi-spec.md §9), \
+             so reads may be missing too; capture again from the reset (wasmicon monitor --rtt)",
+            opts.log.display()
+        );
+    }
     if opts.touch {
         let reads = touch_reads(&t)?;
         if reads.is_empty() {
