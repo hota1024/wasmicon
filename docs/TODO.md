@@ -1116,6 +1116,9 @@ change.**
         (`0.1.0/esp32s3/trace`), so the CLI may read RTT with an installed release's ELF
         that is not the one flashed; it says which ELF it uses, and `--elf` names another.
         A local build could carry a mark of its own (docs/firmware-manager.md).
+        A `trace-uart` build names `.../trace` too, so neither the build ID nor the
+        `wasmicon id` line says which path a firmware's trace takes; marking it would
+        change the build ID format (docs/decisions.md A-15), an owner question.
         Before UART goes to the guest:
         reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3), and a receive path that
         survives the probe's stops: probe-rs stops the S3's core about 12 times a second
