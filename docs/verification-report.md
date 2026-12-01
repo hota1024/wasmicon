@@ -3048,3 +3048,32 @@ matches the host (30 lines, with its asset reads).
 - The `psram` and `lcd2` builds, where a read into PSRAM goes through the window (§33): unchanged
   in kind, but not run
 - What grows `main`'s frame by 3,408 B with `trace-rtt`
+
+## 63. The new flash reads on the ESP32-C5 and the ESP32-S3 `psram` build (2026-12-01)
+
+Question: §62 changed every flash read of the ESP ports but ran only the plain ESP32-S3 build. Do the
+C5 and the S3 `psram` build (whose reads into PSRAM go through the window) still boot, read their
+assets and trace as the host does, and where does the C5's stack peak?
+
+Boards: the Freenove ESP32-S3 of §59 and the ESP32-C5 of §58, both on USB at once (native ports only).
+Firmware at the commit of §62 (`5931eb6`). Captures with `deploy --monitor --rtt --port <board>`, which
+picks the probe behind that port (`ba6e999`); `verify/stack-peak.sh` with `PROBE_RS_PROBE` set. The
+UART0 builds were started with `espflash reset` and read 40 s later.
+
+| Board, build | App | Trace (RTT) | Stack used of painted |
+|---|---|---|---|
+| S3 `psram,trace-rtt,stack-stats` (`esp32s3-psram`) | assets-rs | match, 30 lines | 9,984 of 312,716 B |
+| | bench-rs | match, 12,028 lines | 9,056 B |
+| C5 `stack-stats` (UART0 trace) | bench-rs, lcd-demo-rs | (not captured) | 5,456 of 19,848 B |
+| | assets-rs | (not captured) | 6,356 B |
+| C5 `trace-rtt,stack-stats` | bench-rs | match, 12,028 lines | 8,792 of 19,844 B |
+| | lcd-demo-rs | **match, 14,352 lines** | 8,792 B |
+| | assets-rs | match, 30 lines | 9,668 B |
+
+No capture carried a `! dropped` mark. The C5's peaks follow the S3's of §62 within a few hundred
+bytes; its stack is 19,908 B, so 10,240 B are left in the worst case (`trace-rtt`, assets-rs).
+
+### What this measurement does not say
+
+- The ESP32-P4: not connected
+- The S3 `lcd2` build (the LCD-2 board was not connected); it shares the `psram` build's read path
