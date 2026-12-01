@@ -54,6 +54,9 @@ pub struct Options {
     /// `--ser`: the USB serial number of the Pico to write (`None` = the one
     /// picotool finds; it refuses when it finds several).
     pub ser: Option<String>,
+    /// `--rtt`: the firmware's ELF. `--monitor` then reads the trace over
+    /// RTT with probe-rs instead of UART0 (docs/decisions.md A-16).
+    pub rtt: Option<PathBuf>,
 }
 
 /// Everything decided before flashing. The only side effect is writing the
@@ -122,7 +125,9 @@ impl Mode {
         // A board with a shared port leaves the capture to the same tool
         // (docs/verification-report.md §10).
         let shared_port = matches!(flasher, Flasher::Espflash { .. });
-        let hand_off = opts.monitor && !opts.no_run && shared_port;
+        // Over RTT the capture is `monitor::run_rtt`, which resets by itself.
+        let rtt = opts.monitor && !opts.no_run && opts.rtt.is_some();
+        let hand_off = opts.monitor && !opts.no_run && shared_port && !rtt;
         Mode {
             // `--no-run` must not run the app either. `espflash write-bin`
             // does `--after hard-reset` by default, and `deploy` follows
@@ -130,7 +135,7 @@ impl Mode {
             // without this the app runs right after flashing while the output
             // says "runs on the next reset" (a lie). Nobody wants that before
             // attaching a probe or on a board wired to a motor.
-            keep_halted: hand_off || opts.no_run,
+            keep_halted: hand_off || rtt || opts.no_run,
             hand_off,
             shared_port,
         }
@@ -341,12 +346,16 @@ pub fn run(opts: &Options) -> Result<bool> {
     }
 
     let mode = Mode::of(opts, plan.slot.flasher);
+    // Refused before anything is flashed, like every other bad option.
+    if opts.rtt.is_some() {
+        monitor::rtt_chip(plan.board.name)?;
+    }
 
     // With `--monitor` on a board whose trace has its own port, open the port
     // and set the baud rate before anything is flashed: the app starts right
     // after the write (`picotool reboot`). Setting it while data flows mixes
     // up the lines (item 2 in the `monitor` module docs).
-    let session = if opts.monitor && !opts.no_run && !mode.shared_port {
+    let session = if opts.monitor && !opts.no_run && !mode.shared_port && opts.rtt.is_none() {
         let port = monitor::choose(&monitor::ports(), opts.port.as_deref())?;
         let s = monitor::open(&port, monitor::DEFAULT_BAUD)?;
         eprintln!("opened {} (before flashing)", s.port().display());
@@ -382,6 +391,22 @@ pub fn run(opts: &Options) -> Result<bool> {
     if opts.no_run {
         println!("-> written; the app runs on the next reset");
         return Ok(true);
+    }
+
+    if let (Some(elf), Flasher::Espflash { chip }) = (&opts.rtt, plan.slot.flasher) {
+        println!("-> resetting and capturing the trace over RTT:");
+        return monitor::run_rtt(
+            chip,
+            elf,
+            port.as_deref(),
+            &monitor::Options {
+                port: None,
+                baud: monitor::DEFAULT_BAUD,
+                out: opts.out.clone(),
+                idle: opts.idle,
+                timeout: opts.timeout,
+            },
+        );
     }
 
     // Only espflash hands off, so the chip name is there.

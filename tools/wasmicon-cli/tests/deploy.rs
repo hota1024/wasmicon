@@ -77,6 +77,7 @@ fn opts(path: PathBuf, board: Option<&str>) -> deploy::Options {
         idle: None,
         timeout: None,
         ser: None,
+        rtt: None,
     }
 }
 
@@ -334,6 +335,7 @@ fn mode_opts(no_run: bool, monitor: bool) -> deploy::Options {
         idle: None,
         timeout: None,
         ser: None,
+        rtt: None,
     }
 }
 
@@ -552,4 +554,25 @@ fn ser_is_refused_for_an_espflash_board() {
     let mut o = opts(app, Some("rp2350"));
     o.ser = Some("E66164084319392A".to_string());
     prepared(&o);
+}
+
+#[test]
+fn rtt_monitor_flashes_halted_and_does_not_hand_off() {
+    use wasmicon_port::profile::Flasher;
+    let mut o = mode_opts(false, true);
+    o.rtt = Some(PathBuf::from("fw.elf"));
+    let m = deploy::Mode::of(&o, Flasher::Espflash { chip: "esp32p4" });
+    // `run_rtt` resets and attaches; espflash must not run the app first.
+    assert!(m.keep_halted);
+    assert!(!m.hand_off);
+}
+
+#[test]
+fn rtt_chip_is_the_espflash_chip_and_refuses_the_pico_boards() {
+    use wasmicon_cli::monitor;
+    assert_eq!(monitor::rtt_chip("esp32s3-lcd2").unwrap(), "esp32s3");
+    assert_eq!(monitor::rtt_chip("esp32p4-psram").unwrap(), "esp32p4");
+    assert_eq!(monitor::rtt_chip("esp32c5").unwrap(), "esp32c5");
+    assert!(monitor::rtt_chip("rp2350").is_err());
+    assert!(monitor::rtt_chip("nope").is_err());
 }

@@ -534,6 +534,72 @@ pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Sta
     Ok(stats)
 }
 
+/// The probe-rs chip name for RTT on `board`: the ESP chips, whose
+/// USB-Serial-JTAG carries the probe (docs/decisions.md A-16).
+///
+/// # Errors
+/// When the board is unknown or has no RTT path yet.
+pub fn rtt_chip(board: &str) -> Result<&'static str> {
+    use wasmicon_port::profile::{self, Flasher};
+    let p = profile::by_name(board).with_context(|| format!("unknown board `{board}`"))?;
+    match p.slot.map(|s| s.flasher) {
+        Some(Flasher::Espflash { chip }) => Ok(chip),
+        _ => bail!(
+            "--rtt needs a board whose USB carries a debug probe (the ESP32 boards); \
+             `{board}` would need an SWD probe, which wasmicon does not drive yet"
+        ),
+    }
+}
+
+/// The `probe-rs attach` arguments that print the RTT trace as it comes:
+/// no timestamp or location, so the lines are the trace itself.
+#[must_use]
+pub fn probe_rs_attach_args(chip: &str, elf: &Path) -> Vec<String> {
+    vec![
+        "attach".to_string(),
+        "--chip".to_string(),
+        chip.to_string(),
+        "--no-timestamps".to_string(),
+        "--no-location".to_string(),
+        elf.to_string_lossy().into_owned(),
+    ]
+}
+
+/// Resets the board with `espflash reset` and captures the trace over RTT
+/// with `probe-rs attach` (docs/decisions.md A-16).
+///
+/// The reset comes first: attached before it, probe-rs would first print
+/// what the previous run left unread in the buffer. The firmware keeps the
+/// lines of the second before the probe arrives in its buffer, and marks
+/// any it had to drop (`! dropped`, docs/abi-spec.md §9). `elf` is the
+/// firmware's ELF: probe-rs finds the RTT control block through it.
+///
+/// # Errors
+/// When the reset fails, probe-rs cannot start, or writing fails.
+pub fn run_rtt(chip: &str, elf: &Path, port: Option<&Path>, opts: &Options) -> Result<bool> {
+    if !elf.is_file() {
+        bail!(
+            "--rtt needs the firmware's ELF, built with `trace-rtt`: `{}` is not a file",
+            elf.display()
+        );
+    }
+    let mut reset = Command::new("espflash");
+    reset.args(["reset", "--chip", chip]);
+    if let Some(dev) = port {
+        reset.arg("--port").arg(dev);
+    }
+    let status = reset
+        .status()
+        .context("cannot start espflash (run `wasmicon doctor` to see what is installed)")?;
+    if !status.success() {
+        bail!("espflash reset failed (see the output above)");
+    }
+    eprintln!("reset; attaching probe-rs to the {chip}");
+    let args = probe_rs_attach_args(chip, elf);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    capture_cmd("probe-rs", &args, opts)
+}
+
 /// Prints the capture result and returns whether the capture is usable.
 ///
 /// # Errors
