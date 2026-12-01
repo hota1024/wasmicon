@@ -32,6 +32,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use wasmicon_port::profile::Profile;
+
 use wasmicon_port::tier;
 
 /// Default baud rate: UART0's in every port.
@@ -550,7 +552,7 @@ pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Sta
 /// is still running after a few seconds.
 ///
 /// A kill skips the tool's own clean-up. probe-rs then leaves the chip's
-/// debug module active, so a `trace-rtt` firmware keeps seeing a debugger
+/// debug module active, so an RTT-trace firmware keeps seeing a debugger
 /// and waits for a reader that is gone, even across `espflash reset`
 /// (docs/verification-report.md §57).
 fn stop(child: &mut std::process::Child) {
@@ -639,23 +641,32 @@ pub struct RttTarget {
     pub probe: String,
 }
 
-/// Settles an RTT capture: the ELF exists, one port is chosen, and it is an
-/// ESP chip's USB-Serial-JTAG with its probe behind it. `deploy` calls this
-/// before flashing, so a wrong `--rtt` or `--port` stops before the board is
-/// left halted in its bootloader.
+/// Settles an RTT capture: one port is chosen, it is an ESP chip's
+/// USB-Serial-JTAG with its probe behind it, and the firmware's ELF is
+/// known: `elf`, or the installed build that the board names
+/// (`board_elf`). `deploy` calls this before flashing, so a wrong `--elf` or
+/// `--port` stops before the board is left halted in its bootloader.
 ///
 /// A USB-serial bridge such as the CH343 is refused: espflash's reset
 /// through it may never return (docs/verification-report.md §10), and with
 /// no probe behind the port probe-rs could attach to another board.
 ///
 /// # Errors
-/// When the ELF is not a file, no single port can be chosen, or the port is
-/// not a USB-Serial-JTAG with a serial number.
-pub fn rtt_target(chip: &'static str, elf: &Path, port: Option<&Path>) -> Result<RttTarget> {
-    if !elf.is_file() {
+/// When the board has no RTT path, `elf` is not a file, no single port can be
+/// chosen, the port is not a USB-Serial-JTAG with a serial number, or no ELF
+/// can be found for the firmware on the board.
+pub fn rtt_target(
+    board: &'static Profile,
+    elf: Option<&Path>,
+    port: Option<&Path>,
+) -> Result<RttTarget> {
+    let chip = rtt_chip(board.name)?;
+    if let Some(e) = elf
+        && !e.is_file()
+    {
         bail!(
-            "--rtt needs the firmware's ELF, built with `trace-rtt`: `{}` is not a file",
-            elf.display()
+            "--elf needs the firmware's ELF, as flashed: `{}` is not a file",
+            e.display()
         );
     }
     // One port for both tools: espflash resets through it, and the probe
@@ -667,26 +678,48 @@ pub fn rtt_target(chip: &'static str, elf: &Path, port: Option<&Path>) -> Result
         None => choose(&all, None)?,
     };
     let Some(info) = all.iter().find(|p| p.path == dev) else {
-        bail!(
-            "--rtt: `{}` is not a serial port on this machine",
-            dev.display()
-        );
+        bail!("`{}` is not a serial port on this machine", dev.display());
     };
     let Some(probe) = probe_selector(info) else {
         bail!(
-            "--rtt needs the board's own USB port (USB-Serial-JTAG, {:04x}:{:04x}), \
-             which carries the probe;\n  `{}` is not one. Pass that port with --port",
+            "the RTT trace needs the board's own USB port (USB-Serial-JTAG, {:04x}:{:04x}), \
+             which carries the probe;\n  `{}` is not one. Pass that port with --port, or \
+             capture UART0 with --uart",
             ESP_USB_JTAG.0,
             ESP_USB_JTAG.1,
             info.describe()
         );
     };
+    let elf = match elf {
+        Some(e) => e.to_path_buf(),
+        None => board_elf(board, &dev)?,
+    };
     Ok(RttTarget {
         chip,
-        elf: elf.to_path_buf(),
+        elf,
         port: dev,
         probe,
     })
+}
+
+/// The ELF of the firmware on the board: its build ID, read in the flasher
+/// session (`fw current`), and that build as installed on this machine
+/// (`fw install`, docs/decisions.md A-15). The ESP release file is the ELF.
+///
+/// # Errors
+/// When the build ID cannot be read, or that build is not installed.
+fn board_elf(board: &'static Profile, port: &Path) -> Result<PathBuf> {
+    let hint = "the RTT trace needs the firmware's ELF, to find its RTT control block: \
+                pass --elf <file>, or flash an installed build with `wasmicon fw flash`; \
+                a firmware built with `trace-uart` is read with --uart";
+    let id = crate::fw::current::read(&crate::fw::current::Current {
+        board,
+        port: Some(port.to_path_buf()),
+        ser: None,
+    })
+    .context(hint)?;
+    eprintln!("the board runs {id}");
+    crate::fw::installed_elf(&id).context(hint)
 }
 
 /// Resets the board with `espflash reset` and captures over RTT with
@@ -743,11 +776,14 @@ pub fn report(stats: &Stats, source: Source) -> Result<bool> {
         match source {
             Source::Uart => eprintln!(
                 "  no trace line at all. Suspect one of: wrong baud rate (everything is noise),\n  \
-                 wrong port, board not reset, or firmware flashed with the trace feature off"
+                 wrong port, board not reset, or firmware flashed with the trace feature off.\n  \
+                 An ESP firmware sends its trace over RTT unless built with `trace-uart`:\n  \
+                 wasmicon monitor --board <board>"
             ),
             Source::Rtt => eprintln!(
                 "  no trace line at all. Suspect one of: an ELF that is not the flashed firmware,\n  \
-                 a firmware built without `trace-rtt`, or a board that did not boot"
+                 a firmware built without `trace` or with `trace-uart` (read with --uart),\n  \
+                 or a board that did not boot"
             ),
         }
         return Ok(false);

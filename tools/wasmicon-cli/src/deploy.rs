@@ -54,9 +54,12 @@ pub struct Options {
     /// `--ser`: the USB serial number of the Pico to write (`None` = the one
     /// picotool finds; it refuses when it finds several).
     pub ser: Option<String>,
-    /// `--rtt`: the firmware's ELF. `--monitor` then reads the trace over
-    /// RTT with probe-rs instead of UART0 (docs/decisions.md A-16).
-    pub rtt: Option<PathBuf>,
+    /// `--elf`: the firmware's ELF for the RTT capture of an ESP32 board
+    /// (`None` = the installed build the board names, `fw current`).
+    pub elf: Option<PathBuf>,
+    /// `--uart`: capture UART0 on an ESP32 board instead of RTT (a firmware
+    /// built with `trace-uart`).
+    pub uart: bool,
 }
 
 /// Everything decided before flashing. The only side effect is writing the
@@ -116,6 +119,9 @@ pub struct Mode {
     pub hand_off: bool,
     /// Flashing and the trace share one serial port.
     pub shared_port: bool,
+    /// Capture the trace over RTT (`monitor::run_rtt`), the default for an
+    /// ESP32 board (docs/decisions.md A-16).
+    pub rtt: bool,
 }
 
 impl Mode {
@@ -125,9 +131,12 @@ impl Mode {
         // A board with a shared port leaves the capture to the same tool
         // (docs/verification-report.md §10).
         let shared_port = matches!(flasher, Flasher::Espflash { .. });
-        // Over RTT the capture is `monitor::run_rtt`, which resets by itself.
-        let rtt = opts.monitor && !opts.no_run && opts.rtt.is_some();
-        let hand_off = opts.monitor && !opts.no_run && shared_port && !rtt;
+        // An ESP32 board traces over RTT (docs/decisions.md A-16), captured
+        // by `monitor::run_rtt`, which resets by itself; `--uart` hands the
+        // UART0 capture to espflash as before.
+        let capture = opts.monitor && !opts.no_run;
+        let rtt = capture && shared_port && !opts.uart;
+        let hand_off = capture && shared_port && opts.uart;
         Mode {
             // `--no-run` must not run the app either. `espflash write-bin`
             // does `--after hard-reset` by default, and `deploy` follows
@@ -138,6 +147,7 @@ impl Mode {
             keep_halted: hand_off || rtt || opts.no_run,
             hand_off,
             shared_port,
+            rtt,
         }
     }
 }
@@ -347,21 +357,29 @@ pub fn run(opts: &Options) -> Result<bool> {
 
     let mode = Mode::of(opts, plan.slot.flasher);
     // Settled before anything is flashed, like every other bad option: the
-    // app is flashed halted for `--rtt`, so a failure after the write would
-    // leave the board parked in its bootloader.
-    let rtt = match &opts.rtt {
-        Some(elf) if opts.monitor && !opts.no_run => {
-            let chip = monitor::rtt_chip(plan.board.name)?;
-            Some(monitor::rtt_target(chip, elf, opts.port.as_deref())?)
+    // app is flashed halted for the RTT capture, so a failure after the
+    // write would leave the board parked in its bootloader.
+    let rtt = if mode.rtt {
+        Some(monitor::rtt_target(
+            plan.board,
+            opts.elf.as_deref(),
+            opts.port.as_deref(),
+        )?)
+    } else {
+        if opts.elf.is_some() {
+            bail!("--elf is for the RTT capture of an ESP32 board (--monitor without --uart)");
         }
-        _ => None,
+        if opts.uart && !mode.shared_port {
+            bail!("--uart is for an ESP32 board; a Pico's trace is always on UART0");
+        }
+        None
     };
 
     // With `--monitor` on a board whose trace has its own port, open the port
     // and set the baud rate before anything is flashed: the app starts right
     // after the write (`picotool reboot`). Setting it while data flows mixes
     // up the lines (item 2 in the `monitor` module docs).
-    let session = if opts.monitor && !opts.no_run && !mode.shared_port && opts.rtt.is_none() {
+    let session = if opts.monitor && !opts.no_run && !mode.shared_port {
         let port = monitor::choose(&monitor::ports(), opts.port.as_deref())?;
         let s = monitor::open(&port, monitor::DEFAULT_BAUD)?;
         eprintln!("opened {} (before flashing)", s.port().display());
@@ -374,7 +392,7 @@ pub fn run(opts: &Options) -> Result<bool> {
     // espflash picks a port on each call (and asks, on a terminal), so pick
     // it once here.
     let port = match (opts.port.clone(), plan.writes.len(), plan.slot.flasher) {
-        // `--rtt` flashes through the port it resets and reads through.
+        // The RTT capture flashes through the port it resets and reads through.
         _ if rtt.is_some() => rtt.as_ref().map(|t| t.port.clone()),
         (None, 2.., Flasher::Espflash { .. }) => Some(
             monitor::choose(&monitor::ports(), None)
@@ -460,7 +478,15 @@ pub fn run(opts: &Options) -> Result<bool> {
     // `picotool reboot` runs it).
     let Some(session) = session else {
         println!("-> running. To capture the trace:");
-        println!("    wasmicon monitor -o app.log   # then reset the board");
+        if mode.shared_port {
+            // An ESP32 board traces over RTT (docs/decisions.md A-16).
+            println!(
+                "    wasmicon monitor --board {} -o app.log   # resets the board",
+                plan.board.name
+            );
+        } else {
+            println!("    wasmicon monitor -o app.log   # then reset the board");
+        }
         println!("  next time, deploy --monitor does both in one step");
         return Ok(true);
     };

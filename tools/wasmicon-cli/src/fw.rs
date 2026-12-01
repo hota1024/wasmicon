@@ -378,6 +378,26 @@ pub struct Flash {
     pub ser: Option<String>,
 }
 
+/// The file of an installed build (`fw install`), checked against its
+/// manifest. On the ESP chips it is the firmware's ELF, which the RTT
+/// capture reads the control block's address from.
+///
+/// # Errors
+/// When `id` is not a build ID, the build is not installed, or its file
+/// differs from the manifest.
+pub fn installed_elf(id: &str) -> Result<PathBuf> {
+    let (version, p, _) = parse_id(id)?;
+    let not_installed = || {
+        format!(
+            "{id} is not installed; run `wasmicon fw install {version} --board {}`",
+            p.name
+        )
+    };
+    let m = store::manifest(&version)?.with_context(not_installed)?;
+    let b = m.find(id).with_context(not_installed)?;
+    store::installed(&version, b)?.with_context(not_installed)
+}
+
 /// Flashes an installed build: the only command that writes firmware
 /// (docs/decisions.md A-15). The file is checked against its manifest and,
 /// on the ESP chips, against the app slot first.
@@ -386,16 +406,8 @@ pub struct Flash {
 /// When the build is not installed or does not match, does not fit, or the
 /// flasher cannot be started. A flasher that runs and fails is `Ok(false)`.
 pub fn flash(opts: &Flash) -> Result<bool> {
-    let (version, p, _) = parse_id(&opts.id)?;
-    let not_installed = || {
-        format!(
-            "{} is not installed; run `wasmicon fw install {version} --board {}`",
-            opts.id, p.name
-        )
-    };
-    let m = store::manifest(&version)?.with_context(not_installed)?;
-    let b = m.find(&opts.id).with_context(not_installed)?;
-    let elf = store::installed(&version, b)?.with_context(not_installed)?;
+    let (_, p, _) = parse_id(&opts.id)?;
+    let elf = installed_elf(&opts.id)?;
     let Some(slot) = p.slot else {
         bail!("{} has no firmware", p.name);
     };
@@ -426,7 +438,12 @@ pub fn flash(opts: &Flash) -> Result<bool> {
             ("picotool", args)
         }
     };
-    println!("-> flashing {} ({})", opts.id, b.entry.file);
+    println!(
+        "-> flashing {} ({})",
+        opts.id,
+        elf.file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    );
     if matches!(slot.flasher, Flasher::Picotool) {
         // docs/TODO.md §8, stage (2).
         println!(
