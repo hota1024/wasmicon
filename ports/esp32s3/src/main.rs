@@ -111,8 +111,17 @@ static mut SCRATCH: [u8; PROFILE.scratch] = [0; PROFILE.scratch];
 /// would be too small.
 const MCU_CONFIG: Config = PROFILE.config;
 
-/// Output to UART0.
-struct SerialPort<'a>(Uart<'a, esp_hal::Blocking>);
+/// Output to UART0, and with `trace-rtt` the trace to an RTT up channel.
+struct SerialPort<'a> {
+    uart: Uart<'a, esp_hal::Blocking>,
+    #[cfg(feature = "trace-rtt")]
+    rtt: rtt_target::UpChannel,
+}
+
+/// Size of the RTT up channel that carries the trace. DRAM is nearly full on
+/// this port; a trace line is at most 160 bytes, so this holds a few dozen.
+#[cfg(feature = "trace-rtt")]
+const RTT_TRACE_LEN: usize = 4096;
 
 impl SerialPort<'_> {
     /// Writes everything. `Uart::write` only queues what fits in the 128-byte
@@ -122,7 +131,7 @@ impl SerialPort<'_> {
     fn write_all(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         while !rest.is_empty() {
-            match self.0.write(rest) {
+            match self.uart.write(rest) {
                 Ok(n) if n > 0 => rest = &rest[n..],
                 // An error or 0 bytes: give up. There is nowhere to report a
                 // serial failure.
@@ -133,10 +142,20 @@ impl SerialPort<'_> {
 }
 
 impl Serial for SerialPort<'_> {
-    /// UART0 carries every kind of line.
-    fn write_line(&mut self, _kind: LineKind, parts: &[&[u8]]) {
+    /// UART0 carries every kind of line, except the trace with `trace-rtt`.
+    /// The RTT channel blocks while full, so no trace line is dropped while a
+    /// probe reads; without a probe the firmware stops once it fills.
+    fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
+        #[cfg(feature = "trace-rtt")]
+        if kind == LineKind::Trace {
+            write_parts(parts, |b| {
+                self.rtt.write(b);
+            });
+            return;
+        }
+        let _ = kind;
         write_parts(parts, |b| self.write_all(b));
-        let _ = self.0.flush();
+        let _ = self.uart.flush();
     }
 }
 
@@ -153,7 +172,21 @@ fn main() -> ! {
         .unwrap()
         .with_tx(p.GPIO43)
         .with_rx(p.GPIO44);
-    let mut serial = SerialPort(uart);
+    let mut serial = SerialPort {
+        uart,
+        #[cfg(feature = "trace-rtt")]
+        rtt: rtt_target::rtt_init! {
+            up: {
+                0: {
+                    size: RTT_TRACE_LEN,
+                    mode: rtt_target::ChannelMode::BlockIfFull,
+                    name: "trace"
+                }
+            }
+        }
+        .up
+        .0,
+    };
     serial.write_line(LineKind::Firmware, &[b"wasmicon ", PROFILE.name.as_bytes()]);
     // Identify this firmware in one line (docs/app-workflow.md §3.8): version,
     // git, ABI and configuration, so a captured trace records which build
