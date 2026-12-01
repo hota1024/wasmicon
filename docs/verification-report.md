@@ -3077,3 +3077,29 @@ bytes; its stack is 19,908 B, so 10,240 B are left in the worst case (`trace-rtt
 
 - The ESP32-P4: not connected
 - The S3 `lcd2` build (the LCD-2 board was not connected); it shares the `psram` build's read path
+
+## 64. The new flash reads on the ESP32-P4 (Tab5) (2026-12-01)
+
+Question: the last board of §62's change: does the P4 port still boot, read its assets and trace as the
+host does, and where does its stack peak?
+
+Board: the Tab5 of §55, on USB with the S3 and the C5 of §63 (`--port` and `PROBE_RS_PROBE` name it).
+Firmware: `ports/esp32p4` with `stack-stats`, and with `stack-stats,trace-rtt`, at `a517d8e`. Method as
+in §63 (UART0 builds read 45 s after `espflash reset`).
+
+| App | UART0 trace: used of 67,372 B painted | `trace-rtt`: trace over RTT | `trace-rtt`: used of 63,220 B painted |
+|---|---|---|---|
+| bench-rs | 5,920 B | match, 12,028 lines | 9,752 B |
+| lcd-demo-rs | 5,920 B | **match, 14,352 lines** | 9,752 B |
+| assets-rs | 6,804 B | match, 30 lines | 10,116 B |
+| display-demo-rs (the Tab5's panel) | 6,588 B | match, 4,494 lines | 9,900 B |
+
+No capture carried a `! dropped` mark. The peaks sit within 500 B of the S3's and the C5's (§62, §63);
+the P4's stack (63,284 B with `trace-rtt`) is far larger than any of them.
+
+So the reads of §62 hold on all three ESP ports: every board booted every app from its slot, the
+assets apps read their assets, and the RTT traces match the host.
+
+### What this measurement does not say
+
+- The `psram` build of the P4 port

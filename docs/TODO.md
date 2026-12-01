@@ -1110,7 +1110,8 @@ change.**
         (docs/abi-spec.md §9), and `trace-rtt` becomes the ESP default once the mark, the
         CLI's RTT capture, the C5 and the S3 on hardware hold. Done: the mark and the CLI
         (§57), the C5 (§58), the S3 (§59). All four hold; the switch of the default is
-        the next step. Before UART goes to the guest:
+        the next step. The stack it costs is measured on all three ports (§62-§64): the
+        worst peak with `trace-rtt` is about 10 KB. Before UART goes to the guest:
         how long a probe read stops the core, and reserving the USB pins (GPIO19 / GPIO20
         on the ESP32-S3)
 
