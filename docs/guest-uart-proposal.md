@@ -128,7 +128,8 @@ byte at a time with a timeout, or reads a fixed header first. §6 item 2 asks wh
 docs/abi-spec.md §9 writes a `list<u8>` of more than 32 bytes as 16 bytes plus a CRC-32. A read
 folded like that cannot be replayed from the trace. `touch.panel.read` has the same limit and
 caps itself at 32 bytes for this reason (docs/device-layer.md §11.5). The cap costs host calls:
-at 921600 baud a guest that keeps up makes about 2,900 reads a second. §6 item 3 offers the
+at 921600 baud a guest that keeps up makes about 2,900 reads a second. What that costs the
+interpreter was not measured. In a `trace` build the trace is the tighter bound anyway (§5.5). §6 item 3 offers the
 other choice, a trace format change that writes UART reads in full.
 
 ## 3. Lowering, traces and replay
@@ -157,7 +158,10 @@ other choice, a trace format change that writes UART reads in full.
   (docs/decisions.md A-10). A firmware built before it refuses an app that imports it at
   instantiate (link error, docs/abi-spec.md §3.1); a newer firmware without a guest UART (the
   RP2040 at first) links it and returns `unsupported` from `open`, as it does for SPI today.
-- `wasmicon-gen` gains nothing new: every type here is already lowered for `i2c` / `spi`.
+- `wasmicon-gen` gains nothing new: every type here is already lowered for `i2c` / `spi`. The
+  draft of §2, added to a copy of `wit/`, parses with `wasm-tools component wit`, and
+  `tools/wit2sig.py` gives the signatures of the table above (`iiiii:i`, `iii:i`, `i:i`,
+  `iiiiii:i`, `i:`).
 
 ### 3.2 Trace lines (docs/abi-spec.md §9)
 
@@ -197,7 +201,7 @@ session:
   is not the requested `len` gives `io` and is not consumed, as a short I2C response is.
   When the file runs out every read is `timeout`. Writes are discarded.
 - **Without a replay file the host mock is a loopback**: what the guest writes to index 1 comes
-  back on its RX. A loopback app then traces the same on the host as on a board with a TX-RX
+  back on its RX, into a 4096-byte buffer that overruns like a board's (§6 item 7). A loopback app then traces the same on the host as on a board with a TX-RX
   jumper, with no recorded input, and CI can run it.
 - Timing: the replay records outcomes, not arrival times. A board read that timed out replays
   as `timeout` on the host, whatever the host's clock says. The host never waits for
@@ -249,8 +253,9 @@ rx = 18
   reserved on the Pico 2 W), with the RP2350-only UART-aux function adding TX at GP6/10/22/26
   and RX at GP7/11/27 (rp235x-hal 0.4.0 `src/uart/pins.rs`). Whether to accept the aux pins is
   §6 item 5. The RP2040 has only the first set (rp2040-hal 0.12.0 `src/uart/pins.rs`).
-- Suggested wiring for the loopback app (§7): ESP32-S3 GPIO17/18 (ESP-IDF's UART1 defaults on
-  this chip, free on the Freenove board), ESP32-C5 GPIO1/0 (free when the app has no LCD),
+- Suggested wiring for the loopback app (§7): ESP32-S3 GPIO17/18 (not used by the evaluation
+  wiring of docs/abi-spec.md §8 and not reserved; whether the Freenove board wires them to
+  anything was not checked), ESP32-C5 GPIO1/0 (free when the app has no LCD),
   Pico 2 W GP8/GP9. The ESP32-P4 pins must come from what the Tab5 brings out unused; this
   proposal did not settle which.
 
@@ -297,7 +302,7 @@ Sources:
   = 128, the DMA channel / UHCI0 pairs, `with_uhci_dma_engine` = AHB GDMA) and
   `src/_build_script_utils.rs` (`uhci_driver_supported` and only `soc_has_uhci0` for all three;
   UART0-2 on the S3, UART0-1 on the C5, UART0-4 on the P4). The driver is esp-hal 1.2.2 (and
-  1.2.1, identical) `src/uart/uhci.rs` (`Uhci::new(uart, UHCI0, channel)`, `UhciRx::read`,
+  1.2.1, whose `uhci.rs` and `DmaRxStreamBuf` are identical) `src/uart/uhci.rs` (`Uhci::new(uart, UHCI0, channel)`, `UhciRx::read`,
   `RxConfig::chunk_limit` at most 4095, idle and length EOF in what the crate calls `TxConfig`,
   "TODO add support for PDMA and multiple UHCI"); the stream buffer is
   `src/dma/buffers/mod.rs` (`DmaRxStreamBuf`); interrupts are `src/uart/mod.rs`
@@ -306,7 +311,7 @@ Sources:
   (`ReadTarget`, `EndlessReadTarget` for the UART reader), `src/dma/mod.rs` (the crate's ring
   buffers need two channels; it does not wrap `RING_SIZE` for one); rp235x-pac 0.2.0
   `src/inner/dma/ch/ch_trans_count.rs` (`MODE`, `ENDLESS = 15`) and `ch_ctrl_trig.rs`
-  (`RING_SIZE`, 2 to 32768 bytes); rp2040-pac 0.6.0 `src/dma/ch/ch_trans_count.rs` (no `MODE`).
+  (`RING_SIZE`, 2 to 32768 bytes; the count is 28 bits, `COUNT` bits 0:27); rp2040-pac 0.6.0 `src/dma/ch/ch_trans_count.rs` (no `MODE`).
   Neither PAC has a debug-pause bit for DMA; only the timers have `DBGPAUSE`.
 
 ### 5.3 Proposed path: a DMA ring polled by the port, on every chip
@@ -325,8 +330,11 @@ One path for every board, with no interrupt handler:
   detect an overrun: a ring DMA overwrites unread bytes without telling anyone. The RP2040 does
   the same with its 32-bit count (about 13 hours at 921600).
 - **Errors**: the ESP ports poll the UART's raw FIFO-overflow, parity and framing status and the
-  DMA's descriptor-empty status; the RP ports poll `UARTRSR` (the DMA reads only the 8 data bits
-  of `UARTDR`, so the per-byte error bits are lost). Any of them sets the latch that the next
+  DMA's descriptor-empty status; the RP ports poll the raw interrupt status `UARTRIS` (overrun,
+  break, parity and framing bits, sticky until cleared through `UARTICR`), with no interrupt
+  enabled. `UARTRSR` would not do: its framing and parity bits describe only the character at
+  the top of the FIFO (rp235x-pac 0.2.0 `src/inner/uart0/uartrsr.rs`), and the DMA reads only the
+  8 data bits of `UARTDR`. Any of them sets the latch that the next
   `read` reports as `io` (§2).
 
 Rejected:
@@ -368,6 +376,16 @@ falls back to the FIFO column.
 | P4 attach (15 ms) | **lost** | **lost** | kept | kept |
 | Guest not reading for T | lost past 11 ms / 1.4 ms (RP: 2.8 / 0.35 ms) | as left | kept while T < 356 ms | kept while T < 44 ms |
 | RTT trace waiting (up to 1 s) | **lost** | **lost** | **lost** past 356 ms | **lost** past 44 ms |
+| Continuous receive in a `trace` build | bounded by the trace rate (below) | as left | as left | as left |
+
+**In a `trace` build the trace, not the ring, bounds continuous receive.** A 32-byte read traces
+as about 140 bytes (the `>` line and `< 0 [len=32 data=0x...]`), about 4.4 times the bytes
+received. At 115200 baud (11.5 KB/s received) that is about 50 KB/s of trace, level with the
+P4's RTT rate of about 55 KB/s (docs/decisions.md A-16) and about half of UART0 at 921600. At
+921600 baud it is about 400 KB/s, above every trace path. A trace that waits for room stalls the
+guest, the ring fills, and the next read is `io`. So a guest that receives continuously above
+roughly 115200 baud runs in a `notrace` build; in a `trace` build it holds only for bursts that
+fit the ring.
 
 Two further limits of the ESP path:
 
@@ -407,8 +425,9 @@ Stage 0 of §7 measures these on hardware before anything is committed.
    it when an app needs it, accepting that its traces compare only through replay.
 3. **Read size and the trace.** Cap a read at 32 bytes so the trace carries every byte (§2.2),
    or let a read be larger and change docs/abi-spec.md §9 to write UART reads in full? *Recommended:
-   the 32-byte cap.* No trace-format change, the same rule as `touch`, and about 2,900 calls a
-   second at 921600 baud is affordable.
+   the 32-byte cap.* No trace-format change and the same rule as `touch`. About 2,900 calls a
+   second at 921600 baud matter only in a `notrace` build (a `trace` build cannot carry that
+   rate either way, §5.5), and their cost is unmeasured; stage 3 measures it.
 4. **One guest UART per board, index 1.** Index 0 `busy`, everything else `unsupported`, even
    where the chip has more (S3 UART2, P4 UART2-4)? *Recommended: yes.* One UHCI per chip means a
    second UART would receive by FIFO only.
@@ -417,12 +436,19 @@ Stage 0 of §7 measures these on hardware before anything is committed.
    And on the RP2350, accept the UART-aux pins? *Recommended: yes to the table with no default;
    no aux pins in v0.1* (the RP2040 has none, and one rule for both Pico boards is simpler).
 6. **Receive path.** A DMA ring polled by the port, no interrupt, on every chip (§5.3)?
-   *Recommended: yes,* subject to stage 0 showing the DMA runs during a probe halt. If it does
-   not, the fallback is the same design with a note that a guest UART above 115200 baud needs
-   the probe detached (or the C5, which the probe does not stop).
+   *Recommended: yes,* subject to stage 0. If the DMA stops during a probe halt, the design
+   stays and the documentation says that a guest UART above 115200 baud needs the probe
+   detached (or the C5, which the probe does not stop). If UHCI does not close a descriptor when
+   the line goes idle, a short message stays invisible until 128 bytes arrive; the fallbacks are
+   to read the channel's progress from the GDMA registers (esp-hal does not expose it; unverified)
+   or to drop DMA on the ESP chips and poll the FIFO, losing bytes at every probe stop at 921600.
 7. **Buffer size.** 4 KiB per board, in `dram2` on the S3 / C5? *Recommended: yes.* It covers
    every probe stop and the C5 / P4 attach at 921600 and every attach at 115200; only the S3
-   attach at 921600 (19.4 KB) overruns it.
+   attach at 921600 (19.4 KB) overruns it. The size is guest-visible (it decides when `io`
+   comes), so the WIT doc states a guaranteed minimum: 4096 bytes, or 32 bursts separated by an
+   idle line, whichever fills first (the ESP limit; the RP ring is byte-exact). The host mock
+   models 4096 bytes and returns `io` past them, so a loopback test that overruns fails on the
+   host too.
 8. **Loss reporting.** The existing `io`, once, with the buffer discarded, or a new error case
    such as `overrun`? *Recommended: `io`.* A new case changes `error-code`, every binding, and
    tells the guest nothing it can act on differently.
@@ -457,9 +483,14 @@ Verification on each board, with a jumper from the UART1 TX pin to its RX pin:
   `trace-rtt` build with probe-rs polling RTT for the whole run, (c) in a `trace-rtt` build with
   probe-rs attaching in the middle of the 1,024-byte transfer. Pass for (a) and (b): identical traces. For (c) the expected result follows the table
   of §5.5 and stage 0; an `io` is acceptable where the table says lost, a wrong byte never is.
-- **External sender.** With the jumper removed, a CP2102N on the Mac streams a known pattern with a running CRC into RX
-  at 115200 and 921600 for 60 s, while probe-rs polls; the guest checks the CRC per block and logs
-  each `io`. This is the only test of a continuous stream during core stops (a loopback guest
-  cannot send while it is halted).
-- **Host replay.** `wasmicon trace replay --uart` on the board trace of the external-sender run,
-  then `wasmicon run --uart-replay` on the host: the traces match.
+- **External sender.** With the jumper removed, a CP2102N on the Mac streams a known pattern with
+  a running CRC into RX at 115200 and 921600 for 60 s, while probe-rs polls; the guest checks the
+  CRC per block, counts each `io`, and logs one verdict a second. This is the only test of a
+  continuous stream during core stops (a loopback guest cannot send while it is halted). The
+  trace's own back-pressure (§5.5) must not mix with the probe stops, yet a build without the
+  trace has no RTT for probe-rs to poll (`trace-rtt` implies `trace` in the port's `Cargo.toml`).
+  So the run uses a `trace-rtt` build with a measurement-only firmware option, made in stage 0,
+  that leaves `uart.port.read` out of the trace.
+- **Host replay.** The external sender at 9600 baud in a `trace` build, a rate every trace path
+  carries; `wasmicon trace replay --uart` on that trace, then `wasmicon run --uart-replay` on the
+  host: the traces match.
