@@ -521,8 +521,7 @@ pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Sta
         Ok(Some(status)) => !status.success(),
         // Still alive = the capture ended, so stop it.
         Ok(None) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             false
         }
         Err(_) => false,
@@ -532,6 +531,31 @@ pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Sta
     }
 
     Ok(stats)
+}
+
+/// Stops a capture tool: SIGINT first, as Ctrl-C would, then a kill if it
+/// is still running after a few seconds.
+///
+/// A kill skips the tool's own clean-up. probe-rs then leaves the chip's
+/// debug module active, so a `trace-rtt` firmware keeps seeing a debugger
+/// and waits for a reader that is gone, even across `espflash reset`
+/// (docs/verification-report.md §57).
+fn stop(child: &mut std::process::Child) {
+    let interrupted = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .is_ok_and(|s| s.success());
+    if interrupted {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// The probe-rs chip name for RTT on `board`: the ESP chips, whose
