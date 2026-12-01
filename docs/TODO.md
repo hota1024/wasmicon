@@ -1112,8 +1112,10 @@ change.**
         (§57), the C5 (§58), the S3 (§59). All four hold; the switch of the default is
         the next step. The stack it costs is measured on all three ports (§62-§64): the
         worst peak with `trace-rtt` is about 10 KB. Before UART goes to the guest:
-        how long a probe read stops the core, and reserving the USB pins (GPIO19 / GPIO20
-        on the ESP32-S3)
+        reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3), and a receive path that
+        survives the probe's stops: probe-rs stops the S3's core about 12 times a second
+        for up to 1.9 ms and the P4's for 6-9 ms, the C5's not at all, and attaching stops
+        every chip once for 15-210 ms (docs/verification-report.md §66)
 
 ### Implementation (stages: docs/app-workflow.md §5)
 

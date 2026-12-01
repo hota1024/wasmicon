@@ -3103,3 +3103,53 @@ assets apps read their assets, and the RTT traces match the host.
 ### What this measurement does not say
 
 - The `psram` build of the P4 port
+
+## 65. The new flash reads on the ESP32-P4 `psram` build (2026-12-01)
+
+Question: the one P4 build §64 left out: does `ports/esp32p4 --features psram` (the `esp32p4-psram`
+profile, arena in PSRAM) boot, read its assets and trace as the host does with the reads of §62?
+
+Board: the Tab5 of §64. Firmware: `ports/esp32p4 --features psram,trace-rtt,stack-stats` at `74593ac`.
+Assets written with `wasmicon assets write --board esp32p4-psram`. Method as in §64.
+
+| App | Trace over RTT | Stack used of 362,228 B painted |
+|---|---|---|
+| bench-rs | match, 12,028 lines | 9,656 B |
+| lcd-demo-rs | match, 14,352 lines | 9,656 B |
+| assets-rs | match, 30 lines | 10,020 B |
+| display-demo-rs | match, 4,494 lines | 9,804 B |
+
+No capture carried a `! dropped` mark.
+
+## 66. How long a probe's RTT reads stop the core (2026-12-01)
+
+Question: a guest that receives on UART while the trace runs over RTT loses bytes if the core stops for
+longer than the UART's receive FIFO lasts. How long, and how often, does a probe polling RTT stop each
+chip's core?
+
+Guest: a throwaway app (1,792 B, not committed) that calls `time.now-us` in a tight loop and logs, once a
+second, the loop count, the longest gap between two reads and how many gaps passed 50, 200 and 1,000 us.
+`time` is not traced, so only the one `log` a second goes to RTT. Firmware: each port with `trace-rtt`
+at `74593ac`. The board was started with `espflash reset`; `probe-rs attach` came 10 s later and read
+for 34 s (window 10 holds the attach).
+
+| Board | No probe: longest gap | Attach (window 10): longest gap | Probe polling: gaps over 200 us a second, longest | Reads a second, no probe → polling |
+|---|---|---|---|---|
+| ESP32-S3 (Xtensa) | 21 us | 209,678 us | 11-12, 1.05-1.90 ms | 48,633 → 48,175-48,367 (-0.6 %) |
+| ESP32-C5 (RISC-V) | 30 us | 29,710 us | **0**, 30 us | 33,671-33,928, unchanged |
+| ESP32-P4 (RISC-V) | 38 us | 14,660 us | 12-13, 6.0-9.0 ms (every one over 1 ms) | 26,712-26,757 → 25,188-25,372 (-5 %) |
+
+So probe-rs stops the core about a dozen times a second on the S3 (up to 1.9 ms each) and on the P4 (6
+to 9 ms each), and not at all on the C5, where its reads go around the core; attaching stops every chip
+once, for 15 to 210 ms. This matches the compute cost of §54, §55 and §58.
+
+For a guest UART on the S3 or the P4 this means: at 115,200 baud a 128-byte receive FIFO fills in about
+11 ms, so the P4's 9 ms stops come close; at 921,600 baud it fills in 1.4 ms, so both chips' stops
+overrun it unless the UART is read by DMA or an interrupt that the stop does not hold up. The attach
+stop overruns any FIFO.
+
+### What this measurement does not say
+
+- Whether interrupts run during these stops (a halted core runs none), so whether an interrupt-driven
+  UART loses bytes too; only the guest's view of time was measured
+- Whether a lower probe-rs poll rate or another probe changes the stops
