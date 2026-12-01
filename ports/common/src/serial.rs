@@ -2,8 +2,8 @@
 //!
 //! Every line the firmware prints goes through `Serial::write_line` whole: the
 //! guest `log`, the trace, and the firmware's own messages (banner, slot lines,
-//! trap reason). An output that may drop (the USB console of
-//! docs/decisions.md A-11, which must not hang without a host) can then drop a
+//! trap reason). An output that may drop (a USB console of
+//! docs/decisions.md A-18, which must not hang without a host) can then drop a
 //! whole line and never cut one in two, which would glue the next trace line
 //! to its tail (docs/TODO.md §5-11). The kind lets an output pick what it
 //! carries. There is no method for bare bytes, so a caller cannot write half a

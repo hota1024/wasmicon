@@ -1,5 +1,5 @@
 //! A queue of whole lines for an output that must never wait
-//! (docs/decisions.md A-11, docs/TODO.md §5-11).
+//! (docs/decisions.md A-11, A-18, docs/TODO.md §5-11).
 //!
 //! The USB console of a port takes lines from `Serial::write_line` and sends
 //! them when the host reads. It must not hold the firmware up when no host
