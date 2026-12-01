@@ -1097,6 +1097,14 @@ change.**
         captures keep working, and no third firmware variant appears (docs/app-workflow.md
         §3.8 allows two: `trace` on / off). The speed of a `trace` build is a separate
         item: the UART0 baud rate (implementation list below)
+      - **Revisited (owner direction, 2026-12-01): UART becomes a resource the guest uses;
+        the trace and debugging move to a debug path (RTT over JTAG / SWD); the guest `log`
+        stays on the USB console.** Not yet in docs/decisions.md: first the RTT trace has to
+        hold on every evaluated board. The ESP32-S3 holds (docs/verification-report.md §54,
+        `ports/esp32s3 --features trace-rtt`); the ESP32-P4, the ESP32-C5 and the RP2350
+        are open. Before UART goes to the guest: how long a probe read stops the core,
+        what a `trace` build does with no probe (today it waits), and reserving the USB
+        pins (GPIO19 / GPIO20 on the ESP32-S3)
 
 ### Implementation (stages: docs/app-workflow.md §5)
 

@@ -2662,3 +2662,62 @@ So docs/TODO.md §1.3.1 (3) is done: lcd-demo-rs (§20) and life-rs both draw on
   life-rs never returns; the FPS text also depends on real time (`apps/life-rs/src/lib.rs`)
 - The FPS on the screen was not recorded, and no `trace=off` build was run
 - Whether the RTS pulse boots the board every time: it worked on the one run above
+
+## 54. The trace over RTT on the ESP32-S3, with no UART0 (2026-12-01)
+
+Question: can the trace leave UART0 for a debug path, so that UART can become a resource the guest
+uses? The owner's direction of 2026-12-01 (docs/TODO.md §5-11): UART for apps, the trace and
+debugging over JTAG / SWD, the guest `log` on the USB console. This run checks the first part on the
+ESP32-S3: does a trace sent over RTT through the chip's USB-Serial-JTAG match the host, line for line?
+
+Board: the Waveshare ESP32-S3-Touch-LCD-2 of §41 (MAC `80:b5:4e:d9:31:c8`), connected only by its
+USB-C (`cu.usbmodem11401`, the native USB). No adapter on UART0. Before the run the board held the
+USB console test guest of another workstream (`verify/usb-console/flood.wat`); it was replaced with
+the owner's consent. Firmware: `ports/esp32s3 --features lcd2,trace-rtt` at the commit that adds
+`trace-rtt`, built from `b141cf3` with the change uncommitted. `trace-rtt` sends `LineKind::Trace` to a
+4 KiB RTT up channel in `BlockIfFull` mode (`rtt-target` 0.6.2) and keeps the log and the firmware
+lines on UART0. Host: macOS, espflash 4.5.0, probe-rs 0.32.0 (Homebrew `probe-rs-tools`); `probe-rs
+list` shows the board as `ESP JTAG -- 303a:1001`. Capture: `probe-rs attach --chip esp32s3
+--no-timestamps --no-location <elf>` with stdout redirected to a file, stopped with SIGINT, diffed
+with no editing.
+
+| Run | Result |
+|---|---|
+| `display-demo-rs` (3496 B), `[board.esp32s3-lcd2.display]` st7789 cs 45 dc 42 bl 1 | `trace diff` against `wasmicon run --trace`: **match, 1,164 lines** |
+| `bench-rs` (4781 B, `led = 2`), probe attached 1 s after the reset | **match, 12,028 lines** (`--ignore "bench name="`, 32 lines of timings left out); no NUL byte, `\r\n` line ends |
+| The same, probe attached 30 s after the reset | match, 12,028 lines. The buffer filled (write offset `0xfff`, read 0) and the firmware waited until the probe read; nothing was lost |
+| Probe attached across `espflash reset` | probe-rs printed `RTT read pointer changed, re-attaching` and captured the new run from `bench start` |
+| `--target-output-file <path>` | writes the same lines as stdout, without probe-rs's own messages; diffs as a match |
+
+The cost of the probe reading, from `bench-rs` (compute items, no host call inside the timed part):
+
+| `loop`, 1,000,000 iterations | us |
+|---|---|
+| Round 0, no probe attached | 7,045,896 |
+| Round 1, probe polling (three runs) | 7,097,190 / 7,098,886 / 7,097,375 |
+| Round 0, `probe-rs read` run by hand every 3 s | 8,310,635 |
+| Round 0, probe attaching at the start of the round | 7,311,530 |
+
+`fib`, `sieve` and `life` are slower by the same 0.7-0.9 % while the probe polls. So on Xtensa the
+probe's reads stop the core for a while; a steady poll costs under 1 %, a fresh connection much more.
+
+Speed: `gpio-write` sends 56 B of trace per call (`> ...pin.write(1, 0)` and `< 0`). Round 1 took
+491-574 ms for 1,000 calls, about 98-114 KB/s of trace. UART0 at 921600 baud carries at most
+92,160 B/s, so the same items would take at least 608 ms of UART time. **This comparison is
+computed**: no UART0 capture was made on this board.
+
+Starting the firmware: `probe-rs reset --chip esp32s3` left the chip where it was twice, both times
+after espflash had left it in the download mode (`deploy --no-run`); RAM still held the previous run's
+RTT buffer, which `probe-rs attach` read back as if it were new. `espflash reset` started the firmware
+3 times out of 3 (it failed twice out of 2 in §41).
+
+### What this measurement does not say
+
+- How long one probe read stops the core. A guest receiving on UART while the trace runs needs it
+- Whether a probe-free build can trace at all: with `trace-rtt` the firmware stops once 4 KiB of trace
+  waits, so the feature is off by default
+- `probe-rs reset` from running firmware, and why `espflash reset` worked here and not in §41
+- The ESP32-P4 and the ESP32-C5 (RISC-V) and the RP2350 (no SWD probe on hand); probe-rs 0.32 lists
+  all three chips
+- GPIO19 / GPIO20 (the USB D- / D+) are not reserved on the ESP32-S3, so a guest can open them and cut
+  the probe off
