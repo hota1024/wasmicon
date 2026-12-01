@@ -61,6 +61,14 @@ impl<const N: usize> LineQueue<N> {
     /// An empty queue.
     #[must_use]
     pub const fn new() -> Self {
+        // A line's length is stored as a `u16` (`put_line`), and a line that
+        // fits is shorter than the queue.
+        const {
+            assert!(
+                N <= u16::MAX as usize,
+                "a LineQueue holds at most 65535 bytes"
+            )
+        };
         LineQueue {
             buf: [0; N],
             head: 0,
@@ -68,6 +76,12 @@ impl<const N: usize> LineQueue<N> {
             sent: 0,
             dropped: 0,
         }
+    }
+
+    /// Nothing is queued.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     fn free(&self) -> usize {
@@ -110,7 +124,8 @@ impl<const N: usize> LineQueue<N> {
 
     /// Writes one line of `len` bytes (`parts` and the line end), which fits.
     fn put_line(&mut self, len: usize, parts: &[&[u8]]) {
-        // A line that fits is shorter than the queue, so `u16` holds it.
+        // A line that fits is shorter than the queue, and `new` holds the
+        // queue to `u16::MAX` bytes, so `u16` holds it.
         self.put(&(len as u16).to_le_bytes());
         write_parts(parts, |b| self.put(b));
     }
