@@ -1103,9 +1103,13 @@ change.**
         hold on every evaluated board. The ESP32-S3 and the ESP32-P4 hold
         (docs/verification-report.md §54, §55, `--features trace-rtt` on both ports); the
         ESP32-C5 and the RP2350 are open. On the P4 the probe reads at about 55 KB/s,
-        0.6 times UART0 at 921600 baud, so a `trace` build gets slower there. Before UART goes to the guest: how long a probe read stops the core,
-        what a `trace` build does with no probe (today it waits), and reserving the USB
-        pins (GPIO19 / GPIO20 on the ESP32-S3)
+        0.6 times UART0 at 921600 baud, so a `trace` build gets slower there.
+        `trace-rtt` waits for room only while a debugger is attached and drops otherwise
+        (docs/verification-report.md §56, checked on the P4). Open: a mark for the lines
+        dropped before a probe came (a trace format change, docs/abi-spec.md §9), and
+        whether `trace-rtt` replaces UART0 as the default. Before UART goes to the guest:
+        how long a probe read stops the core, and reserving the USB pins (GPIO19 / GPIO20
+        on the ESP32-S3)
 
 ### Implementation (stages: docs/app-workflow.md §5)
 

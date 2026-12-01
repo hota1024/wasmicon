@@ -2768,3 +2768,39 @@ it ran faster than UART0 (§54).
 - `probe-rs reset` on the P4
 - Whether another probe (an external JTAG adapter on the P4's JTAG pins) reads faster
 - The ESP32-C5 and the RP2350
+
+## 56. An RTT trace that waits only while a debugger is attached, on the ESP32-P4 (2026-12-01)
+
+Question: §54 and §55 left `trace-rtt` off by default because the firmware stops once 4 KiB of trace
+waits with no probe. Can the firmware wait for room only while a debugger is attached, and drop
+otherwise, without losing a line while a probe reads?
+
+Change: each port sends a trace line to RTT in one write and sets the channel mode before it:
+`BlockIfFull` while a debugger is attached, `NoBlockSkip` otherwise. `NoBlockSkip` commits a write
+only if all of it fits, so a dropped line is dropped whole. The ESP32-S3 asks
+`esp_hal::debugger::debugger_connected()` (the OCD enable bit, through `rer`). On the ESP32-P4 that
+function always returns false: esp-hal 1.2.2 does not list `ASSIST_DEBUG` for the P4, so the call
+compiled to a constant and a counter behind it vanished from the ELF. The P4 port reads bit 1
+(`CORE_0_DEBUG_MODULE_ACTIVE`) of `ASSIST_DEBUG` + 0x74 (0x3FF0_6074) itself, the bit ESP-IDF's
+`esp_cpu_dbgr_is_attached` reads on RISC-V; `probe-rs read` showed it as `0x2` while connected.
+
+Board, host and app as in §55 (`bench-rs`, 12,060 trace lines on the host). For the first three runs
+the firmware counted, in two statics read back with `probe-rs read`, the trace lines it handled and
+those it sent with a debugger seen; the counters are not committed.
+
+| Run | Seen attached / handled | Result |
+|---|---|---|
+| No probe; counters read 70 s after `espflash reset` | 0 / 12,060 | ran to the end, no wait |
+| Probe attached 1 s after the reset | 12,056 / 12,060 | `trace diff`: **match, 12,028 lines** (`--ignore "bench name="`). The 4 lines before the probe came fit in the buffer |
+| Probe attached for 25 s, then stopped with SIGINT | 6,028 / 12,060 | ran to the end after the probe left: the bit clears on detach |
+| The committed build (no counters), probe attached 1 s after the reset | - | match, 12,028 lines |
+
+The per-line copy and check cost time: `gpio-write` took 1.11-1.21 s for 1,000 calls against
+1.00-1.03 s in §55.
+
+### What this measurement does not say
+
+- The ESP32-S3 build: it compiles (clippy) but was not run; the board was not connected
+- A probe attached late now gets only what still sits in the buffer; earlier lines are gone, and
+  nothing in the trace says so. `trace diff` reports the first missing line as a mismatch
+- A firmware that traps or parks while a probe is attached still waits for room, as before
