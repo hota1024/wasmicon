@@ -56,7 +56,10 @@ out=$(probe-rs read --chip "$chip" b32 "$(printf '0x%x' "$low")" "$words" 2>&1) 
 echo "$out" | awk -v low="$low" -v high="$high" '
     /^[0-9a-fA-F]+:/ {
         for (i = 2; i <= NF; i++) {
-            if (tolower($i) != "a5a5a5a5" && !found) {
+            w = tolower($i)
+            if (w == "a5a5a5a5") {
+                painted++
+            } else if (!found) {
                 found = 1
                 at = low + n * 4
             }
@@ -69,8 +72,15 @@ echo "$out" | awk -v low="$low" -v high="$high" '
             printf "read %d words, expected %d\n", n, (high - low) / 4 > "/dev/stderr"
             exit 1
         }
+        # Not one painted word: a firmware built without stack-stats, or a
+        # stack that overran all of it. Either way there is no peak to
+        # report, and the whole stack must not be reported as used.
+        if (painted == 0) {
+            printf "no painted word: built without stack-stats, or the stack overran all of it\n" > "/dev/stderr"
+            exit 1
+        }
         if (!found) {
-            printf "no word changed: was the firmware built with stack-stats?\n" > "/dev/stderr"
+            printf "no word changed: was the firmware reset after flashing?\n" > "/dev/stderr"
             exit 1
         }
         used = high - at
