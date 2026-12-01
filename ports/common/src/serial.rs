@@ -49,49 +49,118 @@ pub fn write_parts<F: FnMut(&[u8])>(parts: &[&[u8]], mut write: F) {
     write(LINE_END);
 }
 
-/// Start of the line a port writes where trace lines are missing
+/// Start of the line a port writes where lines are missing
 /// (docs/abi-spec.md §9): `! dropped <n>`. It starts with neither `>` nor
 /// `<`, so a tool that keeps only trace lines skips it; `wasmicon trace diff`
 /// looks for it.
 pub const DROPPED_MARK: &str = "! dropped ";
 
-/// Counts the trace lines an output dropped and writes the mark for them.
+/// How long a line waits for room while a reader is attached before it is
+/// dropped anyway, and the output is taken as stalled. A debugger can be
+/// attached without reading the output (gdb, a one-shot `probe-rs read`),
+/// and the chip may keep saying a debugger is attached after probe-rs has
+/// gone; then no room ever comes, and the firmware must not stop for it. A
+/// probe that reads makes room far sooner: the slowest one measured drains
+/// 4 KiB in about 75 ms (docs/verification-report.md §55).
+pub const WAIT_LIMIT_US: u64 = 1_000_000;
+
+/// An output that takes a write whole or not at all, drained by a reader
+/// that may or may not be there: RTT (`trace-rtt` in the ESP ports).
+pub trait Lossy {
+    /// Writes all of `bytes` and returns true, or writes nothing and
+    /// returns false.
+    fn try_write(&mut self, bytes: &[u8]) -> bool;
+    /// Whether a reader may be draining the output now (a debugger is
+    /// attached). Asked again on every retry, so a reader that leaves while
+    /// a line waits lets it go.
+    fn reader_attached(&mut self) -> bool;
+    /// A monotonic clock in microseconds, for `WAIT_LIMIT_US`.
+    fn now_us(&mut self) -> u64;
+}
+
+/// Counts the lines an output dropped and writes the mark for them.
 ///
-/// For an output that drops a whole line when it has no room, such as RTT
-/// with no debugger attached (`trace-rtt` in the ESP ports): the next line
-/// that fits is preceded by `! dropped <n>`, so a capture that started late
+/// For a `Lossy` output: a line waits for room only while a reader is
+/// attached, and is dropped otherwise, so the firmware never stops for a
+/// probe that is not there. A wait that runs out (`WAIT_LIMIT_US`) marks the
+/// output stalled: later lines are dropped without waiting until a write
+/// goes in again, so a reader that stopped reading costs one wait, not one
+/// per line. The next line that
+/// goes out is preceded by `! dropped <n>`, so a capture that started late
 /// says where lines are missing instead of reading as a different trace.
 #[derive(Default)]
 pub struct Drops {
     pending: u32,
+    /// A wait ran out and no write has gone in since.
+    stalled: bool,
 }
 
 impl Drops {
     #[must_use]
     pub const fn new() -> Self {
-        Self { pending: 0 }
+        Self {
+            pending: 0,
+            stalled: false,
+        }
     }
 
-    /// Sends one whole line (line end included) through `write`, which
-    /// returns whether the output took all of it and must take nothing when
-    /// it returns false. The mark goes first when lines are pending; a line
-    /// never goes out without its mark, so it counts as dropped when the mark
-    /// does not fit.
-    pub fn send(&mut self, line: &[u8], mut write: impl FnMut(&[u8]) -> bool) {
+    /// Puts `parts` and `LINE_END` together in `buf` and sends them as one
+    /// line (`send`). A line longer than `buf` is cut before its end, which
+    /// is always kept, and never split into two writes: a dropped write never
+    /// leaves half a line to glue to the next. `buf` must hold `LINE_END`.
+    pub fn send_parts(&mut self, parts: &[&[u8]], buf: &mut [u8], out: &mut impl Lossy) {
+        let room = buf.len() - LINE_END.len();
+        let mut len = 0;
+        for part in parts {
+            let n = part.len().min(room - len);
+            buf[len..len + n].copy_from_slice(&part[..n]);
+            len += n;
+        }
+        buf[len..len + LINE_END.len()].copy_from_slice(LINE_END);
+        self.send(&buf[..len + LINE_END.len()], out);
+    }
+
+    /// Sends one whole line (line end included). The mark goes first when
+    /// lines are pending; a line never goes out without its mark, so it
+    /// counts as dropped when the mark does not go out.
+    pub fn send(&mut self, line: &[u8], out: &mut impl Lossy) {
         if self.pending > 0 {
             let mut buf = [0u8; 24];
             let mut mark = crate::fmt::Buf::new(&mut buf);
             mark.str(DROPPED_MARK);
             mark.u32(self.pending);
             mark.bytes(LINE_END);
-            if !write(mark.as_bytes()) {
+            if !self.wait_write(out, mark.as_bytes()) {
                 self.pending = self.pending.saturating_add(1);
                 return;
             }
             self.pending = 0;
         }
-        if !write(line) {
+        if !self.wait_write(out, line) {
             self.pending = self.pending.saturating_add(1);
+        }
+    }
+
+    /// Writes `bytes`, retrying while a reader is attached, for at most
+    /// `WAIT_LIMIT_US`, and not at all while the output is stalled. Returns
+    /// whether they went out.
+    fn wait_write(&mut self, out: &mut impl Lossy, bytes: &[u8]) -> bool {
+        let mut since = None;
+        loop {
+            if out.try_write(bytes) {
+                self.stalled = false;
+                return true;
+            }
+            if self.stalled || !out.reader_attached() {
+                return false;
+            }
+            let now = out.now_us();
+            let start = *since.get_or_insert(now);
+            if now.saturating_sub(start) >= WAIT_LIMIT_US {
+                self.stalled = true;
+                return false;
+            }
+            core::hint::spin_loop();
         }
     }
 }

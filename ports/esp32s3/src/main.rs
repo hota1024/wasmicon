@@ -120,20 +120,24 @@ struct SerialPort<'a> {
     drops: wasmicon_port::serial::Drops,
 }
 
-/// Size of the RTT up channel that carries the trace. A trace line is at most
-/// 160 bytes, so this holds a few dozen.
+/// Size of the RTT up channel. A line is at most `RTT_LINE_MAX` bytes and a
+/// trace line at most 322, so this holds at least 50 lines and usually
+/// hundreds: the boot lines and the trace of the second or so between the
+/// reset and the probe attaching (`wasmicon monitor --rtt`) fit, and only a
+/// capture that starts later carries `! dropped`.
 ///
 /// The channel, its control block and `RTT_LINE` live in `dram2_seg`, the
 /// RAM the ROM bootloader used, free once the firmware runs and otherwise
-/// unused by this port (esp-hal's `.dram2_uninit`). In the main DRAM the
-/// 4 KiB came off the native stack: the arena takes the rest, and the stack
-/// gets what is left, about 17 KB, which is what the runtime needs. The stack
-/// then ran over the control block at boot and the firmware never started.
+/// unused by this port (esp-hal's `.dram2_uninit`). In the main DRAM a 4 KiB
+/// channel once came off the native stack, which is what the arena and the
+/// statics leave (about 17 KB); with the 4 KiB flash buffer the runtime then
+/// put on it, the stack ran over the control block at boot and the firmware
+/// never started.
 /// RTC FAST memory would do as well, but probe-rs does not count it as RAM on
 /// this chip and never finds the control block there
 /// (docs/verification-report.md §59).
 #[cfg(feature = "trace-rtt")]
-const RTT_TRACE_LEN: usize = 4096;
+const RTT_TRACE_LEN: usize = 16 * 1024;
 
 impl SerialPort<'_> {
     /// Writes everything. `Uart::write` only queues what fits in the 128-byte
@@ -154,11 +158,17 @@ impl SerialPort<'_> {
 }
 
 impl Serial for SerialPort<'_> {
-    /// UART0 carries every kind of line, except the trace with `trace-rtt`.
+    /// UART0 carries every kind of line, except the trace with `trace-rtt`,
+    /// which goes to RTT only. The firmware's own lines (identity, slot, JIT
+    /// and trap lines) go to both, so an RTT capture holds what
+    /// `deploy --monitor` reads in the boot log too.
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
         #[cfg(feature = "trace-rtt")]
+        if kind != LineKind::Log {
+            self.rtt_line(parts);
+        }
+        #[cfg(feature = "trace-rtt")]
         if kind == LineKind::Trace {
-            self.trace_rtt(parts);
             return;
         }
         let _ = kind;
@@ -169,48 +179,53 @@ impl Serial for SerialPort<'_> {
 
 #[cfg(feature = "trace-rtt")]
 impl SerialPort<'_> {
-    /// Sends one trace line to RTT in a single write. While a debugger is
-    /// attached the channel waits for room, so the probe gets every line;
-    /// with none attached a line that does not fit is skipped, so the
-    /// firmware never waits for a probe that is not there. A skipped write
-    /// is skipped whole (`NoBlockSkip`), so one write per line never leaves
-    /// half a line to glue to the next, and `Drops` puts `! dropped <n>`
-    /// before the next line that fits (docs/abi-spec.md §9).
-    fn trace_rtt(&mut self, parts: &[&[u8]]) {
-        use rtt_target::ChannelMode;
-
-        self.rtt
-            .set_mode(if esp_hal::debugger::debugger_connected() {
-                ChannelMode::BlockIfFull
-            } else {
-                ChannelMode::NoBlockSkip
-            });
+    /// Sends one line to RTT in a single write, through `Drops`: it waits
+    /// for room only while a debugger is attached, and drops the line,
+    /// marked, otherwise (docs/abi-spec.md §9).
+    fn rtt_line(&mut self, parts: &[&[u8]]) {
         // SAFETY: only this function touches RTT_LINE, and it never runs
         // twice at once: the firmware has one task, no interrupt handler
-        // writes the trace, and the reference ends with this call.
+        // writes a line, and the reference ends with this call.
         let line = unsafe { &mut *core::ptr::addr_of_mut!(RTT_LINE) };
-        let mut len = 0;
-        write_parts(parts, |b| {
-            // Longer than any line `Hal` formats; cut rather than split.
-            let n = b.len().min(line.len() - len);
-            line[len..len + n].copy_from_slice(&b[..n]);
-            len += n;
-        });
-        // `write` returns less than the line when `NoBlockSkip` skipped it,
-        // and then it has committed nothing.
-        let rtt = &mut self.rtt;
-        self.drops.send(&line[..len], |b| rtt.write(b) == b.len());
+        let mut out = RttOut(&mut self.rtt);
+        self.drops.send_parts(parts, line, &mut out);
     }
 }
 
-/// Longest trace line sent over RTT, line end included. `Hal` formats a
-/// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`).
+/// The RTT channel as `serial::Lossy`. The channel stays in `NoBlockSkip`:
+/// a write goes in whole or not at all, and `Drops` decides whether to try
+/// again.
+#[cfg(feature = "trace-rtt")]
+struct RttOut<'a>(&'a mut rtt_target::UpChannel);
+
+#[cfg(feature = "trace-rtt")]
+impl wasmicon_port::serial::Lossy for RttOut<'_> {
+    fn try_write(&mut self, bytes: &[u8]) -> bool {
+        // `write` returns less than `bytes` when `NoBlockSkip` skipped it,
+        // and then it has committed nothing.
+        self.0.write(bytes) == bytes.len()
+    }
+
+    fn reader_attached(&mut self) -> bool {
+        esp_hal::debugger::debugger_connected()
+    }
+
+    fn now_us(&mut self) -> u64 {
+        esp_hal::time::Instant::now()
+            .duration_since_epoch()
+            .as_micros()
+    }
+}
+
+/// Longest line sent over RTT, line end included. `Hal` formats a trace
+/// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`), so 322
+/// bytes with the line end; a longer line is cut.
 #[cfg(feature = "trace-rtt")]
 const RTT_LINE_MAX: usize = 512;
 
-/// One trace line, put together before its single RTT write. A static in
-/// `dram2_seg` rather than a local: the trace is written from deep in a
-/// host call, where 512 bytes more would raise the stack peak.
+/// One line, put together before its single RTT write. A static rather than
+/// a local: lines are written from deep in a host call, where 512 bytes more
+/// would raise the stack peak. In `dram2` with the channel.
 #[cfg(feature = "trace-rtt")]
 #[link_section = ".dram2_uninit"]
 static mut RTT_LINE: [u8; RTT_LINE_MAX] = [0; RTT_LINE_MAX];
@@ -222,21 +237,14 @@ struct Chunk([u8; 512]);
 /// Fills the unused native stack with `stack::PAINT` for
 /// `verify/stack-peak.sh` (`stack-stats`).
 #[cfg(feature = "stack-stats")]
-#[inline(never)]
 fn paint_stack() {
     unsafe extern "C" {
         static __stack_chk_guard: u32;
     }
-    // From the word above esp-hal's stack guard: a store to the guard itself
-    // trips the watchpoint esp-hal sets on it.
-    let low = core::ptr::addr_of!(__stack_chk_guard) as usize + 4;
-    let here = 0u32;
-    let sp = core::ptr::addr_of!(here) as usize;
-    // SAFETY: `[low, sp - 512)` is stack below this frame that nothing has
-    // used yet this early in `main`; the 512 bytes left are room for
-    // `paint`'s own frame and the register windows Xtensa spills below the
-    // stack pointer.
-    unsafe { wasmicon_port::stack::paint(low, sp - 512) };
+    // SAFETY: `__stack_chk_guard` is esp-hal's guard word of the stack `main`
+    // runs on, and this runs first thing in `main`, before anything has used
+    // the stack below it.
+    unsafe { wasmicon_port::stack::paint_unused(core::ptr::addr_of!(__stack_chk_guard)) };
 }
 
 #[esp_hal::main]

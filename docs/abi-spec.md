@@ -494,10 +494,12 @@ When the port layer is built with `WASMICON_TRACE` enabled, it writes every host
   device, so **if the sensor reading differs, a mismatch here** is correct.
 - Calls to the `time` interface are **not included** in the trace (they depend on real time).
 - **`! dropped <n>`** (added 2026-12-01, owner approval; docs/decisions.md A-16) is not a trace line: a port
-  writes it where it dropped `n` trace lines because its output had no room and nobody was reading (the
-  RTT trace with no debugger attached). It starts with neither `>` nor `<`, so a tool that keeps only trace
-  lines skips it; `wasmicon trace diff` and `verify/diff-traces.sh` report a capture that has one as
-  incomplete instead of comparing it. A port that waits for its output (UART0) never writes it.
+  writes it where it dropped `n` lines because its output had no room and nobody was reading (the RTT trace
+  with no debugger attached, or one attached that did not read for a second). The lines counted are trace
+  lines and, on RTT, the firmware's own lines, which go there too. It starts with neither `>` nor `<`, so a
+  tool that keeps only trace lines skips it; `wasmicon trace diff`, `trace replay` and
+  `verify/diff-traces.sh` refuse a capture that has one, and `monitor` / `deploy --monitor` report it as
+  incomplete. A port that waits for its output (UART0) never writes it.
 - For `spi.write`, `data` is the CRC-32 only (to check that pixel data matches). The same holds for the `pixels` of `display.screen.write-rect`, in either pixel format (in `indexed8` it is the CRC-32 of the indices). The `colors` of `display.screen.set-palette` follow the general `list<u8>` rule above.
 - `display.screen.width` / `height` / `format` return a value without a `result`; the trace prints that value where a status would be (`< 320`).
 - **Work a device backend does inside the host is not traced.** The SPI and GPIO traffic of a display backend is not a guest host call; only the `display` calls are. A display app therefore traces the same on every backend of the same size (docs/device-layer.md §7).

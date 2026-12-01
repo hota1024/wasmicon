@@ -126,11 +126,16 @@ struct SerialPort<'a> {
     drops: wasmicon_port::serial::Drops,
 }
 
-/// Size of the RTT up channel that carries the trace, the same as the
-/// ESP32-S3 port's. A trace line is at most 160 bytes, so this holds a few
-/// dozen.
+/// Size of the RTT up channel. A line is at most `RTT_LINE_MAX` bytes and a
+/// trace line at most 322, so this holds at least 50 lines and usually
+/// hundreds: the boot lines and the trace of the second or so between the
+/// reset and the probe attaching (`wasmicon monitor --rtt`) fit, and only a
+/// capture that starts later carries `! dropped`.
+///
+/// It lives in `.bss`: the P4's native stack keeps about 51 KB with it, far
+/// above its peak of about 10 KB (docs/verification-report.md §64).
 #[cfg(feature = "trace-rtt")]
-const RTT_TRACE_LEN: usize = 4096;
+const RTT_TRACE_LEN: usize = 16 * 1024;
 
 impl SerialPort<'_> {
     /// Writes everything. `Uart::write` only queues what fits in the 128-byte
@@ -151,11 +156,17 @@ impl SerialPort<'_> {
 }
 
 impl Serial for SerialPort<'_> {
-    /// UART0 carries every kind of line, except the trace with `trace-rtt`.
+    /// UART0 carries every kind of line, except the trace with `trace-rtt`,
+    /// which goes to RTT only. The firmware's own lines (identity, slot, JIT
+    /// and trap lines) go to both, so an RTT capture holds what
+    /// `deploy --monitor` reads in the boot log too.
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
         #[cfg(feature = "trace-rtt")]
+        if kind != LineKind::Log {
+            self.rtt_line(parts);
+        }
+        #[cfg(feature = "trace-rtt")]
         if kind == LineKind::Trace {
-            self.trace_rtt(parts);
             return;
         }
         let _ = kind;
@@ -166,33 +177,41 @@ impl Serial for SerialPort<'_> {
 
 #[cfg(feature = "trace-rtt")]
 impl SerialPort<'_> {
-    /// Sends one trace line to RTT in a single write. While a debugger is
-    /// attached the channel waits for room, so the probe gets every line;
-    /// with none attached a line that does not fit is skipped, so the
-    /// firmware never waits for a probe that is not there. A skipped write
-    /// is skipped whole (`NoBlockSkip`), so one write per line never leaves
-    /// half a line to glue to the next, and `Drops` puts `! dropped <n>`
-    /// before the next line that fits (docs/abi-spec.md §9).
-    fn trace_rtt(&mut self, parts: &[&[u8]]) {
-        use rtt_target::ChannelMode;
+    /// Sends one line to RTT in a single write, through `Drops`: it waits
+    /// for room only while a debugger is attached, and drops the line,
+    /// marked, otherwise (docs/abi-spec.md §9).
+    fn rtt_line(&mut self, parts: &[&[u8]]) {
+        // SAFETY: only this function touches RTT_LINE, and it never runs
+        // twice at once: the firmware has one task, no interrupt handler
+        // writes a line, and the reference ends with this call.
+        let line = unsafe { &mut *core::ptr::addr_of_mut!(RTT_LINE) };
+        let mut out = RttOut(&mut self.rtt);
+        self.drops.send_parts(parts, line, &mut out);
+    }
+}
 
-        self.rtt.set_mode(if debugger_attached() {
-            ChannelMode::BlockIfFull
-        } else {
-            ChannelMode::NoBlockSkip
-        });
-        let mut line = [0u8; RTT_LINE_MAX];
-        let mut len = 0;
-        write_parts(parts, |b| {
-            // Longer than any line `Hal` formats; cut rather than split.
-            let n = b.len().min(line.len() - len);
-            line[len..len + n].copy_from_slice(&b[..n]);
-            len += n;
-        });
-        // `write` returns less than the line when `NoBlockSkip` skipped it,
+/// The RTT channel as `serial::Lossy`. The channel stays in `NoBlockSkip`:
+/// a write goes in whole or not at all, and `Drops` decides whether to try
+/// again.
+#[cfg(feature = "trace-rtt")]
+struct RttOut<'a>(&'a mut rtt_target::UpChannel);
+
+#[cfg(feature = "trace-rtt")]
+impl wasmicon_port::serial::Lossy for RttOut<'_> {
+    fn try_write(&mut self, bytes: &[u8]) -> bool {
+        // `write` returns less than `bytes` when `NoBlockSkip` skipped it,
         // and then it has committed nothing.
-        let rtt = &mut self.rtt;
-        self.drops.send(&line[..len], |b| rtt.write(b) == b.len());
+        self.0.write(bytes) == bytes.len()
+    }
+
+    fn reader_attached(&mut self) -> bool {
+        debugger_attached()
+    }
+
+    fn now_us(&mut self) -> u64 {
+        esp_hal::time::Instant::now()
+            .duration_since_epoch()
+            .as_micros()
     }
 }
 
@@ -212,10 +231,17 @@ fn debugger_attached() -> bool {
     v & (1 << 1) != 0
 }
 
-/// Longest trace line sent over RTT, line end included. `Hal` formats a
-/// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`).
+/// Longest line sent over RTT, line end included. `Hal` formats a trace
+/// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`), so 322
+/// bytes with the line end; a longer line is cut.
 #[cfg(feature = "trace-rtt")]
 const RTT_LINE_MAX: usize = 512;
+
+/// One line, put together before its single RTT write. A static rather than
+/// a local: lines are written from deep in a host call, where 512 bytes more
+/// would raise the stack peak. The P4's stack has room to spare, but a static keeps the peak the same as on the other ports.
+#[cfg(feature = "trace-rtt")]
+static mut RTT_LINE: [u8; RTT_LINE_MAX] = [0; RTT_LINE_MAX];
 
 /// The word-aligned chunk `pick_guest` streams the app through for its CRC.
 #[repr(align(4))]
@@ -224,20 +250,14 @@ struct Chunk([u8; 512]);
 /// Fills the unused native stack with `stack::PAINT` for
 /// `verify/stack-peak.sh` (`stack-stats`).
 #[cfg(feature = "stack-stats")]
-#[inline(never)]
 fn paint_stack() {
     unsafe extern "C" {
         static __stack_chk_guard: u32;
     }
-    // From the word above esp-hal's stack guard: a store to the guard itself
-    // trips the watchpoint esp-hal sets on it.
-    let low = core::ptr::addr_of!(__stack_chk_guard) as usize + 4;
-    let here = 0u32;
-    let sp = core::ptr::addr_of!(here) as usize;
-    // SAFETY: `[low, sp - 512)` is stack below this frame that nothing has
-    // used yet this early in `main`; the 512 bytes left are room for
-    // `paint`'s own frame.
-    unsafe { wasmicon_port::stack::paint(low, sp - 512) };
+    // SAFETY: `__stack_chk_guard` is esp-hal's guard word of the stack `main`
+    // runs on, and this runs first thing in `main`, before anything has used
+    // the stack below it.
+    unsafe { wasmicon_port::stack::paint_unused(core::ptr::addr_of!(__stack_chk_guard)) };
 }
 
 #[esp_hal::main]

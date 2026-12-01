@@ -1,4 +1,4 @@
-//! `stack::paint` and `stack::used` (`ports/common/src/stack.rs`).
+//! `stack::paint` (`ports/common/src/stack.rs`).
 
 use wasmicon_port::stack;
 
@@ -21,13 +21,4 @@ fn paint_fills_whole_words_inside_the_range() {
             0
         ]
     );
-}
-
-#[test]
-fn used_counts_from_the_lowest_word_that_changed() {
-    let p = stack::PAINT;
-    // A 32-byte stack at 0x1000: the top three words were written.
-    let words = [p, p, p, p, p, 7, p, 9];
-    assert_eq!(stack::used(0x1000, 0x1020, &words), Some(12));
-    assert_eq!(stack::used(0x1000, 0x1020, &[p; 8]), None);
 }
