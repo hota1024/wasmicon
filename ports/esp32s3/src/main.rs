@@ -116,6 +116,8 @@ struct SerialPort<'a> {
     uart: Uart<'a, esp_hal::Blocking>,
     #[cfg(feature = "trace-rtt")]
     rtt: rtt_target::UpChannel,
+    #[cfg(feature = "trace-rtt")]
+    drops: wasmicon_port::serial::Drops,
 }
 
 /// Size of the RTT up channel that carries the trace. DRAM is nearly full on
@@ -162,7 +164,8 @@ impl SerialPort<'_> {
     /// with none attached a line that does not fit is skipped, so the
     /// firmware never waits for a probe that is not there. A skipped write
     /// is skipped whole (`NoBlockSkip`), so one write per line never leaves
-    /// half a line to glue to the next.
+    /// half a line to glue to the next, and `Drops` puts `! dropped <n>`
+    /// before the next line that fits (docs/abi-spec.md §9).
     fn trace_rtt(&mut self, parts: &[&[u8]]) {
         use rtt_target::ChannelMode;
 
@@ -180,7 +183,10 @@ impl SerialPort<'_> {
             line[len..len + n].copy_from_slice(&b[..n]);
             len += n;
         });
-        self.rtt.write(&line[..len]);
+        // `write` returns less than the line when `NoBlockSkip` skipped it,
+        // and then it has committed nothing.
+        let rtt = &mut self.rtt;
+        self.drops.send(&line[..len], |b| rtt.write(b) == b.len());
     }
 }
 
@@ -216,6 +222,8 @@ fn main() -> ! {
         }
         .up
         .0,
+        #[cfg(feature = "trace-rtt")]
+        drops: wasmicon_port::serial::Drops::new(),
     };
     serial.write_line(LineKind::Firmware, &[b"wasmicon ", PROFILE.name.as_bytes()]);
     // Identify this firmware in one line (docs/app-workflow.md §3.8): version,

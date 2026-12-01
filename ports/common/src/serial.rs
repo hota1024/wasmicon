@@ -48,3 +48,50 @@ pub fn write_parts<F: FnMut(&[u8])>(parts: &[&[u8]], mut write: F) {
     }
     write(LINE_END);
 }
+
+/// Start of the line a port writes where trace lines are missing
+/// (docs/abi-spec.md §9): `! dropped <n>`. It starts with neither `>` nor
+/// `<`, so a tool that keeps only trace lines skips it; `wasmicon trace diff`
+/// looks for it.
+pub const DROPPED_MARK: &str = "! dropped ";
+
+/// Counts the trace lines an output dropped and writes the mark for them.
+///
+/// For an output that drops a whole line when it has no room, such as RTT
+/// with no debugger attached (`trace-rtt` in the ESP ports): the next line
+/// that fits is preceded by `! dropped <n>`, so a capture that started late
+/// says where lines are missing instead of reading as a different trace.
+#[derive(Default)]
+pub struct Drops {
+    pending: u32,
+}
+
+impl Drops {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { pending: 0 }
+    }
+
+    /// Sends one whole line (line end included) through `write`, which
+    /// returns whether the output took all of it and must take nothing when
+    /// it returns false. The mark goes first when lines are pending; a line
+    /// never goes out without its mark, so it counts as dropped when the mark
+    /// does not fit.
+    pub fn send(&mut self, line: &[u8], mut write: impl FnMut(&[u8]) -> bool) {
+        if self.pending > 0 {
+            let mut buf = [0u8; 24];
+            let mut mark = crate::fmt::Buf::new(&mut buf);
+            mark.str(DROPPED_MARK);
+            mark.u32(self.pending);
+            mark.bytes(LINE_END);
+            if !write(mark.as_bytes()) {
+                self.pending = self.pending.saturating_add(1);
+                return;
+            }
+            self.pending = 0;
+        }
+        if !write(line) {
+            self.pending = self.pending.saturating_add(1);
+        }
+    }
+}
