@@ -2914,3 +2914,48 @@ download-mode stops of docs/TODO.md §1.3 on another Freenove board.
   ran; lcd-demo-rs, life-rs and the DOOM port were not run with `trace-rtt`
 - No link-time check stops a build whose stack falls below what the runtime needs, as the ESP32-P4
   port has (`ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM`)
+
+## 60. What `trace-rtt` costs in flash and RAM (2026-12-01)
+
+Question: how much larger is a `trace-rtt` firmware than the UART0 one, in the flash image and in RAM?
+
+Builds of `ports/esp32s3` (plain profile), `ports/esp32p4` and `ports/esp32c5` at the commit of §59,
+release, sizes from `espflash save-image` (the image espflash writes) and the ELF (`size -A`, `nm`):
+
+| Port | Image, UART0 trace | Image, `trace-rtt` | Larger by |
+|---|---|---|---|
+| ESP32-S3 | 232,144 B | 234,800 B | 2,656 B (1.1 %) |
+| ESP32-P4 | 200,736 B | 203,168 B | 2,432 B (1.2 %) |
+| ESP32-C5 | 163,264 B | 166,144 B | 2,880 B (1.8 %) |
+
+A build with no trace (`--no-default-features`) is within 112 B of the UART0 one: the trace is formatted
+behind a run-time flag, so its code stays. All three images are far below the 16 MB of flash the app
+slot starts after.
+
+RAM: the channel (4 KiB), its control block and the 512 B line buffer, about 4.6 KB, plus about 200 B
+of other statics. Where they go decides what they cost, since on the S3 and the C5 the native stack is
+what the arena and the statics leave of main RAM:
+
+| Port | RTT buffers in | Native stack, UART0 → `trace-rtt` |
+|---|---|---|
+| ESP32-S3 | `dram2_seg` (§59) | 17,472 B → 17,260 B |
+| ESP32-P4 | `.bss` | 67,624 B → 63,284 B |
+| ESP32-C5 | `.bss` | 20,100 B → **15,764 B** |
+
+The C5 had the problem §59 found on the S3: below the ~17 KB the runtime needs. bench-rs ran in §58,
+but nothing larger was tried. Fixed as on the S3: the C5 port puts the three in `.dram2_uninit`, next to
+`SCRATCH` (8 KiB of its 64 KiB); the stack is 19,908 B. The P4 keeps them in `.bss`: its stack stays far
+above the 32 KiB floor its port sets.
+
+A floor now guards the S3 and the C5 as well: `ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM = "17000"` in
+each port's `.cargo/config.toml` makes the link fail below 17,000 B. Every feature set of both ports
+links (S3: default, `trace-rtt`, `lcd2`, `lcd2,trace-rtt`, `psram`, `psram,trace-rtt`, `hw-probe`,
+`trace-rtt,hw-probe`, `read-stats`, `psram-direct-read`, no default features; C5: default, `trace-rtt`,
+`hw-probe`, `trace-rtt,hw-probe`, no default features). Raised to 18,000 (S3) and 20,000 (C5) through the
+environment, the link failed with `Main stack is smaller than ... bytes.`
+
+### What this measurement does not say
+
+- The runtime's real stack peak. 17,000 B is a floor below the 17,472 B the S3 has run large apps with,
+  not a measured need; the guard catches a loss of kilobytes, not of a few hundred bytes
+- The C5 with the buffers in `dram2` on hardware: the board was not connected
