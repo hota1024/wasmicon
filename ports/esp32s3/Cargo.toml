@@ -20,7 +20,9 @@ default = ["trace"]
 trace = ["dep:rtt-target"]
 # With `trace`: the trace goes to UART0 instead of RTT, as before
 # docs/decisions.md A-16, for a board read through a USB-serial adapter
-# (`wasmicon monitor --uart`). Off by default.
+# (`wasmicon monitor --board <board> --uart`). Off by default. rtt-target is
+# still compiled in through `trace`, unused: a Cargo feature cannot turn a
+# dependency off, so that cost of build time is accepted.
 trace-uart = ["trace"]
 # The JIT tier (docs/decisions.md A-14). Off by default: without it the
 # compiler and executor are left out, and an app that asks for the JIT runs
