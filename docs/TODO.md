@@ -1108,7 +1108,8 @@ change.**
         2026-12-01; docs/decisions.md A-16)**: dropped lines get a `! dropped <n>` mark
         (docs/abi-spec.md §9), and `trace-rtt` becomes the ESP default once the mark, the
         CLI's RTT capture, the C5 and the S3 on hardware hold. Done: the mark and the CLI
-        (§57), the C5 (§58). Left: the S3 with the debugger-aware build on hardware. Before UART goes to the guest:
+        (§57), the C5 (§58), the S3 (§59). All four hold; the switch of the default is
+        the next step. Before UART goes to the guest:
         how long a probe read stops the core, and reserving the USB pins (GPIO19 / GPIO20
         on the ESP32-S3)
 

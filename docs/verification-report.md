@@ -2874,3 +2874,43 @@ Speed: `gpio-write` took 0.73-0.79 s for 1,000 calls (56 KB), about 71-77 KB/s: 
 
 - How long a single probe read stops the core
 - A UART0 capture on this board for the same run, so the speed comparison is computed
+
+## 59. The RTT trace on the Freenove ESP32-S3, and where its buffer lives (2026-12-01)
+
+Question: the last condition of docs/decisions.md A-16: does the debugger-aware RTT trace (§56, §57)
+hold on the ESP32-S3, whose debugger check reads the Xtensa OCD enable bit instead of the RISC-V
+debug-module bit?
+
+Board: a Freenove ESP32-S3-WROOM (MAC `3c:0f:02:f5:04:6c`, rev v0.2), connected only by its `USB-OTG`
+port (`probe-rs list`: `ESP JTAG -- 303a:1001:3C:0F:02:F5:04:6C`). Firmware: `ports/esp32s3 --features
+trace-rtt`, the plain `esp32s3` profile (arena in DRAM). App: `bench-rs` (`led = 2`). Host and CLI as in
+§57.
+
+**First try: the firmware never started.** `deploy --monitor --rtt` captured 0 bytes. The strapping
+register read `0x8` (SPI flash boot) and the forced-download bit was 0, so the chip was not in the
+download mode; the RTT control block held stack-like bytes. The plain profile gives the arena all of
+DRAM and the native stack what is left: 17,472 B without `trace-rtt`, 13,116 B with it, since the 4 KiB
+channel went to `.bss` right below the stack. The runtime needs about 17 KB, so the stack ran over the
+control block at boot. The LCD-2 run of §54 used the `psram` build, whose arena is in PSRAM, so it did
+not show.
+
+Fix: the channel, its control block (`section_cb`) and the 512-byte line buffer, formerly a local on the
+stack, go to esp-hal's `.dram2_uninit`: `dram2_seg` (0x3FCD_B700..0x3FCE_D710), the RAM the ROM
+bootloader used, free at run time and unused by this port (§22). The stack is then 17,260 B. RTC FAST
+memory was tried first: the firmware started and filled the channel, but probe-rs 0.32 does not list
+0x600F_E000 as RAM for the ESP32-S3 (`probe-rs chip info esp32s3`) and never read it.
+
+| Run (after the fix) | Result |
+|---|---|
+| `deploy --board esp32s3 --monitor --rtt <elf> --idle 30` | 12,060 trace lines, `trace diff`: **match, 12,028 lines**, no mark. `gpio-write` 0.46-0.48 s for 1,000 calls, about 117-121 KB/s |
+| `espflash reset`, then `probe-rs attach` 20 s later | `! dropped 5894` at line 143; `trace diff` reports the capture as incomplete. Round 0 ran with no probe at the speed of §54 (`loop` 7,045,919 us against 7,045,896): no wait |
+
+`espflash reset` over the `USB-OTG` port started the firmware every time here (4 times), unlike the
+download-mode stops of docs/TODO.md §1.3 on another Freenove board.
+
+### What this measurement does not say
+
+- A larger app on the plain profile: the stack is 212 B smaller than without `trace-rtt`. bench-rs
+  ran; lcd-demo-rs, life-rs and the DOOM port were not run with `trace-rtt`
+- No link-time check stops a build whose stack falls below what the runtime needs, as the ESP32-P4
+  port has (`ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM`)
