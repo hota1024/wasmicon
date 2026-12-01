@@ -129,7 +129,7 @@ struct SerialPort<'a> {
 /// Size of the RTT up channel. A line is at most `RTT_LINE_MAX` bytes and a
 /// trace line at most 322, so this holds at least 50 lines and usually
 /// hundreds: the boot lines and the trace of the second or so between the
-/// reset and the probe attaching (`wasmicon monitor --rtt`) fit, and only a
+/// reset and the probe attaching (`wasmicon monitor --board`) fit, and only a
 /// capture that starts later carries `! dropped`.
 ///
 /// It lives in `.bss`: the P4's native stack keeps about 51 KB with it, far

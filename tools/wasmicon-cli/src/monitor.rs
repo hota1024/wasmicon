@@ -584,7 +584,7 @@ pub fn rtt_chip(board: &str) -> Result<&'static str> {
     match p.slot.map(|s| s.flasher) {
         Some(Flasher::Espflash { chip }) => Ok(chip),
         _ => bail!(
-            "--rtt needs a board whose USB carries a debug probe (the ESP32 boards); \
+            "the RTT trace needs a board whose USB carries a debug probe (the ESP32 boards); \
              `{board}` would need an SWD probe, which wasmicon does not drive yet"
         ),
     }
@@ -719,7 +719,15 @@ fn board_elf(board: &'static Profile, port: &Path) -> Result<PathBuf> {
     })
     .context(hint)?;
     eprintln!("the board runs {id}");
-    crate::fw::installed_elf(&id).context(hint)
+    let elf = crate::fw::installed_elf(&id).context(hint)?;
+    // A build of the source tree names the same build ID as the release
+    // (`0.1.0/esp32s3/trace`), so the installed file may not be the one
+    // flashed; said here, and `report` suspects it when nothing comes.
+    eprintln!(
+        "reading RTT with {}; pass --elf for a build of your own",
+        elf.display()
+    );
+    Ok(elf)
 }
 
 /// Resets the board with `espflash reset` and captures over RTT with
@@ -754,7 +762,7 @@ pub fn run_rtt(target: &RttTarget, opts: &Options) -> Result<Stats> {
 pub enum Source {
     /// UART0 through a USB-serial bridge.
     Uart,
-    /// RTT through the chip's USB-Serial-JTAG (`--rtt`).
+    /// RTT through the chip's USB-Serial-JTAG (an ESP32 board).
     Rtt,
 }
 

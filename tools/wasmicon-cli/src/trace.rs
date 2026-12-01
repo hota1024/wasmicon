@@ -182,7 +182,7 @@ pub fn diff(opts: &Options) -> Result<bool> {
     if incomplete {
         eprintln!(
             "  the port dropped them while no reader kept up (RTT with no debugger attached);\n  \
-             capture again from the reset: wasmicon monitor --rtt (or deploy --monitor --rtt)"
+             capture again from the reset: wasmicon monitor --board <board> (or deploy --monitor)"
         );
         return Ok(false);
     }
@@ -471,7 +471,7 @@ pub fn replay(opts: &ReplayOptions) -> Result<bool> {
     if let Some(&(k, n)) = t.dropped.first() {
         bail!(
             "`{}` is missing {n} lines before trace line {k} (`! dropped`, docs/abi-spec.md §9), \
-             so reads may be missing too; capture again from the reset (wasmicon monitor --rtt)",
+             so reads may be missing too; capture again from the reset (wasmicon monitor --board <board>)",
             opts.log.display()
         );
     }
