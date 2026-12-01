@@ -272,6 +272,14 @@ fn install_takes_the_board_s_build_and_checks_its_hash() {
         !ok && out.contains("fw install 0.3.1 --board esp32c5"),
         "{out}"
     );
+    // A version with no manifest in the store at all: the same message
+    // (`fw::installed_build`, which the RTT capture's ELF lookup shares).
+    let (ok, out) = wasmicon(&home, &source, &["fw", "flash", "0.9.9/esp32c5/trace"]);
+    assert!(
+        !ok && out.contains("0.9.9/esp32c5/trace is not installed")
+            && out.contains("fw install 0.9.9 --board esp32c5"),
+        "{out}"
+    );
 }
 
 #[test]

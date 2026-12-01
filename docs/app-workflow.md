@@ -76,7 +76,7 @@ signatures); nothing board-specific is in it (pin numbers come from
 
 ```
 boot
- |- print the banner (e.g. "wasmicon rp2350") on UART0
+ |- print the banner (e.g. "wasmicon rp2350") on UART0 (on the ESP32 boards, to RTT as well)
  |- read the slot
  |   |- valid -> decode -> validate -> Exec -> instantiate -> start -> run -> cleanup -> park
  |   `- empty / corrupt -> print the reason and park (§3.3)
@@ -260,10 +260,19 @@ writer and once for the reader**). On the CLI side `wasmicon pack` builds the im
 
 ### 3.5 Transport
 
-**Control goes over USB, the trace over UART0.** Mixing them on one UART makes frame
-sync and log lines collide. And **both boards have a free USB port** (the ESP32-S3
-`USB-OTG` side outputs nothing with the current firmware,
-`apps/lcd-demo-rs/README.md`; the Pico's USB is unused).
+**Control goes over USB, the trace over a path of its own.** Mixing them on one UART makes
+frame sync and log lines collide. The trace path depends on the board family:
+
+- **RP2350 / RP2040**: the trace is on UART0, read through a USB-serial adapter.
+- **ESP32-S3, -C5, -P4**: the trace goes over RTT through the chip's USB-Serial-JTAG, read
+  with probe-rs (docs/decisions.md A-16). The guest `log` stays on UART0, and the
+  firmware's own lines (identity, slot, JIT, trap) go to both. RTT uses the JTAG interface
+  of that USB device, not its serial interface. A firmware built with the `trace-uart`
+  feature keeps the trace on UART0 instead.
+
+And **both boards have a free USB port** (on the ESP32-S3 `USB-OTG` side the firmware
+prints nothing on the serial interface, `apps/lcd-demo-rs/README.md`; the Pico's USB is
+unused).
 
 | Board | Control channel | Basis |
 |---|---|---|
@@ -427,8 +436,8 @@ wasmicon id esp32s3 fw=0.1.0 git=ba2ce81-dirty abi=wasmicon:hal@0.1.0 trace=on p
 - ` jit` follows `trace=` when the firmware is built with the `jit` feature
   (docs/decisions.md A-14). Without it, an app whose slot header asks for the JIT runs
   interpreted, and the line tells such a firmware apart
-- `monitor` captures the raw serial output, so the identity stays at the head of the
-  log. `trace diff` warns if the identities of the two logs differ (the verdict does
+- `monitor` captures the raw output (UART0, or RTT on the ESP32 boards, which carries the
+  firmware's lines too), so the identity stays at the head of the log. `trace diff` warns if the identities of the two logs differ (the verdict does
   not change)
 - **There is no protocol version yet** (the protocol itself arrives in stage 2).
   `info` is stage 2 as well
@@ -798,7 +807,7 @@ existing thing that does the job today.
 | ~~`build`~~ | **Not built.** It would be a thin wrapper that picks `cargo build --release` / `npm run build` by language; the flags live in the files `new` wrote (§4.4), so there is nothing to add | - |
 | `check <app.wasm> --board X` | Runs decode / validate / `Exec` / instantiate **on the real runtime**, **with that board's actual arena size** (§4.3) | Nothing (`wasm-tools validate` sees neither the import table nor the board limits) |
 | `run <app.wasm> [--trace] [--i2c-replay f] [--asset n=f] [--touch-script f]` | Runs on the host port. `--i2c-replay` corresponds to the existing env var `WASMICON_I2C_REPLAY`. `--touch-script` is what the mock touch panel reports, one line per read (docs/device-layer.md §11.4). The `[assets]` table of `wasmicon.toml` is served from its files; `--asset` adds or replaces one (§3.10). After the run, prints on stderr how deep the stacks went and which boards that is over (§4.3) | `cargo run -p wasmicon-host` (the crate stays, used as a lib) |
-| `deploy <app.wasm>` | Sends the app over USB / HTTP. `--persist` for the flash slot. Never touches the assets slot. On espflash boards `--flash-baud n` raises the flashing speed (espflash's default otherwise: 115200, or `ESPFLASH_BAUD`); on picotool boards `--ser s` picks the Pico by USB serial number when several are connected; `--monitor` takes `--idle s` / `--timeout s` like `monitor`, for an app that is quiet while it starts (set `--idle` above the longest silence; `--idle 0` waits for `--timeout` even after the app ends) | Nothing |
+| `deploy <app.wasm>` | Sends the app over USB / HTTP. `--persist` for the flash slot. Never touches the assets slot. On espflash boards `--flash-baud n` raises the flashing speed (espflash's default otherwise: 115200, or `ESPFLASH_BAUD`); on picotool boards `--ser s` picks the Pico by USB serial number when several are connected; `--monitor` reads UART0 on the Pico boards and, on the ESP32 boards, flashes through the board's own USB port, resets it and reads RTT as `monitor --board` does (`--elf f` for the ELF, `--uart` for UART0 with a `trace-uart` firmware); `--monitor` takes `--idle s` / `--timeout s` like `monitor`, for an app that is quiet while it starts (set `--idle` above the longest silence; `--idle 0` waits for `--timeout` even after the app ends) | Nothing |
 | `assets pack [--board X] [-o f]` | Builds the assets slot image from `[assets]` (§3.10). With a board, checks that it fits the slot and prints the flash command | Nothing |
 | `assets write --board X` | `assets pack`, then flashes the image to the board's assets slot through the same flasher as `deploy` (`--flash-baud` too). Per device, not per app: the last write wins | Nothing |
 | `fw install <version> [--board X] [--variant v]` / `fw build` | Downloads a release firmware, or builds one with chosen backends and the JIT tier (docs/firmware-manager.md §8, §11) | The written procedure (`apps/lcd-demo-rs/README.md`) |
@@ -806,13 +815,15 @@ existing thing that does the job today.
 | `fw list` / `fw current` | The builds on hand / the board's build, read from flash with no firmware running (`--port` / `--ser`; docs/firmware-manager.md §6) | Nothing |
 | `pack <app.wasm>` | Builds the slot image (§3.4). In stage 1, the input for an external flasher | Nothing |
 | `config show` / `set` / `apply` / `reset` | View / write / push from `wasmicon.toml` / erase the role map (§3.9 / §4.7) | Nothing (today: reflash the firmware) |
-| `monitor` | Opens the serial port and captures the trace. Enumerates `/dev/cu.usb*` and **records the identity at the head** (§3.8) | `cat /dev/cu.usbmodemXXXX \| tee` |
+| `monitor` | Captures the trace and **records the identity at the head** (§3.8). Without `--board` it opens a serial port (`/dev/cu.usb*`) and reads UART0: the Pico boards, and an ESP32 firmware built with `trace-uart`. With `--board <esp32 board>` it resets the board and reads the trace over RTT with probe-rs through the board's own USB port; `--elf f` names the firmware's ELF (default: the installed build the board names, `fw current`), and `--uart` reads UART0 instead. A capture with a `! dropped` line is reported incomplete (docs/abi-spec.md §9) | `cat /dev/cu.usbmodemXXXX \| tee` |
 | `trace diff a.log b.log [--ignore text]` | Normalizes and cross-checks. **Prints the first mismatching line** (traces are append-only, so that is closest to the cause). `--ignore` first drops, from both sides, each host call (`>` line and its `<` result) with a line containing the text, for log lines that differ by design (timings); a different number dropped is a mismatch | `verify/diff-traces.sh` (**kept**; a test cross-checks that the CLI gives the same verdict) |
 | `size [target]` | Core code size | `tools/measure-size.sh` |
 | `doctor` | Toolchain check | Nothing |
 
-`monitor` **does not assume `usbserial`**. The bridge on the ESP32-S3 at hand is a
-CH343 and shows up as `/dev/cu.usbmodem*` (docs/TODO.md §1.1).
+`monitor` **does not assume `usbserial`** when it reads UART0. The bridge on the ESP32-S3
+at hand is a CH343 and shows up as `/dev/cu.usbmodem*` (docs/TODO.md §1.1). The RTT
+capture accepts only an ESP chip's USB-Serial-JTAG port (USB ID 303a:1001), because the
+probe probe-rs reads is behind that port.
 
 ### 4.3 What `check` looks at
 
@@ -993,7 +1004,7 @@ ok  rustc     1.97.1 (8bab26f4f 2026-07-14) + wasm32-unknown-unknown
 ok  asc       Version 0.28.20
 ok  picotool  v2.3.1 (Darwin, ...)
 ok  espflash  4.5.0
---  probe-rs  not found (optional; for a debugger)
+ok  probe-rs  0.32.0
 
 -> boards you can flash firmware to: rp2040 / rp2350 / esp32s3
    Rust apps can be built
@@ -1018,7 +1029,7 @@ Wrote wasmicon-rp2350 0.1.0 (g6b1a2c3) to RPI-RP2
 (right after flashing the slot is empty: the UART prints "slot empty" and the LED blinks)
 
 $ wasmicon fw flash 0.1.0/esp32s3/trace
-Wrote wasmicon-esp32s3 0.1.0 (g6b1a2c3) to /dev/cu.usbmodem1101 (CH343)
+Wrote wasmicon-esp32s3 0.1.0 (g6b1a2c3) to /dev/cu.usbmodem1101 (USB-Serial-JTAG)
 ```
 
 **From here on, the firmware is not touched.**
@@ -1138,8 +1149,8 @@ sent 4,549 B to the RAM slot (crc32 1f3a9c21)
 run -> capturing the trace from UART0 921600 (Ctrl-C to stop)
 ```
 
-**Control over USB, the trace over UART0** (§3.5), so the CLI holds both. Without
-`--monitor` it only sends and runs. The head of the log carries the identity:
+**On the Pico, control goes over USB and the trace over UART0** (§3.5), so the CLI holds
+both. Without `--monitor` it only sends and runs. The head of the log carries the identity:
 
 ```
 $ head -2 pico.log
@@ -1153,6 +1164,8 @@ Swap in the ESP32-S3 and send **the same `.wasm`**:
 
 ```
 $ wasmicon deploy target/wasm32-unknown-unknown/release/room_monitor.wasm --board esp32s3 --monitor > esp32s3.log
+the board runs 0.1.0/esp32s3/trace
+reset; attaching probe-rs to the esp32s3
 $ wasmicon trace diff pico.log esp32s3.log
 app       1f3a9c21 / 1f3a9c21                     same binary
 identity  rp2350 0.1.0 (g6b1a2c3) / esp32s3 0.1.0 (g6b1a2c3)
@@ -1350,10 +1363,14 @@ is the `psram` build with the board's pins:
 It is a board of its own, not a variant: its pins differ, so it reads
 `[board.esp32s3-lcd2.*]`, not `[board.esp32s3.*]`. The limits and the slots are
 `esp32s3-psram`'s. `spi.bus` index 1 is `unsupported` (no RGB LED), and GPIO0 and
-GPIO41 are reserved. The trace goes to UART0 on the header (GPIO43/44); the board
-has no USB-UART bridge, so a capture needs a USB serial adapter there while the
-native USB flashes, and a run needs one RST press after `deploy --no-run`
-(docs/TODO.md §1.3.3). DOOM ran on the board (docs/verification-report.md §41).
+GPIO41 are reserved. The trace goes over RTT through the native USB, the same port that
+flashes. On this board a trace read that way with `probe-rs attach` by hand matched the
+host (docs/verification-report.md §54); the CLI's RTT capture (`deploy --monitor`) has
+not been run on it. The log and the firmware's lines go to UART0 on the header
+(GPIO43/44); the board has no USB-UART bridge, so reading them, or the trace of a
+`trace-uart` firmware, needs a USB serial adapter there. `espflash reset` over the native
+USB left the chip in download mode in docs/verification-report.md §41 and started it in
+§54; a run may need one RST press (docs/TODO.md §1.3.3). DOOM ran on the board (docs/verification-report.md §41).
 
 #### The same on the ESP32-P4: `esp32p4` and `esp32p4-psram`
 

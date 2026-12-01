@@ -54,7 +54,7 @@ prepare() {
     if LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -q -E '^! dropped '; then
         echo "$label ($src): incomplete, the port dropped trace lines:" >&2
         LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -E '^! dropped ' | head -5 >&2
-        echo "  capture again from the reset (wasmicon monitor --rtt)" >&2
+        echo "  capture again from the reset (wasmicon monitor --board <board>)" >&2
         exit 1
     fi
     normalize "$src" > "$dst"

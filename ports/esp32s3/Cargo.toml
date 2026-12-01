@@ -12,19 +12,22 @@ edition = "2021"
 rust-version = "1.85"
 
 [features]
-# Build that writes the trace. On by default.
+# Build that writes the trace. On by default. The trace goes to RTT through
+# the chip's USB-Serial-JTAG, read with probe-rs (`wasmicon monitor --board`,
+# `deploy --monitor`); the log stays on UART0 and the firmware's own lines go
+# to both (docs/decisions.md A-16).
 default = ["trace"]
-trace = []
+trace = ["dep:rtt-target"]
+# With `trace`: the trace goes to UART0 instead of RTT, as before
+# docs/decisions.md A-16, for a board read through a USB-serial adapter
+# (`wasmicon monitor --board <board> --uart`). Off by default. rtt-target is
+# still compiled in through `trace`, unused: a Cargo feature cannot turn a
+# dependency off, so that cost of build time is accepted.
+trace-uart = ["trace"]
 # The JIT tier (docs/decisions.md A-14). Off by default: without it the
 # compiler and executor are left out, and an app that asks for the JIT runs
 # interpreted and says so at boot.
 jit = ["wasmicon-core/jit"]
-# Sends the trace to an RTT up channel over the chip's USB-Serial-JTAG instead
-# of UART0, read with `probe-rs attach`. The log and the firmware's lines stay
-# on UART0. While a debugger is attached the channel waits for room, so no
-# line is lost; with none attached a line that does not fit is dropped, so the
-# firmware never waits. A spike for moving the trace off UART0, off by default.
-trace-rtt = ["trace", "dep:rtt-target"]
 # Hardware diagnosis: drives the port layer directly before the guest runs and
 # reads the ILI9341 ID (src/probe.rs). Diagnosis only, so off by default.
 hw-probe = []
@@ -66,8 +69,7 @@ esp-bootloader-esp-idf = { version = "0.6", default-features = false, features =
 # ports the app is copied to RAM, and only the length in the header (the slot
 # is 1 MiB, an app usually a few KB, and DRAM is nearly full).
 esp-storage = { version = "0.10", features = ["esp32s3"] }
-# RTT for the `trace-rtt` feature. Its control block and buffer live in DRAM,
-# and the probe finds them by scanning RAM for the block's ID.
+# RTT for the trace (`trace` without `trace-uart`).
 rtt-target = { version = "0.6", optional = true }
 # Output goes through our own UART, so esp-println / esp-backtrace are not used.
 # The panic handler is our own (docs/decisions.md A-04: log and halt, no restart).

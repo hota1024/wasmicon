@@ -65,7 +65,7 @@ pub const DROPPED_MARK: &str = "! dropped ";
 pub const WAIT_LIMIT_US: u64 = 1_000_000;
 
 /// An output that takes a write whole or not at all, drained by a reader
-/// that may or may not be there: RTT (`trace-rtt` in the ESP ports).
+/// that may or may not be there: RTT (the trace of the ESP ports).
 pub trait Lossy {
     /// Writes all of `bytes` and returns true, or writes nothing and
     /// returns false.

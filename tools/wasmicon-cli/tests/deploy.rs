@@ -77,7 +77,8 @@ fn opts(path: PathBuf, board: Option<&str>) -> deploy::Options {
         idle: None,
         timeout: None,
         ser: None,
-        rtt: None,
+        elf: None,
+        uart: false,
     }
 }
 
@@ -337,7 +338,8 @@ fn mode_opts(no_run: bool, monitor: bool) -> deploy::Options {
         idle: None,
         timeout: None,
         ser: None,
-        rtt: None,
+        elf: None,
+        uart: false,
     }
 }
 
@@ -394,17 +396,16 @@ fn picotool_starts_the_app_once_or_not_at_all() {
 fn monitor_hands_the_port_over_only_when_it_is_shared() {
     use wasmicon_port::profile::Flasher;
 
-    // A board with a shared port is not run by the flash step; the reset is
-    // left to espflash.
-    let m = deploy::Mode::of(
-        &mode_opts(false, true),
-        Flasher::Espflash { chip: "esp32s3" },
-    );
-    assert!(m.hand_off && m.keep_halted && m.shared_port);
+    // A board with a shared port traces on UART0 only with `--uart`: then
+    // it is not run by the flash step, and the reset is left to espflash.
+    let mut o = mode_opts(false, true);
+    o.uart = true;
+    let m = deploy::Mode::of(&o, Flasher::Espflash { chip: "esp32s3" });
+    assert!(m.hand_off && m.keep_halted && m.shared_port && !m.rtt);
 
     // With separate ports, open the port ourselves and reset ourselves.
     let m = deploy::Mode::of(&mode_opts(false, true), Flasher::Picotool);
-    assert!(!m.hand_off && !m.keep_halted && !m.shared_port);
+    assert!(!m.hand_off && !m.keep_halted && !m.shared_port && !m.rtt);
 
     // With `--no-run` there is no capture (nothing runs, so nothing comes
     // out).
@@ -413,6 +414,7 @@ fn monitor_hands_the_port_over_only_when_it_is_shared() {
         Flasher::Espflash { chip: "esp32s3" },
     );
     assert!(!m.hand_off, "tries to capture although nothing runs");
+    assert!(!m.rtt, "tries to capture although nothing runs");
     assert!(m.keep_halted);
 }
 
@@ -559,24 +561,26 @@ fn ser_is_refused_for_an_espflash_board() {
 }
 
 #[test]
-fn rtt_monitor_flashes_halted_and_does_not_hand_off() {
+fn monitor_on_an_esp_board_captures_over_rtt_by_default() {
+    // docs/decisions.md A-16: the trace of an ESP32 board goes to RTT.
     use wasmicon_port::profile::Flasher;
-    let mut o = mode_opts(false, true);
-    o.rtt = Some(PathBuf::from("fw.elf"));
-    let m = deploy::Mode::of(&o, Flasher::Espflash { chip: "esp32p4" });
+    let m = deploy::Mode::of(
+        &mode_opts(false, true),
+        Flasher::Espflash { chip: "esp32p4" },
+    );
     // `run_rtt` resets and attaches; espflash must not run the app first.
-    assert!(m.keep_halted);
-    assert!(!m.hand_off);
+    assert!(m.rtt && m.keep_halted && !m.hand_off);
 }
 
 #[test]
 fn rtt_chip_is_the_espflash_chip_and_refuses_the_pico_boards() {
     use wasmicon_cli::monitor;
-    assert_eq!(monitor::rtt_chip("esp32s3-lcd2").unwrap(), "esp32s3");
-    assert_eq!(monitor::rtt_chip("esp32p4-psram").unwrap(), "esp32p4");
-    assert_eq!(monitor::rtt_chip("esp32c5").unwrap(), "esp32c5");
-    assert!(monitor::rtt_chip("rp2350").is_err());
-    assert!(monitor::rtt_chip("nope").is_err());
+    use wasmicon_port::profile;
+    assert_eq!(monitor::rtt_chip(&profile::ESP32S3_LCD2), Some("esp32s3"));
+    assert_eq!(monitor::rtt_chip(&profile::ESP32P4_PSRAM), Some("esp32p4"));
+    assert_eq!(monitor::rtt_chip(&profile::ESP32C5), Some("esp32c5"));
+    assert_eq!(monitor::rtt_chip(&profile::RP2350), None);
+    assert_eq!(monitor::rtt_chip(&profile::RP2040), None);
 }
 
 #[test]
@@ -619,7 +623,12 @@ fn a_capture_with_dropped_lines_is_not_usable() {
         dropped,
         stopped: monitor::Stopped::Idle,
     };
-    for source in [monitor::Source::Uart, monitor::Source::Rtt] {
+    for source in [
+        monitor::Source::Uart,
+        monitor::Source::UartPico,
+        monitor::Source::UartEsp,
+        monitor::Source::Rtt,
+    ] {
         assert!(deploy::judge_capture(&plan, &stats(0), source).expect("judges"));
         assert!(!deploy::judge_capture(&plan, &stats(1), source).expect("judges"));
     }
@@ -645,18 +654,22 @@ fn rtt_target_refuses_a_missing_elf_and_an_unknown_port() {
     use wasmicon_cli::monitor;
     let dir = tmp("rtt-target");
     let missing = dir.join("no-such.elf");
-    let e = monitor::rtt_target("esp32s3", &missing, None).expect_err("no ELF");
+    let e = monitor::rtt_target(&wasmicon_port::profile::RP2350, None, None)
+        .expect_err("a Pico has no RTT path");
+    assert!(format!("{e:#}").contains("SWD probe"), "{e:#}");
+    let s3 = &wasmicon_port::profile::ESP32S3;
+    let e = monitor::rtt_target(s3, Some(&missing), None).expect_err("no ELF");
     assert!(format!("{e:#}").contains("is not a file"), "{e:#}");
     let elf = dir.join("fw.elf");
     std::fs::write(&elf, b"\x7fELF").expect("cannot write");
-    let e = monitor::rtt_target("esp32s3", &elf, Some(Path::new("/dev/no-such-port")))
+    let e = monitor::rtt_target(s3, Some(&elf), Some(Path::new("/dev/no-such-port")))
         .expect_err("no such port");
     assert!(format!("{e:#}").contains("not a serial port"), "{e:#}");
 }
 
 #[test]
 fn deploy_rtt_with_a_missing_elf_stops_before_flashing() {
-    // Settled before the write: flashed halted, a bad `--rtt` would otherwise
+    // Settled before the write: flashed halted, a bad `--elf` would otherwise
     // leave the board parked in its bootloader.
     let dir = tmp("rtt-missing-elf");
     let app = dir.join("blink.wasm");
@@ -664,9 +677,41 @@ fn deploy_rtt_with_a_missing_elf_stops_before_flashing() {
     let mut o = opts(app, Some("esp32s3"));
     o.no_run = false;
     o.monitor = true;
-    o.rtt = Some(dir.join("no-such.elf"));
+    o.elf = Some(dir.join("no-such.elf"));
     // `run` would call espflash after the check; the check fails first, so
     // no flasher runs here.
     let e = deploy::run(&o).expect_err("refused");
     assert!(format!("{e:#}").contains("is not a file"), "{e:#}");
+}
+
+#[test]
+fn elf_and_uart_are_refused_where_they_mean_nothing() {
+    // `--elf` names the ELF of an RTT capture; `--uart` picks UART0 on a board
+    // that would otherwise use RTT. Before anything is flashed.
+    let dir = tmp("elf-uart");
+    let app = dir.join("blink.wasm");
+    std::fs::write(&app, build("blink-rs")).expect("cannot write");
+    let elf = dir.join("fw.elf");
+    std::fs::write(&elf, b"\x7fELF").expect("cannot write");
+
+    let mut o = opts(app.clone(), Some("esp32s3"));
+    o.no_run = false;
+    o.monitor = true;
+    o.uart = true;
+    o.elf = Some(elf.clone());
+    let e = deploy::run(&o).expect_err("--elf with --uart");
+    assert!(
+        format!("{e:#}").contains("--elf is for the RTT capture"),
+        "{e:#}"
+    );
+
+    let mut o = opts(app, Some("rp2350"));
+    o.no_run = false;
+    o.monitor = true;
+    o.uart = true;
+    let e = deploy::run(&o).expect_err("--uart on a Pico");
+    assert!(
+        format!("{e:#}").contains("--uart is for an ESP32 board"),
+        "{e:#}"
+    );
 }
