@@ -116,6 +116,12 @@ struct SerialPort<'a> {
 /// Size of the RTT up channel that carries the trace, the same as the
 /// ESP32-S3 port's. A trace line is at most 160 bytes, so this holds a few
 /// dozen.
+///
+/// The channel, its control block and `RTT_LINE` live in `dram2` with
+/// `SCRATCH` (`.dram2_uninit`, what `ram(reclaimed)` uses), not in main RAM:
+/// there the native stack gets what the arena leaves, and these 4.6 KB took
+/// it from 20,100 B to 15,764 B, below the ~17 KB the runtime needs
+/// (docs/verification-report.md §59, §60).
 #[cfg(feature = "trace-rtt")]
 const RTT_TRACE_LEN: usize = 4096;
 
@@ -169,7 +175,10 @@ impl SerialPort<'_> {
             } else {
                 ChannelMode::NoBlockSkip
             });
-        let mut line = [0u8; RTT_LINE_MAX];
+        // SAFETY: only this function touches RTT_LINE, and it never runs
+        // twice at once: the firmware has one task, no interrupt handler
+        // writes the trace, and the reference ends with this call.
+        let line = unsafe { &mut *core::ptr::addr_of_mut!(RTT_LINE) };
         let mut len = 0;
         write_parts(parts, |b| {
             // Longer than any line `Hal` formats; cut rather than split.
@@ -188,6 +197,13 @@ impl SerialPort<'_> {
 /// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`).
 #[cfg(feature = "trace-rtt")]
 const RTT_LINE_MAX: usize = 512;
+
+/// One trace line, put together before its single RTT write. A static in
+/// `dram2` rather than a local: the trace is written from deep in a host
+/// call, where 512 bytes more would raise the stack peak.
+#[cfg(feature = "trace-rtt")]
+#[link_section = ".dram2_uninit"]
+static mut RTT_LINE: [u8; RTT_LINE_MAX] = [0; RTT_LINE_MAX];
 
 #[esp_hal::main]
 fn main() -> ! {
@@ -208,9 +224,11 @@ fn main() -> ! {
                 0: {
                     size: RTT_TRACE_LEN,
                     mode: rtt_target::ChannelMode::NoBlockSkip,
-                    name: "trace"
+                    name: "trace",
+                    section: ".dram2_uninit"
                 }
             }
+            section_cb: ".dram2_uninit"
         }
         .up
         .0,
