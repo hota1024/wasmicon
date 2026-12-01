@@ -45,6 +45,10 @@ psram-direct-read = ["psram"]
 # included), their bytes and the time spent in them. For the A/B of
 # docs/TODO.md §5-10; off by default so the normal output does not change.
 read-stats = []
+# Fills the unused native stack with a pattern at boot, so
+# `verify/stack-peak.sh` can read through the probe how deep it got. For
+# sizing the stack floor in .cargo/config.toml; off by default.
+stack-stats = []
 
 [dependencies]
 wasmicon-core = { path = "../../runtime" }

@@ -205,8 +205,29 @@ const RTT_LINE_MAX: usize = 512;
 #[link_section = ".dram2_uninit"]
 static mut RTT_LINE: [u8; RTT_LINE_MAX] = [0; RTT_LINE_MAX];
 
+/// Fills the unused native stack with `stack::PAINT` for
+/// `verify/stack-peak.sh` (`stack-stats`).
+#[cfg(feature = "stack-stats")]
+#[inline(never)]
+fn paint_stack() {
+    unsafe extern "C" {
+        static __stack_chk_guard: u32;
+    }
+    // From the word above esp-hal's stack guard: a store to the guard itself
+    // trips the watchpoint esp-hal sets on it.
+    let low = core::ptr::addr_of!(__stack_chk_guard) as usize + 4;
+    let here = 0u32;
+    let sp = core::ptr::addr_of!(here) as usize;
+    // SAFETY: `[low, sp - 512)` is stack below this frame that nothing has
+    // used yet this early in `main`; the 512 bytes left are room for
+    // `paint`'s own frame.
+    unsafe { wasmicon_port::stack::paint(low, sp - 512) };
+}
+
 #[esp_hal::main]
 fn main() -> ! {
+    #[cfg(feature = "stack-stats")]
+    paint_stack();
     // The CPU runs at the fastest clock esp-hal offers, to match the ESP32-S3.
     // `time` is not traced, so the clock does not affect the match with
     // recorded traces.

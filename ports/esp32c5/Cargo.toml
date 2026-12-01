@@ -19,6 +19,10 @@ trace = []
 # compiler and executor are left out, and an app that asks for the JIT runs
 # interpreted and says so at boot.
 jit = ["wasmicon-core/jit"]
+# Fills the unused native stack with a pattern at boot, so
+# `verify/stack-peak.sh` can read through the probe how deep it got. For
+# sizing the stack floor in .cargo/config.toml; off by default.
+stack-stats = []
 # Sends the trace to an RTT up channel over the chip's USB-Serial-JTAG instead
 # of UART0, read with `probe-rs attach`. The log and the firmware's lines stay
 # on UART0. While a debugger is attached the channel waits for room, so no

@@ -217,8 +217,29 @@ fn debugger_attached() -> bool {
 #[cfg(feature = "trace-rtt")]
 const RTT_LINE_MAX: usize = 512;
 
+/// Fills the unused native stack with `stack::PAINT` for
+/// `verify/stack-peak.sh` (`stack-stats`).
+#[cfg(feature = "stack-stats")]
+#[inline(never)]
+fn paint_stack() {
+    unsafe extern "C" {
+        static __stack_chk_guard: u32;
+    }
+    // From the word above esp-hal's stack guard: a store to the guard itself
+    // trips the watchpoint esp-hal sets on it.
+    let low = core::ptr::addr_of!(__stack_chk_guard) as usize + 4;
+    let here = 0u32;
+    let sp = core::ptr::addr_of!(here) as usize;
+    // SAFETY: `[low, sp - 512)` is stack below this frame that nothing has
+    // used yet this early in `main`; the 512 bytes left are room for
+    // `paint`'s own frame.
+    unsafe { wasmicon_port::stack::paint(low, sp - 512) };
+}
+
 #[esp_hal::main]
 fn main() -> ! {
+    #[cfg(feature = "stack-stats")]
+    paint_stack();
     // Not `CpuClock::max()`: that is 400 MHz, the v3.x maximum. ESP-IDF caps
     // silicon before v3.0 at 360 MHz unless the chips passed extra
     // qualification (`ESP_FORCE_400MHZ_ON_REV_LESS_V3` in
