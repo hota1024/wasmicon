@@ -471,7 +471,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                  press EN or run deploy again"
             );
         }
-        return judge_capture(&plan, &taken?, monitor::Source::Uart);
+        return judge_capture(&plan, &taken?, monitor::Source::UartEsp);
     }
 
     // Both flashers have started the app by now (`write-bin` resets,
@@ -502,7 +502,9 @@ pub fn run(opts: &Options) -> Result<bool> {
             timeout: opts.timeout,
         },
     )?;
-    judge_capture(&plan, &stats, monitor::Source::Uart)
+    // Only a Pico board gets here: an ESP32 board shares its port (RTT or
+    // the espflash hand-off above).
+    judge_capture(&plan, &stats, monitor::Source::UartPico)
 }
 
 /// Judges a `--monitor` capture: usable, and for a `[runtime] jit` app, run

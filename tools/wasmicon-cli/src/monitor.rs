@@ -32,7 +32,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use wasmicon_port::profile::Profile;
+use wasmicon_port::profile::{Flasher, Profile};
 
 use wasmicon_port::tier;
 
@@ -436,11 +436,11 @@ fn count_trace_lines(chunk: &[u8], partial: &mut Vec<u8>) -> usize {
     n
 }
 
-/// Captures.
+/// Captures UART0; `source` says what `report` suspects when nothing comes.
 ///
 /// # Errors
 /// When no port can be chosen or opened, or writing fails.
-pub fn run(opts: &Options) -> Result<bool> {
+pub fn run(opts: &Options, source: Source) -> Result<bool> {
     let port = choose(&ports(), opts.port.as_deref())?;
     let session = open(&port, opts.baud)?;
     eprintln!(
@@ -448,7 +448,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         session.port().display(),
         opts.baud
     );
-    capture(session, opts)
+    capture(session, opts, source)
 }
 
 /// Captures from an already open port.
@@ -458,8 +458,8 @@ pub fn run(opts: &Options) -> Result<bool> {
 ///
 /// # Errors
 /// When writing fails.
-pub fn capture(session: Session, opts: &Options) -> Result<bool> {
-    report(&capture_stats(session, opts)?, Source::Uart)
+pub fn capture(session: Session, opts: &Options, source: Source) -> Result<bool> {
+    report(&capture_stats(session, opts)?, source)
 }
 
 /// `capture`, returning what was seen instead of judging it (for `deploy`).
@@ -487,8 +487,8 @@ pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
 ///
 /// # Errors
 /// When the tool cannot be started or writing fails.
-pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options) -> Result<bool> {
-    report(&capture_cmd_stats(cmd, args, opts)?, Source::Uart)
+pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options, source: Source) -> Result<bool> {
+    report(&capture_cmd_stats(cmd, args, opts)?, source)
 }
 
 /// `capture_cmd`, returning what was seen instead of judging it (for
@@ -574,19 +574,14 @@ fn stop(child: &mut std::process::Child) {
 }
 
 /// The probe-rs chip name for RTT on `board`: the ESP chips, whose
-/// USB-Serial-JTAG carries the probe (docs/decisions.md A-16).
-///
-/// # Errors
-/// When the board is unknown or has no RTT path yet.
-pub fn rtt_chip(board: &str) -> Result<&'static str> {
-    use wasmicon_port::profile::{self, Flasher};
-    let p = profile::by_name(board).with_context(|| format!("unknown board `{board}`"))?;
-    match p.slot.map(|s| s.flasher) {
-        Some(Flasher::Espflash { chip }) => Ok(chip),
-        _ => bail!(
-            "the RTT trace needs a board whose USB carries a debug probe (the ESP32 boards); \
-             `{board}` would need an SWD probe, which wasmicon does not drive yet"
-        ),
+/// USB-Serial-JTAG carries the probe (docs/decisions.md A-16). `None` for a
+/// board with no RTT path yet (the Pico boards would need an SWD probe), whose
+/// trace is on UART0.
+#[must_use]
+pub fn rtt_chip(board: &Profile) -> Option<&'static str> {
+    match board.slot.map(|s| s.flasher) {
+        Some(Flasher::Espflash { chip }) => Some(chip),
+        _ => None,
     }
 }
 
@@ -607,6 +602,89 @@ pub fn probe_selector(port: &PortInfo) -> Option<String> {
     }
     let serial = usb.serial.as_deref()?;
     Some(format!("{:04x}:{:04x}:{serial}", usb.vid, usb.pid))
+}
+
+/// Whether a port is an ESP chip's USB-Serial-JTAG.
+fn is_usb_jtag(port: &PortInfo) -> bool {
+    port.usb
+        .as_ref()
+        .is_some_and(|u| (u.vid, u.pid) == ESP_USB_JTAG)
+}
+
+/// Decides which port an RTT capture goes through when no `--port` is
+/// given: the one ESP chip's USB-Serial-JTAG. USB-serial bridges are not
+/// counted, so a board with both its own USB and a USB-UART bridge plugged
+/// in (the Freenove ESP32-S3) is not refused for having two ports.
+///
+/// # Errors
+/// When there is no USB-Serial-JTAG port, or several.
+pub fn choose_usb_jtag(candidates: &[PortInfo]) -> Result<PathBuf> {
+    let jtag: Vec<&PortInfo> = candidates.iter().filter(|p| is_usb_jtag(p)).collect();
+    match jtag.as_slice() {
+        [] => bail!(
+            "no ESP32 USB-Serial-JTAG port found ({:04x}:{:04x}): the RTT trace is read through \
+             the board's own USB port, which carries the probe.\n  \
+             plug in the board's USB port (not the USB-UART one), or capture UART0 with --uart",
+            ESP_USB_JTAG.0,
+            ESP_USB_JTAG.1
+        ),
+        [one] => Ok(one.path.clone()),
+        many => bail!(
+            "{} ESP32 USB-Serial-JTAG ports found; pick one with --port:\n  {}",
+            many.len(),
+            list(many.iter().copied())
+        ),
+    }
+}
+
+/// Fails unless probe-rs can be started, before anything is flashed: the
+/// RTT capture runs it last, after the write and the reset.
+fn check_probe_rs() -> Result<()> {
+    let ok = Command::new("probe-rs")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !ok {
+        bail!(
+            "the RTT trace is read with probe-rs, which cannot be started; install it \
+             (https://probe.rs, `cargo install probe-rs-tools`, see `wasmicon doctor`),\n  \
+             or capture UART0 with --uart (a firmware built with `trace-uart`)"
+        );
+    }
+    Ok(())
+}
+
+/// Checks the build ID read from the board before its ELF is used for an
+/// RTT capture: the build must send a trace and be for `board`.
+///
+/// # Errors
+/// When `id` is not a build ID, is a `notrace` build, or names another
+/// profile than `board`.
+pub fn check_board_build(id: &str, board: &Profile) -> Result<()> {
+    let (version, p, variant) = crate::fw::parse_id(id)?;
+    if p.name != board.name {
+        bail!(
+            "the board runs {id}, a firmware for {}, not {}: pass the board it is with --board, \
+             or flash a {} build: wasmicon fw flash {version}/{}/trace",
+            p.name,
+            board.name,
+            board.name,
+            board.name
+        );
+    }
+    if !variant.trace {
+        bail!(
+            "the board runs {id}, which sends no trace; flash a trace build: \
+             wasmicon fw flash {version}/{}/{}",
+            p.name,
+            crate::fw::Variant {
+                trace: true,
+                jit: variant.jit
+            }
+            .name()
+        );
+    }
+    Ok(())
 }
 
 /// The `probe-rs attach` arguments that print the RTT trace as it comes:
@@ -653,14 +731,20 @@ pub struct RttTarget {
 ///
 /// # Errors
 /// When the board has no RTT path, `elf` is not a file, no single port can be
-/// chosen, the port is not a USB-Serial-JTAG with a serial number, or no ELF
-/// can be found for the firmware on the board.
+/// chosen, the port is not a USB-Serial-JTAG with a serial number, probe-rs
+/// cannot be started, or no ELF can be found for the firmware on the board.
 pub fn rtt_target(
     board: &'static Profile,
     elf: Option<&Path>,
     port: Option<&Path>,
 ) -> Result<RttTarget> {
-    let chip = rtt_chip(board.name)?;
+    let Some(chip) = rtt_chip(board) else {
+        bail!(
+            "the RTT trace needs a board whose USB carries a debug probe (the ESP32 boards); \
+             `{}` would need an SWD probe, which wasmicon does not drive yet",
+            board.name
+        );
+    };
     if let Some(e) = elf
         && !e.is_file()
     {
@@ -671,11 +755,11 @@ pub fn rtt_target(
     }
     // One port for both tools: espflash resets through it, and the probe
     // behind it is the one probe-rs reads. With several boards and no
-    // `--port`, `choose` refuses rather than guess.
+    // `--port`, `choose_usb_jtag` refuses rather than guess.
     let all = ports();
     let dev = match port {
         Some(p) => p.to_path_buf(),
-        None => choose(&all, None)?,
+        None => choose_usb_jtag(&all)?,
     };
     let Some(info) = all.iter().find(|p| p.path == dev) else {
         bail!("`{}` is not a serial port on this machine", dev.display());
@@ -690,6 +774,7 @@ pub fn rtt_target(
             info.describe()
         );
     };
+    check_probe_rs()?;
     let elf = match elf {
         Some(e) => e.to_path_buf(),
         None => board_elf(board, &dev)?,
@@ -706,20 +791,34 @@ pub fn rtt_target(
 /// session (`fw current`), and that build as installed on this machine
 /// (`fw install`, docs/decisions.md A-15). The ESP release file is the ELF.
 ///
+/// The read leaves the chip in its bootloader (`halt`): `deploy` writes the
+/// new app next, and `run_rtt` resets the board itself.
+///
 /// # Errors
-/// When the build ID cannot be read, or that build is not installed.
+/// When the build ID cannot be read, the build sends no trace or is for
+/// another profile (`check_board_build`), or that build is not installed.
 fn board_elf(board: &'static Profile, port: &Path) -> Result<PathBuf> {
     let hint = "the RTT trace needs the firmware's ELF, to find its RTT control block: \
                 pass --elf <file>, or flash an installed build with `wasmicon fw flash`; \
                 a firmware built with `trace-uart` is read with --uart";
-    let id = crate::fw::current::read(&crate::fw::current::Current {
+    let found = crate::fw::current::read(&crate::fw::current::Current {
         board,
         port: Some(port.to_path_buf()),
         ser: None,
+        halt: true,
     })
-    .context(hint)?;
-    eprintln!("the board runs {id}");
-    let elf = crate::fw::installed_elf(&id).context(hint)?;
+    .context(hint)
+    .and_then(|id| {
+        eprintln!("the board runs {id}");
+        check_board_build(&id, board)?;
+        crate::fw::installed_elf(&id).context(hint)
+    });
+    if found.is_err() {
+        // Nothing was flashed or reset, but a read that reached the chip
+        // left it halted.
+        eprintln!("  the board may be left in its bootloader by the read; press RST to run it");
+    }
+    let elf = found?;
     // A build of the source tree names the same build ID as the release
     // (`0.1.0/esp32s3/trace`), so the installed file may not be the one
     // flashed; said here, and `report` suspects it when nothing comes.
@@ -760,8 +859,14 @@ pub fn run_rtt(target: &RttTarget, opts: &Options) -> Result<Stats> {
 /// Where a capture came from, for what `report` suspects when it is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// UART0 through a USB-serial bridge.
+    /// UART0 through a USB-serial bridge, of a board not named (`monitor`
+    /// without `--board`).
     Uart,
+    /// UART0 of a Pico board, which always traces there.
+    UartPico,
+    /// UART0 of an ESP32 board (`--uart`), whose firmware traces there only
+    /// when built with `trace-uart`.
+    UartEsp,
     /// RTT through the chip's USB-Serial-JTAG (an ESP32 board).
     Rtt,
 }
@@ -781,12 +886,19 @@ pub fn report(stats: &Stats, source: Source) -> Result<bool> {
     if stats.trace_lines == 0 {
         // "Nothing captured" is never a silent success
         // (docs/verification-report.md §9).
+        let uart = "  no trace line at all. Suspect one of: wrong baud rate (everything is noise),\n  \
+                    wrong port, board not reset, or firmware flashed with the trace feature off.";
         match source {
             Source::Uart => eprintln!(
-                "  no trace line at all. Suspect one of: wrong baud rate (everything is noise),\n  \
-                 wrong port, board not reset, or firmware flashed with the trace feature off.\n  \
-                 An ESP firmware sends its trace over RTT unless built with `trace-uart`:\n  \
+                "{uart}\n  \
+                 An ESP32 firmware sends its trace over RTT unless built with `trace-uart`:\n  \
                  wasmicon monitor --board <board>"
+            ),
+            Source::UartPico => eprintln!("{uart}"),
+            Source::UartEsp => eprintln!(
+                "{uart}\n  \
+                 An ESP32 firmware traces on UART0 only when built with `trace-uart`;\n  \
+                 the default one traces over RTT (drop --uart)"
             ),
             Source::Rtt => eprintln!(
                 "  no trace line at all. Suspect one of: an ELF that is not the flashed firmware,\n  \
@@ -975,6 +1087,98 @@ mod tests {
             !msg.contains("usbmodem1101"),
             "the board's own ports are left out: {msg}"
         );
+    }
+
+    /// An ESP chip's USB-Serial-JTAG and the CH343 USB-UART bridge of the
+    /// same Freenove ESP32-S3, both plugged in.
+    fn freenove_s3_both_ports() -> Vec<PortInfo> {
+        vec![
+            usb(
+                "/dev/cu.usbmodem1101",
+                0x303A,
+                0x1001,
+                "USB JTAG/serial debug unit",
+                0,
+            ),
+            usb(
+                "/dev/cu.usbmodem5B901647841",
+                0x1A86,
+                0x55D3,
+                "USB Single Serial",
+                0,
+            ),
+        ]
+    }
+
+    #[test]
+    fn rtt_takes_the_usb_jtag_port_beside_a_bridge() {
+        // `choose` would count the CH343 too and refuse two ports.
+        let c = freenove_s3_both_ports();
+        assert!(choose(&c, None).is_err());
+        assert_eq!(
+            choose_usb_jtag(&c).expect("chooses"),
+            PathBuf::from("/dev/cu.usbmodem1101")
+        );
+    }
+
+    #[test]
+    fn rtt_with_no_usb_jtag_port_says_where_rtt_comes_from() {
+        let c = [
+            bare("/dev/cu.usbserial-1"),
+            usb("/dev/cu.usbmodem2", 0x1A86, 0x55D3, "USB Single Serial", 0),
+        ];
+        for c in [&c[..], &[]] {
+            let msg = format!("{:#}", choose_usb_jtag(c).expect_err("none"));
+            assert!(msg.contains("USB-Serial-JTAG"), "{msg}");
+            assert!(msg.contains("--uart"), "{msg}");
+            assert!(!msg.contains("USB-serial adapter"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn rtt_with_several_usb_jtag_ports_is_not_guessed() {
+        let mut c = freenove_s3_both_ports();
+        c.push(usb(
+            "/dev/cu.usbmodem2101",
+            0x303A,
+            0x1001,
+            "USB JTAG/serial debug unit",
+            0,
+        ));
+        let msg = format!("{:#}", choose_usb_jtag(&c).expect_err("two boards"));
+        assert!(msg.contains("--port"), "{msg}");
+        assert!(
+            msg.contains("usbmodem2101") && msg.contains("usbmodem1101"),
+            "{msg}"
+        );
+        assert!(
+            !msg.contains("5B901647841"),
+            "the bridge is left out: {msg}"
+        );
+    }
+
+    #[test]
+    fn rtt_needs_a_trace_build_for_the_named_board() {
+        use wasmicon_port::profile;
+        assert!(check_board_build("0.3.1/esp32s3/trace", &profile::ESP32S3).is_ok());
+        assert!(check_board_build("0.3.1/esp32s3/trace+jit", &profile::ESP32S3).is_ok());
+
+        let msg = format!(
+            "{:#}",
+            check_board_build("0.3.1/esp32s3/notrace+jit", &profile::ESP32S3).expect_err("notrace")
+        );
+        assert!(msg.contains("sends no trace"), "{msg}");
+        assert!(msg.contains("fw flash 0.3.1/esp32s3/trace+jit"), "{msg}");
+
+        let msg = format!(
+            "{:#}",
+            check_board_build("0.3.1/esp32s3-psram/trace", &profile::ESP32S3)
+                .expect_err("another profile")
+        );
+        assert!(msg.contains("for esp32s3-psram, not esp32s3"), "{msg}");
+
+        assert!(check_board_build("0.3.1/esp32c5/trace", &profile::ESP32P4).is_err());
+        assert!(check_board_build("unknown", &profile::ESP32S3).is_err());
     }
 
     #[test]

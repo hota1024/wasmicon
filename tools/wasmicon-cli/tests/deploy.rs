@@ -575,11 +575,12 @@ fn monitor_on_an_esp_board_captures_over_rtt_by_default() {
 #[test]
 fn rtt_chip_is_the_espflash_chip_and_refuses_the_pico_boards() {
     use wasmicon_cli::monitor;
-    assert_eq!(monitor::rtt_chip("esp32s3-lcd2").unwrap(), "esp32s3");
-    assert_eq!(monitor::rtt_chip("esp32p4-psram").unwrap(), "esp32p4");
-    assert_eq!(monitor::rtt_chip("esp32c5").unwrap(), "esp32c5");
-    assert!(monitor::rtt_chip("rp2350").is_err());
-    assert!(monitor::rtt_chip("nope").is_err());
+    use wasmicon_port::profile;
+    assert_eq!(monitor::rtt_chip(&profile::ESP32S3_LCD2), Some("esp32s3"));
+    assert_eq!(monitor::rtt_chip(&profile::ESP32P4_PSRAM), Some("esp32p4"));
+    assert_eq!(monitor::rtt_chip(&profile::ESP32C5), Some("esp32c5"));
+    assert_eq!(monitor::rtt_chip(&profile::RP2350), None);
+    assert_eq!(monitor::rtt_chip(&profile::RP2040), None);
 }
 
 #[test]
@@ -622,7 +623,12 @@ fn a_capture_with_dropped_lines_is_not_usable() {
         dropped,
         stopped: monitor::Stopped::Idle,
     };
-    for source in [monitor::Source::Uart, monitor::Source::Rtt] {
+    for source in [
+        monitor::Source::Uart,
+        monitor::Source::UartPico,
+        monitor::Source::UartEsp,
+        monitor::Source::Rtt,
+    ] {
         assert!(deploy::judge_capture(&plan, &stats(0), source).expect("judges"));
         assert!(!deploy::judge_capture(&plan, &stats(1), source).expect("judges"));
     }
@@ -648,6 +654,9 @@ fn rtt_target_refuses_a_missing_elf_and_an_unknown_port() {
     use wasmicon_cli::monitor;
     let dir = tmp("rtt-target");
     let missing = dir.join("no-such.elf");
+    let e = monitor::rtt_target(&wasmicon_port::profile::RP2350, None, None)
+        .expect_err("a Pico has no RTT path");
+    assert!(format!("{e:#}").contains("SWD probe"), "{e:#}");
     let s3 = &wasmicon_port::profile::ESP32S3;
     let e = monitor::rtt_target(s3, Some(&missing), None).expect_err("no ELF");
     assert!(format!("{e:#}").contains("is not a file"), "{e:#}");
@@ -660,7 +669,7 @@ fn rtt_target_refuses_a_missing_elf_and_an_unknown_port() {
 
 #[test]
 fn deploy_rtt_with_a_missing_elf_stops_before_flashing() {
-    // Settled before the write: flashed halted, a bad `--rtt` would otherwise
+    // Settled before the write: flashed halted, a bad `--elf` would otherwise
     // leave the board parked in its bootloader.
     let dir = tmp("rtt-missing-elf");
     let app = dir.join("blink.wasm");

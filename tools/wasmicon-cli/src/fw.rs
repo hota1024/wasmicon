@@ -378,14 +378,24 @@ pub struct Flash {
     pub ser: Option<String>,
 }
 
-/// The file of an installed build (`fw install`), checked against its
-/// manifest. On the ESP chips it is the firmware's ELF, which the RTT
-/// capture reads the control block's address from.
+/// An installed build (`fw install`), its file checked against its manifest.
+pub struct Installed {
+    /// The board profile the build is for.
+    pub profile: &'static Profile,
+    /// The path of the file in the store. On the ESP chips it is the
+    /// firmware's ELF, which the RTT capture reads the control block's
+    /// address from.
+    pub path: PathBuf,
+    /// The file's name, as the manifest gives it.
+    pub file: String,
+}
+
+/// Finds an installed build by its ID.
 ///
 /// # Errors
 /// When `id` is not a build ID, the build is not installed, or its file
 /// differs from the manifest.
-pub fn installed_elf(id: &str) -> Result<PathBuf> {
+pub fn installed_build(id: &str) -> Result<Installed> {
     let (version, p, _) = parse_id(id)?;
     let not_installed = || {
         format!(
@@ -395,7 +405,20 @@ pub fn installed_elf(id: &str) -> Result<PathBuf> {
     };
     let m = store::manifest(&version)?.with_context(not_installed)?;
     let b = m.find(id).with_context(not_installed)?;
-    store::installed(&version, b)?.with_context(not_installed)
+    let path = store::installed(&version, b)?.with_context(not_installed)?;
+    Ok(Installed {
+        profile: p,
+        path,
+        file: b.entry.file.clone(),
+    })
+}
+
+/// The file of an installed build (`installed_build`).
+///
+/// # Errors
+/// As `installed_build`.
+pub fn installed_elf(id: &str) -> Result<PathBuf> {
+    installed_build(id).map(|b| b.path)
 }
 
 /// Flashes an installed build: the only command that writes firmware
@@ -406,8 +429,11 @@ pub fn installed_elf(id: &str) -> Result<PathBuf> {
 /// When the build is not installed or does not match, does not fit, or the
 /// flasher cannot be started. A flasher that runs and fails is `Ok(false)`.
 pub fn flash(opts: &Flash) -> Result<bool> {
-    let (_, p, _) = parse_id(&opts.id)?;
-    let elf = installed_elf(&opts.id)?;
+    let Installed {
+        profile: p,
+        path: elf,
+        file: name,
+    } = installed_build(&opts.id)?;
     let Some(slot) = p.slot else {
         bail!("{} has no firmware", p.name);
     };
@@ -438,12 +464,7 @@ pub fn flash(opts: &Flash) -> Result<bool> {
             ("picotool", args)
         }
     };
-    println!(
-        "-> flashing {} ({})",
-        opts.id,
-        elf.file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-    );
+    println!("-> flashing {} ({name})", opts.id);
     if matches!(slot.flasher, Flasher::Picotool) {
         // docs/TODO.md §8, stage (2).
         println!(

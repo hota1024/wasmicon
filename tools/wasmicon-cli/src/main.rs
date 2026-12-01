@@ -14,7 +14,7 @@ use wasmicon_cli::{
     assets, check, console, deploy, doctor, manifest, monitor, new as new_cmd, pack,
     run as run_cmd, trace,
 };
-use wasmicon_port::profile::{Flasher, Profile};
+use wasmicon_port::profile::Profile;
 
 const USAGE: &str = "\
 wasmicon - check, run and deploy Wasmicon apps
@@ -183,7 +183,7 @@ fn dispatch() -> Result<bool> {
         "pack" => pack::run(&parse_pack(args)?),
         "deploy" => deploy::run(&parse_deploy(args)?),
         "monitor" => match parse_monitor(args)? {
-            Monitor::Uart(o) => monitor::run(&o),
+            Monitor::Uart(o, source) => monitor::run(&o, source),
             Monitor::Console(o) => console::run(&o),
             Monitor::Rtt { board, elf, opts } => {
                 let target = monitor::rtt_target(board, elf.as_deref(), opts.port.as_deref())?;
@@ -567,7 +567,8 @@ fn parse_pack(args: impl Iterator<Item = String>) -> Result<pack::Options> {
 }
 
 enum Monitor {
-    Uart(monitor::Options),
+    /// UART0, and what `report` suspects when nothing comes.
+    Uart(monitor::Options, monitor::Source),
     Console(console::Options),
     Rtt {
         board: &'static Profile,
@@ -615,23 +616,46 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
         }
     }
 
+    if use_console {
+        for (given, name) in [
+            (board.is_some(), "--board"),
+            (elf.is_some(), "--elf"),
+            (uart, "--uart"),
+        ] {
+            if given {
+                bail!(
+                    "--console reads the board's USB console (the log, no trace); \
+                     {name} is for the trace, pass one"
+                );
+            }
+        }
+    }
+    if uart && board.is_none() {
+        bail!(
+            "--uart reads UART0 of the ESP32 board named with --board; without --board, \
+             monitor reads UART0 already"
+        );
+    }
     // An ESP32 board traces over RTT (docs/decisions.md A-16); naming one
     // selects that capture unless `--uart` says the firmware traces on UART0.
-    let rtt_board = match board.as_deref() {
+    let esp_board = match board.as_deref() {
         Some(name) => {
             let p = pack::resolve_board(name)?;
-            let esp = matches!(p.slot.map(|s| s.flasher), Some(Flasher::Espflash { .. }));
-            (esp && !uart).then_some(p)
+            if monitor::rtt_chip(p).is_none() {
+                bail!(
+                    "a Pico's trace is read from UART0 without --board (`wasmicon monitor`); \
+                     --board picks the RTT trace of an ESP32 board, and `{}` is not one",
+                    p.name
+                );
+            }
+            Some(p)
         }
         None => None,
     };
-    if elf.is_some() && rtt_board.is_none() {
+    if elf.is_some() && (esp_board.is_none() || uart) {
         bail!("--elf is for the RTT trace: pass an ESP32 board with --board, and no --uart");
     }
-    if let Some(board) = rtt_board {
-        if use_console {
-            bail!("--board reads the trace over RTT and --console the USB console; pass one");
-        }
+    if let (Some(board), false) = (esp_board, uart) {
         if baud.is_some() {
             bail!(
                 "--baud is for UART0; the RTT trace has no baud rate (pass --uart to read UART0)"
@@ -662,13 +686,21 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
             timeout,
         }));
     }
-    Ok(Monitor::Uart(monitor::Options {
-        port,
-        baud: baud.unwrap_or(monitor::DEFAULT_BAUD),
-        out,
-        idle,
-        timeout,
-    }))
+    let source = if esp_board.is_some() {
+        monitor::Source::UartEsp
+    } else {
+        monitor::Source::Uart
+    };
+    Ok(Monitor::Uart(
+        monitor::Options {
+            port,
+            baud: baud.unwrap_or(monitor::DEFAULT_BAUD),
+            out,
+            idle,
+            timeout,
+        },
+        source,
+    ))
 }
 
 enum TraceCmd {
@@ -867,6 +899,8 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 board: pack::resolve_board(&board)?,
                 port,
                 ser,
+                // `fw current` leaves the firmware running.
+                halt: false,
             })?;
             let (version, ..) = wasmicon_cli::fw::parse_id(&id)?;
             let installed =
