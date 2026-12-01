@@ -840,9 +840,11 @@ impl<S: Serial> Board for EspBoard<S> {
     }
 
     fn sleep_us(&mut self, us: u32) {
+        // The USB console has no interrupt; waiting is when it sends. Once
+        // first, so `sleep(0)` and a target already passed send too.
+        self.serial.poll();
         let target = self.now_us().saturating_add(u64::from(us));
         while self.now_us() < target {
-            // The USB console has no interrupt; waiting is when it sends.
             self.serial.poll();
             core::hint::spin_loop();
         }

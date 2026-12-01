@@ -1,46 +1,66 @@
 //! A USB console fed from a `LineQueue` into a small transmit FIFO, polled
-//! instead of driven by an interrupt (docs/decisions.md A-11,
+//! instead of driven by an interrupt (docs/decisions.md A-18,
 //! docs/TODO.md §5-11).
 //!
-//! This is the ESP ports' USB-Serial-JTAG: a 64-byte FIFO the host empties
-//! when it reads, with no per-packet "taken" notice and no DTR the firmware
-//! can see. The ESP32-P4 v1.0 cannot enable an interrupt at all
-//! (docs/TODO.md §1.3.2), so the queue moves on only when the port calls `write_line` or
-//! `poll`: on every line, while the guest sleeps and while the firmware parks.
-//! A guest that computes for long without a line or a sleep leaves its last
-//! lines queued until then.
+//! This is the ESP ports' USB-Serial-JTAG: a 64-byte FIFO that goes out as
+//! one packet when the port marks it done, and that the host empties when it
+//! reads. There is no DTR the firmware can see. The ESP32-P4 v1.0 cannot
+//! enable an interrupt at all (docs/TODO.md §1.3.2), so the queue moves on
+//! only when the port calls `write_line` or `poll`: on every line, the trace
+//! included, while the guest sleeps and while the firmware parks
+//! (`idle::halt`). A guest that computes for long without a line or a sleep
+//! leaves its last lines queued until then.
 //!
-//! What the FIFO holds waits there until a host reads, so the boot lines wait
-//! for the host as they do on the RP2350. What it cannot do is take a byte
-//! back: bytes already in the FIFO when the port closes or the cable goes
-//! reach the next reader, so a line longer than the FIFO can be cut at a
-//! session boundary. The ROM's own output can leave a fragment there too.
+//! One packet is in the FIFO at a time: the next goes in only once the host
+//! has taken the last (`TxFifo::ready`). A packet of the full 64 bytes is
+//! followed by a short one, empty if nothing else is queued, since a host
+//! holds back a transfer that ends on a full packet (as the RP2350's console
+//! does in `ports/rp2350/src/usb.rs`). Bytes count as sent once they are in
+//! the FIFO: nothing takes them back, so bytes in the FIFO when the port
+//! closes or the cable goes reach the next reader, and a line longer than the
+//! FIFO can be cut at a session boundary. The ROM's own output can leave a
+//! fragment there too.
 
 use crate::line_queue::{self, FIRMWARE_RESERVE, LineQueue};
 use crate::serial::LineKind;
 
-/// The transmit FIFO of a USB serial peripheral.
+/// The bytes one packet holds, the most `poll` puts before `send`.
+pub const PACKET: usize = 64;
+
+/// The transmit side of a USB serial peripheral that sends one packet at a
+/// time from a FIFO.
 pub trait TxFifo {
-    /// The FIFO takes at least one more byte.
-    fn has_room(&self) -> bool;
-    /// Puts one byte in. Only after `has_room`.
+    /// The host has taken the last packet sent, so a new one may go in.
+    /// Never waits.
+    fn ready(&mut self) -> bool;
+    /// Puts one byte into the packet being built. Only after `ready`, and at
+    /// most `PACKET` times before `send`.
     fn put(&mut self, byte: u8);
-    /// Marks what is in the FIFO as ready to go out.
+    /// Hands what was put to the host as one packet; with nothing put, a
+    /// zero-length packet.
     fn send(&mut self);
+    /// Drops what the host sent, so a terminal that types never stalls on a
+    /// full receive FIFO. The console carries nothing in.
+    fn discard_input(&mut self) {}
 }
 
-/// The console: the queue and the FIFO it feeds.
-pub struct FifoConsole<F, const N: usize> {
+/// The console: the FIFO and the queue it feeds. The queue is borrowed, so
+/// a port keeps it in a static where it likes and the console stays small.
+pub struct FifoConsole<'q, F, const N: usize> {
     fifo: F,
-    queue: LineQueue<N>,
+    queue: &'q mut LineQueue<N>,
+    /// The last packet was full, so a short one (empty if nothing is left)
+    /// must follow to end the transfer.
+    full: bool,
 }
 
-impl<F: TxFifo, const N: usize> FifoConsole<F, N> {
+impl<'q, F: TxFifo, const N: usize> FifoConsole<'q, F, N> {
     #[must_use]
-    pub const fn new(fifo: F) -> Self {
+    pub fn new(fifo: F, queue: &'q mut LineQueue<N>) -> Self {
         FifoConsole {
             fifo,
-            queue: LineQueue::new(),
+            queue,
+            full: false,
         }
     }
 
@@ -59,28 +79,35 @@ impl<F: TxFifo, const N: usize> FifoConsole<F, N> {
         &mut self.fifo
     }
 
-    /// Moves queued bytes into the FIFO while it has room. Never waits.
+    /// Puts the next packet into the FIFO if the host has taken the last one.
+    /// Never waits. With nothing queued and no packet owed it copies nothing
+    /// and asks the FIFO only to drop input, so it is cheap on every line.
     pub fn poll(&mut self) {
+        self.fifo.discard_input();
         // Sending made room: the dropped count need not wait for a new line.
         self.queue.note_dropped(FIRMWARE_RESERVE);
-        let mut moved = false;
-        let mut chunk = [0u8; 64];
-        loop {
-            let n = self.queue.peek(&mut chunk);
-            let mut put = 0;
-            while put < n && self.fifo.has_room() {
-                self.fifo.put(chunk[put]);
-                put += 1;
-            }
-            // Bytes in the FIFO count as taken: there is no later notice.
-            self.queue.advance(put);
-            moved |= put > 0;
-            if put == 0 || put < n {
+        if self.queue.is_empty() && !self.full {
+            return;
+        }
+        if !self.fifo.ready() {
+            return;
+        }
+        let mut chunk = [0u8; PACKET];
+        let mut n = 0;
+        while n < PACKET {
+            let got = self.queue.peek(&mut chunk[..PACKET - n]);
+            if got == 0 {
                 break;
             }
+            for &b in &chunk[..got] {
+                self.fifo.put(b);
+            }
+            // Bytes in the FIFO count as taken: nothing takes them back.
+            self.queue.advance(got);
+            n += got;
         }
-        if moved {
-            self.fifo.send();
-        }
+        // With `n == 0` this is the zero-length packet a full one owes.
+        self.fifo.send();
+        self.full = n == PACKET;
     }
 }
