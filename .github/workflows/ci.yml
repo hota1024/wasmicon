@@ -137,6 +137,12 @@ jobs:
       - run: cargo clippy --release -- -D warnings
       - run: cargo clippy --release --features jit -- -D warnings
       - run: cargo build --release
+      # The trace on UART0 instead of RTT (docs/decisions.md A-16), and the
+      # release's `notrace` variants (docs/firmware-manager.md §4).
+      - run: cargo clippy --release --features trace-uart -- -D warnings
+      - run: cargo build --release --features trace-uart
+      - run: cargo clippy --release --no-default-features -- -D warnings
+      - run: cargo build --release --no-default-features
 
   # ESP32-P4 port. RISC-V like the C5; the build also links in pre-v3.x and
   # the local esp-sync copy, so a change upstream that breaks them shows here.
@@ -155,6 +161,12 @@ jobs:
       - run: cargo clippy --release -- -D warnings
       - run: cargo clippy --release --features jit -- -D warnings
       - run: cargo build --release
+      # The trace on UART0 instead of RTT (docs/decisions.md A-16), and the
+      # release's `notrace` variants (docs/firmware-manager.md §4).
+      - run: cargo clippy --release --features trace-uart -- -D warnings
+      - run: cargo build --release --features trace-uart
+      - run: cargo clippy --release --no-default-features -- -D warnings
+      - run: cargo build --release --no-default-features
       # The `esp32p4-psram` firmware: the arena in PSRAM, and the Tab5 panel's
       # frame buffer after it.
       - run: cargo clippy --release --features psram -- -D warnings
