@@ -576,3 +576,28 @@ fn rtt_chip_is_the_espflash_chip_and_refuses_the_pico_boards() {
     assert!(monitor::rtt_chip("rp2350").is_err());
     assert!(monitor::rtt_chip("nope").is_err());
 }
+
+#[test]
+fn the_probe_behind_an_esp_usb_jtag_port_is_selected_by_its_serial() {
+    use wasmicon_cli::monitor::{PortInfo, Usb, probe_selector};
+    let port = |vid, pid, serial: Option<&str>| PortInfo {
+        path: PathBuf::from("/dev/cu.usbmodem1101"),
+        usb: Some(Usb {
+            vid,
+            pid,
+            product: None,
+            serial: serial.map(str::to_string),
+            interface: None,
+        }),
+    };
+    assert_eq!(
+        probe_selector(&port(0x303A, 0x1001, Some("38:44:BE:AA:0B:9C"))).as_deref(),
+        Some("303a:1001:38:44:BE:AA:0B:9C")
+    );
+    // A CH343 bridge has no probe behind it; neither has a port with no serial.
+    assert_eq!(
+        probe_selector(&port(0x1A86, 0x55D3, Some("5B90164784"))),
+        None
+    );
+    assert_eq!(probe_selector(&port(0x303A, 0x1001, None)), None);
+}

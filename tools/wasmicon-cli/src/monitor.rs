@@ -575,18 +575,41 @@ pub fn rtt_chip(board: &str) -> Result<&'static str> {
     }
 }
 
+/// The VID and PID of the ESP chips' USB-Serial-JTAG: one USB device that
+/// is both the serial port espflash resets through and the probe probe-rs
+/// reads RTT through.
+const ESP_USB_JTAG: (u16, u16) = (0x303A, 0x1001);
+
+/// The `--probe` selector of the probe behind a serial port, when the port
+/// is an ESP chip's USB-Serial-JTAG with a serial number. probe-rs lists
+/// such a probe as `303a:1001:<serial>` (the serial is the chip's MAC), so
+/// the probe is the board the port resets, even with several connected.
+#[must_use]
+pub fn probe_selector(port: &PortInfo) -> Option<String> {
+    let usb = port.usb.as_ref()?;
+    if (usb.vid, usb.pid) != ESP_USB_JTAG {
+        return None;
+    }
+    let serial = usb.serial.as_deref()?;
+    Some(format!("{:04x}:{:04x}:{serial}", usb.vid, usb.pid))
+}
+
 /// The `probe-rs attach` arguments that print the RTT trace as it comes:
 /// no timestamp or location, so the lines are the trace itself.
 #[must_use]
-pub fn probe_rs_attach_args(chip: &str, elf: &Path) -> Vec<String> {
-    vec![
+pub fn probe_rs_attach_args(chip: &str, elf: &Path, probe: Option<&str>) -> Vec<String> {
+    let mut args = vec![
         "attach".to_string(),
         "--chip".to_string(),
         chip.to_string(),
         "--no-timestamps".to_string(),
         "--no-location".to_string(),
-        elf.to_string_lossy().into_owned(),
-    ]
+    ];
+    if let Some(p) = probe {
+        args.extend(["--probe".to_string(), p.to_string()]);
+    }
+    args.push(elf.to_string_lossy().into_owned());
+    args
 }
 
 /// Resets the board with `espflash reset` and captures the trace over RTT
@@ -607,11 +630,20 @@ pub fn run_rtt(chip: &str, elf: &Path, port: Option<&Path>, opts: &Options) -> R
             elf.display()
         );
     }
+    // One port for both tools: espflash resets through it, and the probe
+    // behind it is the one probe-rs reads (`probe_selector`). With several
+    // boards and no `--port`, `choose` refuses rather than guess.
+    let all = ports();
+    let dev = match port {
+        Some(p) => p.to_path_buf(),
+        None => choose(&all, None)?,
+    };
+    let probe = all.iter().find(|p| p.path == dev).and_then(probe_selector);
     let mut reset = Command::new("espflash");
-    reset.args(["reset", "--chip", chip]);
-    if let Some(dev) = port {
-        reset.arg("--port").arg(dev);
-    }
+    reset
+        .args(["reset", "--chip", chip])
+        .arg("--port")
+        .arg(&dev);
     let status = reset
         .status()
         .context("cannot start espflash (run `wasmicon doctor` to see what is installed)")?;
@@ -619,7 +651,7 @@ pub fn run_rtt(chip: &str, elf: &Path, port: Option<&Path>, opts: &Options) -> R
         bail!("espflash reset failed (see the output above)");
     }
     eprintln!("reset; attaching probe-rs to the {chip}");
-    let args = probe_rs_attach_args(chip, elf);
+    let args = probe_rs_attach_args(chip, elf, probe.as_deref());
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     capture_cmd("probe-rs", &args, opts)
 }

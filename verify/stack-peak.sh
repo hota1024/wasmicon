@@ -11,6 +11,9 @@
 # Usage:
 #   sh verify/stack-peak.sh <chip> <firmware.elf>
 #   sh verify/stack-peak.sh esp32s3 ports/esp32s3/target/xtensa-esp32s3-none-elf/release/wasmicon-esp32s3
+#
+# With several probes connected, name one the way probe-rs does:
+#   PROBE_RS_PROBE=303a:1001:<MAC> sh verify/stack-peak.sh ...
 set -eu
 
 if [ $# -ne 2 ]; then
