@@ -120,8 +120,18 @@ struct SerialPort<'a> {
     drops: wasmicon_port::serial::Drops,
 }
 
-/// Size of the RTT up channel that carries the trace. DRAM is nearly full on
-/// this port; a trace line is at most 160 bytes, so this holds a few dozen.
+/// Size of the RTT up channel that carries the trace. A trace line is at most
+/// 160 bytes, so this holds a few dozen.
+///
+/// The channel, its control block and `RTT_LINE` live in `dram2_seg`, the
+/// RAM the ROM bootloader used, free once the firmware runs and otherwise
+/// unused by this port (esp-hal's `.dram2_uninit`). In the main DRAM the
+/// 4 KiB came off the native stack: the arena takes the rest, and the stack
+/// gets what is left, about 17 KB, which is what the runtime needs. The stack
+/// then ran over the control block at boot and the firmware never started.
+/// RTC FAST memory would do as well, but probe-rs does not count it as RAM on
+/// this chip and never finds the control block there
+/// (docs/verification-report.md §59).
 #[cfg(feature = "trace-rtt")]
 const RTT_TRACE_LEN: usize = 4096;
 
@@ -175,7 +185,10 @@ impl SerialPort<'_> {
             } else {
                 ChannelMode::NoBlockSkip
             });
-        let mut line = [0u8; RTT_LINE_MAX];
+        // SAFETY: only this function touches RTT_LINE, and it never runs
+        // twice at once: the firmware has one task, no interrupt handler
+        // writes the trace, and the reference ends with this call.
+        let line = unsafe { &mut *core::ptr::addr_of_mut!(RTT_LINE) };
         let mut len = 0;
         write_parts(parts, |b| {
             // Longer than any line `Hal` formats; cut rather than split.
@@ -194,6 +207,13 @@ impl SerialPort<'_> {
 /// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`).
 #[cfg(feature = "trace-rtt")]
 const RTT_LINE_MAX: usize = 512;
+
+/// One trace line, put together before its single RTT write. A static in
+/// `dram2_seg` rather than a local: the trace is written from deep in a
+/// host call, where 512 bytes more would raise the stack peak.
+#[cfg(feature = "trace-rtt")]
+#[link_section = ".dram2_uninit"]
+static mut RTT_LINE: [u8; RTT_LINE_MAX] = [0; RTT_LINE_MAX];
 
 #[esp_hal::main]
 fn main() -> ! {
@@ -216,9 +236,11 @@ fn main() -> ! {
                 0: {
                     size: RTT_TRACE_LEN,
                     mode: rtt_target::ChannelMode::NoBlockSkip,
-                    name: "trace"
+                    name: "trace",
+                    section: ".dram2_uninit"
                 }
             }
+            section_cb: ".dram2_uninit"
         }
         .up
         .0,
