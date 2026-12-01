@@ -217,7 +217,7 @@ fn gpio_limits_are_what_the_ports_have() {
     assert_eq!(
         profile::ESP32S3.reserved,
         [
-            22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44
+            19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44
         ]
     );
     assert_eq!(bus_pins(&profile::ESP32S3), [8, 9, 11, 12, 13, 48]);
@@ -225,7 +225,7 @@ fn gpio_limits_are_what_the_ports_have() {
     assert_eq!(
         profile::ESP32S3_LCD2.reserved,
         [
-            0, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 43, 44
+            0, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 43, 44
         ]
     );
     assert_eq!(bus_pins(&profile::ESP32S3_LCD2), [8, 9, 38, 39, 40]);
@@ -238,6 +238,20 @@ fn gpio_limits_are_what_the_ports_have() {
     assert_eq!(profile::ESP32P4.gpio_count, 55);
     assert_eq!(profile::ESP32P4.reserved, [24, 25, 37, 38]);
     assert_eq!(bus_pins(&profile::ESP32P4), [5, 18, 19, 53, 54]);
+}
+
+#[test]
+fn every_esp32s3_profile_reserves_the_chips_pins() {
+    // The ESP32-S3's own reserved pins (the USB-Serial-JTAG pads, flash,
+    // octal PSRAM, the trace UART) hold on every board built on the chip; a
+    // board may only add to them (the LCD-2 adds GPIO0 and GPIO41).
+    // `ports/esp32s3/src/board.rs` builds its LCD-2 `reserved()` the same
+    // way, from `chip_reserved`.
+    for p in [&profile::ESP32S3_PSRAM, &profile::ESP32S3_LCD2] {
+        for pin in profile::ESP32S3.reserved {
+            assert!(p.reserved.contains(pin), "{}: GPIO{pin}", p.name);
+        }
+    }
 }
 
 #[test]

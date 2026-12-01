@@ -891,10 +891,18 @@ status-led = 2
 
     #[test]
     fn the_wiring_is_checked_against_the_board_offline() {
-        // The trace UART (GP0), an I2C pin (GP4), the same number assigned
-        // twice, a board that does not exist. All stop before flashing.
+        // The trace UART (GP0), the ESP32-S3's USB D- / D+ (GPIO19/20), an
+        // I2C pin (GP4), the same number assigned twice, a board that does
+        // not exist. All stop before flashing.
         for (name, text, needle) in [
             ("reserved", "[board.rp2350.roles]\nx = 0\n", "reserved"),
+            ("usb-dm", "[board.esp32s3.roles]\nx = 19\n", "reserved"),
+            ("usb-dp", "[board.esp32s3.roles]\nx = 20\n", "reserved"),
+            (
+                "lcd2-usb",
+                "[board.esp32s3-lcd2.roles]\nx = 20\n",
+                "reserved",
+            ),
             ("bus", "[board.rp2350.roles]\nx = 4\n", "spi / i2c"),
             ("dup", "[board.rp2350.roles]\na = 15\nb = 15\n", "share"),
             ("range", "[board.rp2350.roles]\nx = 30\n", "out of range"),
@@ -1285,6 +1293,13 @@ driver = "tab5"
                 "two roles share one gpio",
             ),
             (
+                "xpt2046-usb-pin",
+                "[board.esp32s3.display]\ndriver = \"ili9341\"\ncs = 10\ndc = 14\nrst = 15\n\
+                 [board.esp32s3.touch]\ndriver = \"xpt2046\"\ncs = 16\nirq = 20\n\
+                 x-min = 200\nx-max = 3900\ny-min = 200\ny-max = 3900",
+                "[board.esp32s3.touch]: role gpio is reserved",
+            ),
+            (
                 "xpt2046-same-ends",
                 "[board.esp32s3.display]\ndriver = \"ili9341\"\ncs = 10\ndc = 14\nrst = 15\n\
                  [board.esp32s3.touch]\ndriver = \"xpt2046\"\ncs = 16\n\
@@ -1387,6 +1402,37 @@ driver = "tab5"
                 "reserved",
                 "[board.esp32s3.spi.0]\nsck = 36\nmosi = 2\nmiso = 3\n",
                 "sck = 36: the pin is reserved",
+            ),
+            // GPIO19/20, the USB-Serial-JTAG pads, on every signal.
+            (
+                "usb-sck",
+                "[board.esp32s3.spi.0]\nsck = 19\nmosi = 2\nmiso = 3\n",
+                "[board.esp32s3.spi.0] sck = 19: the pin is reserved",
+            ),
+            (
+                "usb-mosi",
+                "[board.esp32s3.spi.0]\nsck = 1\nmosi = 20\nmiso = 3\n",
+                "[board.esp32s3.spi.0] mosi = 20: the pin is reserved",
+            ),
+            (
+                "usb-miso",
+                "[board.esp32s3-lcd2.spi.0]\nsck = 1\nmosi = 2\nmiso = 19\n",
+                "[board.esp32s3-lcd2.spi.0] miso = 19: the pin is reserved",
+            ),
+            (
+                "usb-sda",
+                "[board.esp32s3.i2c.0]\nsda = 20\nscl = 5\n",
+                "[board.esp32s3.i2c.0] sda = 20: the pin is reserved",
+            ),
+            (
+                "usb-scl",
+                "[board.esp32s3.i2c.0]\nsda = 4\nscl = 19\n",
+                "[board.esp32s3.i2c.0] scl = 19: the pin is reserved",
+            ),
+            (
+                "usb-display",
+                "[board.esp32s3.display]\ndriver = \"ili9341\"\ncs = 10\ndc = 19\nrst = 15\n",
+                "[board.esp32s3.display]: role gpio is reserved",
             ),
             (
                 "funcsel",
