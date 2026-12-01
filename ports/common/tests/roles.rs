@@ -302,40 +302,109 @@ fn parse_text(text: &str, limits: &Limits<'_>) -> Result<Wiring, RolesError> {
 
 #[test]
 fn the_esp32s3_usb_pins_are_reserved() {
-    // GPIO19/20 are USB D- / D+ of the USB-Serial-JTAG (flashing, the USB
-    // console and the RTT trace). Handing one to the guest would let
-    // `gpio.pin.open` cut the USB link, so neither a role, a bus pin nor a
-    // display pin may take it, on any ESP32-S3 profile.
+    // GPIO19/20 are USB D- / D+ of the chip's USB-Serial-JTAG, through
+    // which espflash flashes and resets the board and a debug probe (JTAG,
+    // probe-rs) attaches. Opening either as a GPIO cuts that link, so no
+    // role, bus signal, display pin or touch pin may take it, on any
+    // ESP32-S3 profile.
     for profile in [
         &profile::ESP32S3,
         &profile::ESP32S3_PSRAM,
         &profile::ESP32S3_LCD2,
     ] {
+        let name = profile.name;
         let limits = Limits::of(profile);
         for pin in [19, 20] {
-            let name = profile.name;
             assert!(
                 parse_text(&format!("led={pin}\n"), &limits).err() == Some(RolesError::Reserved),
                 "{name}: role on GPIO{pin}"
             );
-            assert!(
-                parse_text(&format!("@spi0=sck={pin} mosi=2 miso=3\n"), &limits).err()
-                    == Some(RolesError::BadBus),
-                "{name}: SCK on GPIO{pin}"
-            );
-            let d = DisplayConfig::St7789 {
+
+            // Every bus signal, moved alone onto the pin (the others on free
+            // pins), fails for the reserved pin and nothing else.
+            let spi = |sck, mosi, miso| Buses {
+                spi0: Some(SpiPins { sck, mosi, miso }),
+                i2c0: None,
+            };
+            let i2c = |sda, scl| Buses {
+                spi0: None,
+                i2c0: Some(I2cPins { sda, scl }),
+            };
+            for (signal, buses) in [
+                (Signal::Sck, spi(pin, 2, 3)),
+                (Signal::Mosi, spi(1, pin, 3)),
+                (Signal::Miso, spi(1, 2, pin)),
+                (Signal::Sda, i2c(pin, 5)),
+                (Signal::Scl, i2c(4, pin)),
+            ] {
+                let w = Wiring {
+                    buses,
+                    ..Wiring::EMPTY
+                };
+                assert_eq!(
+                    limits.bus_pins(&w).err(),
+                    Some(BusError::Pin {
+                        signal,
+                        pin,
+                        fault: PinFault::Reserved
+                    }),
+                    "{name}: {signal:?} on GPIO{pin}"
+                );
+            }
+
+            let display = DisplayConfig::Ili9341 {
                 spi: 0,
-                cs: 45,
-                dc: pin,
-                rst: None,
-                bl: Some(1),
+                cs: 10,
+                dc: 14,
+                rst: 15,
                 rotation: 90,
                 scale: 1,
             };
-            assert!(
-                d.check(&limits, &RoleMap::EMPTY) == Err(RolesError::Reserved),
-                "{name}: display DC on GPIO{pin}"
-            );
+            for (what, d) in [
+                (
+                    "ILI9341 DC",
+                    DisplayConfig::Ili9341 {
+                        spi: 0,
+                        cs: 10,
+                        dc: pin,
+                        rst: 15,
+                        rotation: 90,
+                        scale: 1,
+                    },
+                ),
+                (
+                    "ST7789 backlight",
+                    DisplayConfig::St7789 {
+                        spi: 0,
+                        cs: 45,
+                        dc: 42,
+                        rst: None,
+                        bl: Some(pin),
+                        rotation: 90,
+                        scale: 1,
+                    },
+                ),
+            ] {
+                assert!(
+                    d.check(&limits, &RoleMap::EMPTY) == Err(RolesError::Reserved),
+                    "{name}: {what} on GPIO{pin}"
+                );
+            }
+
+            let touch = |cs, irq| TouchConfig::Xpt2046 {
+                cs,
+                irq,
+                x_min: 200,
+                x_max: 3900,
+                y_min: 200,
+                y_max: 3900,
+            };
+            for (what, t) in [("CS", touch(pin, Some(17))), ("IRQ", touch(16, Some(pin)))] {
+                assert!(
+                    t.check(Some(&display), &limits, &RoleMap::EMPTY) == Err(RolesError::Reserved),
+                    "{name}: touch {what} on GPIO{pin}"
+                );
+            }
         }
     }
 }

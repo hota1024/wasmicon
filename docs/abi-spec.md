@@ -372,8 +372,9 @@ I2C0 on PORT.A (GPIO53/54) and SPI2 on the M5-Bus (GPIO5/18/19). Which of GPIO53
 PORT.A is not settled (docs/TODO.md §1.3.2). GPIO32..=38 are strapping pins and were avoided.
 On another P4 board the same firmware runs, but the bus pins may land on something the board uses.
 
-On the ESP32-S3, 19/20 are the USB-Serial-JTAG pads (USB D- / D+, which carry flashing, the USB console and
-the RTT trace), 26..=32 are flash / PSRAM, **33..=37 are the octal PSRAM's extra lines** and 43/44 are the
+On the ESP32-S3, 19/20 are the pads (USB D- / D+) of the chip's USB-Serial-JTAG, through which espflash
+flashes and resets the board and a debug probe (JTAG, probe-rs) attaches, so opening them as GPIO would cut that
+link; 26..=32 are flash / PSRAM, **33..=37 are the octal PSRAM's extra lines** and 43/44 are the
 trace UART0; none of these are exposed to the guest either. The Freenove ESP32-S3-WROOM board has octal PSRAM
 in the module package, so 35..=37 stay wired to it whether or not the firmware uses PSRAM (2026-10-22,
 docs/verification-report.md §21).

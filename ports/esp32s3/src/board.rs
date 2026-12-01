@@ -77,11 +77,11 @@ const FUN_DRV_DEFAULT: u8 = 2;
 /// (docs/verification-report.md §7).
 const SIG_GPIO_OUT: u16 = 256;
 
-/// GPIOs not released to the guest.
+/// GPIOs of the ESP32-S3 chip not released to the guest, on every board.
 ///
-/// - 19, 20: USB D- / D+ of the USB-Serial-JTAG, which carries flashing, the
-///   USB console and the RTT trace through probe-rs. Opening either as a
-///   GPIO cuts the USB link
+/// - 19, 20: USB D- / D+ of the chip's USB-Serial-JTAG, through which
+///   espflash flashes and resets the board and a debug probe (JTAG,
+///   probe-rs) attaches. Opening either as a GPIO cuts that link
 /// - 22..=25: do not exist on the ESP32-S3
 /// - 26..=32: SPI flash and PSRAM; touching them while executing from XIP
 ///   crashes the firmware
@@ -91,9 +91,14 @@ const SIG_GPIO_OUT: u16 = 256;
 ///   PSRAM pins; 33 and 34 are not brought out)
 /// - 43, 44: UART0, which carries the trace (wired to USB-serial on the
 ///   Freenove board)
+const fn chip_reserved(index: u32) -> bool {
+    matches!(index, 19 | 20 | 22..=37 | 43 | 44)
+}
+
+/// GPIOs not released to the guest: the chip's (`chip_reserved`).
 #[cfg(not(feature = "lcd2"))]
 const fn reserved(index: u32) -> bool {
-    matches!(index, 19 | 20 | 22..=37 | 43 | 44)
+    chip_reserved(index)
 }
 
 /// The LCD-2 also reserves GPIO0 (the BOOT strap, and the panel's reset
@@ -101,7 +106,7 @@ const fn reserved(index: u32) -> bool {
 /// `deselect_sd_card`).
 #[cfg(feature = "lcd2")]
 const fn reserved(index: u32) -> bool {
-    matches!(index, 0 | 19 | 20 | 22..=37 | 41 | 43 | 44)
+    chip_reserved(index) || matches!(index, 0 | 41)
 }
 
 // The wiring-table check (CLI and firmware, `wasmicon_port::roles`) uses the

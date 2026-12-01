@@ -241,6 +241,20 @@ fn gpio_limits_are_what_the_ports_have() {
 }
 
 #[test]
+fn every_esp32s3_profile_reserves_the_chips_pins() {
+    // The ESP32-S3's own reserved pins (the USB-Serial-JTAG pads, flash,
+    // octal PSRAM, the trace UART) hold on every board built on the chip; a
+    // board may only add to them (the LCD-2 adds GPIO0 and GPIO41).
+    // `ports/esp32s3/src/board.rs` builds its LCD-2 `reserved()` the same
+    // way, from `chip_reserved`.
+    for p in [&profile::ESP32S3_PSRAM, &profile::ESP32S3_LCD2] {
+        for pin in profile::ESP32S3.reserved {
+            assert!(p.reserved.contains(pin), "{}: GPIO{pin}", p.name);
+        }
+    }
+}
+
+#[test]
 fn bus_pins_move_only_where_the_port_implements_the_buses() {
     // The ESP32 GPIO matrix routes anywhere; the RP2350's FUNCSEL reaches
     // fixed sets. The rp2040 implements neither bus and the host mock has no
