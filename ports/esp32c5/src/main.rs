@@ -104,8 +104,20 @@ static mut SCRATCH: MaybeUninit<[u8; wasmicon_port::profile::ESP32C5.scratch]> =
 /// be too small.
 const MCU_CONFIG: Config = wasmicon_port::profile::ESP32C5.config;
 
-/// Output to UART0.
-struct SerialPort<'a>(Uart<'a, esp_hal::Blocking>);
+/// Output to UART0, and with `trace-rtt` the trace to an RTT up channel.
+struct SerialPort<'a> {
+    uart: Uart<'a, esp_hal::Blocking>,
+    #[cfg(feature = "trace-rtt")]
+    rtt: rtt_target::UpChannel,
+    #[cfg(feature = "trace-rtt")]
+    drops: wasmicon_port::serial::Drops,
+}
+
+/// Size of the RTT up channel that carries the trace, the same as the
+/// ESP32-S3 port's. A trace line is at most 160 bytes, so this holds a few
+/// dozen.
+#[cfg(feature = "trace-rtt")]
+const RTT_TRACE_LEN: usize = 4096;
 
 impl SerialPort<'_> {
     /// Writes everything. `Uart::write` only queues what fits in the 128-byte
@@ -115,7 +127,7 @@ impl SerialPort<'_> {
     fn write_all(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         while !rest.is_empty() {
-            match self.0.write(rest) {
+            match self.uart.write(rest) {
                 Ok(n) if n > 0 => rest = &rest[n..],
                 // An error or 0 bytes: give up. There is nowhere to report a
                 // serial failure.
@@ -126,12 +138,56 @@ impl SerialPort<'_> {
 }
 
 impl Serial for SerialPort<'_> {
-    /// UART0 carries every kind of line.
-    fn write_line(&mut self, _kind: LineKind, parts: &[&[u8]]) {
+    /// UART0 carries every kind of line, except the trace with `trace-rtt`.
+    fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
+        #[cfg(feature = "trace-rtt")]
+        if kind == LineKind::Trace {
+            self.trace_rtt(parts);
+            return;
+        }
+        let _ = kind;
         write_parts(parts, |b| self.write_all(b));
-        let _ = self.0.flush();
+        let _ = self.uart.flush();
     }
 }
+
+#[cfg(feature = "trace-rtt")]
+impl SerialPort<'_> {
+    /// Sends one trace line to RTT in a single write. While a debugger is
+    /// attached the channel waits for room, so the probe gets every line;
+    /// with none attached a line that does not fit is skipped, so the
+    /// firmware never waits for a probe that is not there. A skipped write
+    /// is skipped whole (`NoBlockSkip`), so one write per line never leaves
+    /// half a line to glue to the next, and `Drops` puts `! dropped <n>`
+    /// before the next line that fits (docs/abi-spec.md §9).
+    fn trace_rtt(&mut self, parts: &[&[u8]]) {
+        use rtt_target::ChannelMode;
+
+        self.rtt
+            .set_mode(if esp_hal::debugger::debugger_connected() {
+                ChannelMode::BlockIfFull
+            } else {
+                ChannelMode::NoBlockSkip
+            });
+        let mut line = [0u8; RTT_LINE_MAX];
+        let mut len = 0;
+        write_parts(parts, |b| {
+            // Longer than any line `Hal` formats; cut rather than split.
+            let n = b.len().min(line.len() - len);
+            line[len..len + n].copy_from_slice(&b[..n]);
+            len += n;
+        });
+        // `write` returns less than the line when `NoBlockSkip` skipped it,
+        // and then it has committed nothing.
+        let rtt = &mut self.rtt;
+        self.drops.send(&line[..len], |b| rtt.write(b) == b.len());
+    }
+}
+
+/// Longest trace line sent over RTT, line end included. `Hal` formats a
+/// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`).
+#[cfg(feature = "trace-rtt")]
+const RTT_LINE_MAX: usize = 512;
 
 #[esp_hal::main]
 fn main() -> ! {
@@ -144,7 +200,23 @@ fn main() -> ! {
         .unwrap()
         .with_tx(p.GPIO11)
         .with_rx(p.GPIO12);
-    let mut serial = SerialPort(uart);
+    let mut serial = SerialPort {
+        uart,
+        #[cfg(feature = "trace-rtt")]
+        rtt: rtt_target::rtt_init! {
+            up: {
+                0: {
+                    size: RTT_TRACE_LEN,
+                    mode: rtt_target::ChannelMode::NoBlockSkip,
+                    name: "trace"
+                }
+            }
+        }
+        .up
+        .0,
+        #[cfg(feature = "trace-rtt")]
+        drops: wasmicon_port::serial::Drops::new(),
+    };
     serial.write_line(LineKind::Firmware, &[b"wasmicon esp32c5"]);
     // Identify this firmware in one line (docs/app-workflow.md §3.8): version,
     // git, ABI and configuration, so a captured trace records which build
