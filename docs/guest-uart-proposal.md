@@ -363,8 +363,8 @@ already holds the RTT buffers (docs/verification-report.md §59).
 
 Times a buffer lasts at 8N1 (10 bits a byte): 128 B is 11.1 ms at 115200 and 1.39 ms at
 921600; 32 B is 2.8 ms and 0.35 ms; a 4 KiB ring is 356 ms and 44 ms. "Kept" assumes the DMA
-keeps running while the core is stopped, which is unmeasured (§5.6); if it stops too, every row
-falls back to the FIFO column.
+keeps running while the core is stopped, which stage 0 measured on all three ESP chips (§5.7):
+it does.
 
 | Event | FIFO only, 115200 | FIFO only, 921600 | 4 KiB DMA ring, 115200 | 4 KiB DMA ring, 921600 |
 |---|---|---|---|---|
@@ -396,7 +396,7 @@ Two further limits of the ESP path:
 
 Every loss is reported: the next `read` returns `io` once. It is never silent.
 
-### 5.6 What could not be determined from the crates
+### 5.6 What could not be determined from the crates (stage 0 answers in §5.7)
 
 - **Whether the GDMA (ESP) or the DMA (RP) keeps writing while a debug probe has the core
   halted.** No crate says. The RP PACs give DMA no debug-pause bit while the timers have one,
@@ -414,6 +414,51 @@ Every loss is reported: the next `read` returns `io` once. It is never silent.
   checked.
 
 Stage 0 of §7 measures these on hardware before anything is committed.
+
+### 5.7 Stage 0 results (2026-12-02)
+
+A throwaway spike on branch `spike/uart-stage0` (section 72 of the verification report there)
+looped UART1 back to itself with the TX driven by UHCI DMA from a self-linked buffer, so the
+sender never stopped while the core was halted, and received alternately through the FIFO (read
+by the CPU) and through a 4 KiB `DmaRxStreamBuf` (128 B x 32). Probe-rs polled RTT for 60 s and
+attached once. Bytes lost (line rate times time minus bytes received):
+
+| Chip | Baud | No probe | Polling, FIFO | Polling, DMA | Attach, FIFO | Attach, DMA |
+|---|---|---|---|---|---|---|
+| S3 | 115200 | 0 | 0 (stops 1.5-7.9 ms) | 0 | 2,990 B (209 ms) | **0** (210 ms) |
+| S3 | 921600 | 0 | **10,670 B** | **0** | 24,858 B | 21,653 B (19 KB > 4 KiB) |
+| C5 | both | 0 | 0 (no stop) | 0 | 751 / 4,641 B (25-39 ms) | **0** / **0** |
+| P4 | 115200 | 0 | 0 (5.6-10 ms) | 0 | 1,172 B (89 ms) | **0** (107 ms) |
+| P4 | 921600 | 0 | **261,466 B (5.2 %)** (6.3-13.6 ms) | 9,167 B in 3 stalls | 12,518 B | 8,980 B (10 KB > 4 KiB) |
+
+What this settles:
+
+- **The GDMA keeps writing while the core is halted, on the S3, C5 and P4.** The DMA ring loses
+  nothing through probe polling, and nothing through an attach whose stop fits the ring; the FIFO
+  alone loses on every attach and, at 921600, every second of polling on the S3 and the P4. The
+  §5.3 choice holds.
+- UHCI closes a descriptor on line idle on all three (5 bytes visible after 0.33 ms at 1000000,
+  2.67 ms at 115200, 31.8 ms at 9600; not checked at 1200), with its EOF flag.
+- UHCI works on the P4 v1.0, with two conditions: esp-hal 1.2.2's `DmaLoopBuf` writes neither its
+  descriptor nor its data back from the cache, so the P4 needs an explicit write-back; and the RX
+  ring **stalled three times in 55 s at 921600 while the probe polled** (a descriptor not handed
+  back for 30 ms, about 3 KB lost each time), never with no probe, at 115200, or on the S3 and C5.
+  The cause is not known; one guess is that `consume` invalidates and writes back the whole
+  descriptor array, 12-byte descriptors share 64-byte cache lines, and a halt in between
+  overwrites a descriptor the DMA had just completed. The port must watch for it (a descriptor not
+  returned within a bound restarts the ring and the next `read` is `io`) until it is understood.
+- DMA into `dram2` works on the S3 (0x3FCDB900) and the C5 (0x4084E7C0).
+- 1200, 9600, 115200, 921600 and 1000000 baud all came within 0.16 % on the three chips (a
+  loopback shares one divider, so this does not prove reading another device at those rates).
+- New limits: the P4's stops reached 13.6 ms (longer than §5.1's 6-9 ms); a probe-rs detach stops
+  the S3 for about 210 ms and the C5 for 20-35 ms too; a busy host stretched the stops to 304 ms
+  on the P4 and 57 ms on the S3. On the S3 the FIFO path also returned a stale byte (one from 128
+  bytes earlier, no overflow flag) up to 12 times a second after the loop paused; the DMA path
+  never did. The S3's CONF0 loopback bit received nothing, so its loopback test needs a pin shared
+  by TX and RX (or a jumper).
+
+Not yet run: an external sender (a USB-serial adapter's TX on the UART1 RX pin), the port's real
+receive path with guest reads and the trace, the RP2350.
 
 ## 6. Questions for the owner
 
@@ -436,12 +481,11 @@ Stage 0 of §7 measures these on hardware before anything is committed.
    And on the RP2350, accept the UART-aux pins? *Recommended: yes to the table with no default;
    no aux pins in v0.1* (the RP2040 has none, and one rule for both Pico boards is simpler).
 6. **Receive path.** A DMA ring polled by the port, no interrupt, on every chip (§5.3)?
-   *Recommended: yes,* subject to stage 0. If the DMA stops during a probe halt, the design
-   stays and the documentation says that a guest UART above 115200 baud needs the probe
-   detached (or the C5, which the probe does not stop). If UHCI does not close a descriptor when
-   the line goes idle, a short message stays invisible until 128 bytes arrive; the fallbacks are
-   to read the channel's progress from the GDMA registers (esp-hal does not expose it; unverified)
-   or to drop DMA on the ESP chips and poll the FIFO, losing bytes at every probe stop at 921600.
+   *Recommended: yes;* stage 0 (§5.7) showed the GDMA keeps writing through probe halts on the
+   S3, C5 and P4, and UHCI closes a descriptor on line idle, so no "detach the probe" caveat is
+   needed. Add a watchdog for the P4's unexplained ring stall at 921600 under probe polling (a
+   descriptor not returned within a bound restarts the ring; the next `read` is `io`) and the
+   P4's cache write-back for DMA buffers, until the stall is understood.
 7. **Buffer size.** 4 KiB per board, in `dram2` on the S3 / C5? *Recommended: yes.* It covers
    every probe stop and the C5 / P4 attach at 921600 and every attach at 115200; only the S3
    attach at 921600 (19.4 KB) overruns it. The size is guest-visible (it decides when `io`
@@ -453,8 +497,8 @@ Stage 0 of §7 measures these on hardware before anything is committed.
    such as `overrun`? *Recommended: `io`.* A new case changes `error-code`, every binding, and
    tells the guest nothing it can act on differently.
 9. **Baud range.** 1200 to 1000000 on every board, `invalid-argument` outside, so the same call
-   fails the same way everywhere? *Recommended: yes,* with stage 0 checking the low end on the C5
-   and P4.
+   fails the same way everywhere? *Recommended: yes;* stage 0 (§5.7) reached 1200 to 1000000
+   within 0.16 % on the S3, C5 and P4 in loopback; an external sender still has to confirm it.
 10. **Package and version.** Add `uart` to `wasmicon:hal@0.1.0` without a bump, as `assets` was
     (docs/decisions.md A-10)? *Recommended: yes.* It is a HAL peripheral, not a device
     (docs/decisions.md D-13), and an older firmware refuses the import at instantiate.
