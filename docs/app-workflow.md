@@ -671,7 +671,7 @@ bus pins the table moves in effect (`roles::Limits::with_buses`), and each port'
 |---|---|
 | Name format | Must not collide with `=` or newlines in the body, or with `role:` in the trace |
 | `number >= gpio_count` | Out of range |
-| **Reserved pins** | GP0/GP1 are **the trace UART0**. Assigning them kills the trace. Same for the CYW43439 side (GP23/24/25/29) |
+| **Reserved pins** | GP0/GP1 are **the trace UART0**. Assigning them kills the trace. Same for the CYW43439 side (GP23/24/25/29), and on the ESP32-S3 GPIO19/20, the USB D- / D+ that carry the USB console and RTT |
 | Two roles on one number | At run time it is only `busy`, but the cause is hard to see |
 | **Numbers the port uses for a bus** (by default rp2350: GP4/5, 16/18/19; esp32s3: GPIO8/9, 11/12/13, 48; or where the table moves a bus) | Assigning them silently breaks SPI / I2C |
 
@@ -687,6 +687,15 @@ roles** and prints the reason in the banner (`wasmicon: roles crc mismatch, no
 roles`). One bad entry discards the whole table. When it reads fine it prints
 `wasmicon: roles lcd-cs=17 lcd-dc=20 lcd-rst=21`. Neither is a trace line, so
 `trace diff` does not compare them.
+
+**A table an older CLI wrote can be refused by a newer firmware.** GPIO19 / GPIO20 of the
+ESP32-S3 became reserved with the guest UART (docs/decisions.md A-19; docs/guest-uart-proposal.md
+§4.3). A config slot written before that with a role, bus, display, touch or UART pin on either
+is refused whole at boot by a firmware built since: the banner gives the reason (for a role,
+`wasmicon: role gpio is reserved, no roles`), and the app runs with no roles, no display, touch
+or UART entry, and the buses on their default pins. Move the pin off 19 / 20 in `wasmicon.toml`
+and `deploy` again; the CLI refuses such a table before it flashes anything (for a role,
+`[board.esp32s3.roles] x = 19: role gpio is reserved`).
 
 **Applied after reboot** (read once at boot). `deploy` resets after writing, so the
 flashed table takes effect immediately.

@@ -1162,7 +1162,9 @@ change.**
         `wasmicon id` line says which path a firmware's trace takes; marking it would
         change the build ID format (docs/decisions.md A-15), an owner question.
         Before UART goes to the guest:
-        reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3; done 2026-12-02), and a receive path that
+        reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3; done 2026-12-02: a config
+        slot an older CLI wrote with either pin is now refused whole at boot and must be
+        redeployed without them, docs/app-workflow.md §3.9), and a receive path that
         survives the probe's stops: probe-rs stops the S3's core about 12 times a second
         for up to 1.9 ms and the P4's for 6-9 ms, the C5's not at all, and attaching stops
         every chip once for 15-210 ms (docs/verification-report.md §66)
