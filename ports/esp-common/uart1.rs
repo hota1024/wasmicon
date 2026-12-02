@@ -261,17 +261,21 @@ impl<C: Chip> Uart1<C> {
         Ok(())
     }
 
-    /// Puts every byte of `data` into the TX FIFO. `idle` runs while the FIFO
-    /// is full (the port moves its USB console on there).
+    /// Puts every byte of `data` into the TX FIFO. `idle` runs whenever the
+    /// FIFO is full (the port moves its USB console on there).
     pub fn write(&mut self, data: &[u8], idle: &mut dyn FnMut()) -> BoardResult<()> {
         let open = self.open.as_mut().ok_or(ErrorCode::InvalidHandle)?;
         let mut rest = data;
         while !rest.is_empty() {
-            let n = open.tx.uart_tx.write(rest).map_err(|_| ErrorCode::Io)?;
-            rest = &rest[n..];
-            if n == 0 {
+            // esp-hal's `write` spins while the FIFO is full and returns only
+            // once it has put a byte in, so a 1024-byte write at 1200 baud
+            // would stall the console for 8.5 s. Wait for room here; `write`
+            // then puts in what fits without waiting.
+            while !open.tx.uart_tx.write_ready() {
                 idle();
             }
+            let n = open.tx.uart_tx.write(rest).map_err(|_| ErrorCode::Io)?;
+            rest = &rest[n..];
         }
         Ok(())
     }
