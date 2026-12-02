@@ -320,12 +320,14 @@ fn rp2040_declares_i2c_and_spi_unimplemented() {
 }
 
 #[test]
-fn only_the_host_gives_the_guest_a_uart_so_far() {
+fn the_guest_uart_is_on_only_where_a_port_receives() {
     // A board port turns it on with its receive path (docs/TODO.md §4); until
     // then `open` is `unsupported` there and `check --board` says so. The
-    // host mock is a loopback or replays a board's reads.
+    // host mock is a loopback or replays a board's reads; the RP2350 receives
+    // through a DMA ring. The RP2040 stays without one (docs/decisions.md A-19).
     for p in profile::PROFILES {
-        assert_eq!(p.interfaces.uart, p.name == "host", "{}", p.name);
+        let has = matches!(p.name, "host" | "rp2350");
+        assert_eq!(p.interfaces.uart, has, "{}", p.name);
     }
 }
 

@@ -19,7 +19,8 @@ rx = 18
 tx = 1
 rx = 0
 
-# Pico 2 W: GP8 / GP9, a UART1 pin pair of FUNCSEL.
+# Pico 2 W: GP8 / GP9, a UART1 pin pair of FUNCSEL. Needs a jumper from GP8
+# to GP9.
 [board.rp2350.uart.1]
 tx = 8
 rx = 9

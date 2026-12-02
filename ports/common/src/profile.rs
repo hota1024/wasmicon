@@ -387,7 +387,11 @@ pub const RP2350: Profile = Profile {
     name: "rp2350",
     wiring: "rp2350",
     config: MCU,
-    interfaces: Interfaces::WITH_DISPLAY,
+    // The guest's UART: UART1 with a DMA receive ring (ports/rp2350).
+    interfaces: Interfaces {
+        uart: true,
+        ..Interfaces::WITH_DISPLAY
+    },
     roles: &[],
     gpio_count: 30,
     reserved: PICO_RESERVED,

@@ -333,6 +333,12 @@ One path for every board, with no interrupt handler:
   `start count - TRANS_COUNT`, a monotonic position the port compares with its read position to
   detect an overrun: a ring DMA overwrites unread bytes without telling anyone. The RP2040 does
   the same with its 32-bit count (about 13 hours at 921600).
+  The port as built (stage 4) uses mode 1 (`TRIGGER_SELF`) instead, which reloads the count
+  every 2^27 bytes without stopping, so there is no re-arm and no gap. The port adds the drop of
+  the count modulo 2^27 to a 64-bit total at every look; the channel's raw INTR bit, set at the
+  end of every pass, and the time since the last look tell when 2^27 or more bytes could have
+  arrived in between, and only then is the count ambiguous (`io`). Mode 15 (`ENDLESS`) would
+  not do: its count does not decrement, so nothing would count laps of the ring.
 - **Errors**: the ESP ports poll the UART's raw FIFO-overflow, parity and framing status and the
   DMA's descriptor-empty status; the RP ports poll the raw interrupt status `UARTRIS` (overrun,
   break, parity and framing bits, sticky until cleared through `UARTICR`), with no interrupt
