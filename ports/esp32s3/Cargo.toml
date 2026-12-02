@@ -53,6 +53,11 @@ read-stats = []
 # sizing the stack floor in .cargo/config.toml; off by default.
 stack-stats = []
 
+# Throwaway spike for the guest UART proposal, stage 0
+# (docs/guest-uart-proposal.md §7): runs the UART receive experiment of
+# ports/esp-uart-spike/spike.rs after the boot lines instead of the guest.
+uart-spike = []
+
 [dependencies]
 wasmicon-core = { path = "../../runtime" }
 wasmicon-port = { path = "../common" }

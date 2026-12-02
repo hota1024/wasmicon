@@ -28,6 +28,9 @@ mod psram;
 mod tab5;
 mod tab5_dpi;
 mod tab5_ili9881c;
+#[cfg(feature = "uart-spike")]
+#[path = "../../esp-uart-spike/spike.rs"]
+mod uart_spike;
 
 use esp_hal::clock::CpuClock;
 use esp_hal::peripherals::USB_DEVICE;
@@ -361,6 +364,33 @@ fn paint_stack() {
     unsafe { wasmicon_port::stack::paint_unused(core::ptr::addr_of!(__stack_chk_guard)) };
 }
 
+/// The spike's DMA buffers and descriptors (docs/decisions.md A-17 places
+/// them in dram2 where the chip has it).
+#[cfg(feature = "uart-spike")]
+static mut SPIKE_MEM: core::mem::MaybeUninit<uart_spike::SpikeMem> =
+    core::mem::MaybeUninit::uninit();
+
+/// Latches UART1's configuration registers (this chip's UART registers
+/// take effect through `reg_update`).
+#[cfg(feature = "uart-spike")]
+fn sync_uart1() {
+    let r = esp_hal::peripherals::UART1::regs();
+    r.reg_update().write(|w| w.reg_update().set_bit());
+    while r.reg_update().read().reg_update().bit_is_set() {}
+}
+
+/// Writes the L1 data cache back to internal RAM over `len` bytes at `addr`,
+/// for the DMA to read.
+#[cfg(feature = "uart-spike")]
+fn spike_writeback(addr: usize, len: usize) {
+    unsafe extern "C" {
+        fn Cache_WriteBack_Addr(bus: u32, addr: u32, size: u32);
+    }
+    // SAFETY: a ROM function that writes back cache lines; the range is a
+    // static the caller owns.
+    unsafe { Cache_WriteBack_Addr(1 << 4, addr as u32, len as u32) };
+}
+
 #[esp_hal::main]
 fn main() -> ! {
     #[cfg(feature = "stack-stats")]
@@ -442,6 +472,23 @@ fn main() -> ! {
             &mut out,
         );
         serial.write_line(LineKind::Firmware, &[out.as_bytes()]);
+    }
+
+    #[cfg(feature = "uart-spike")]
+    {
+        // SAFETY: this is the only place that touches SPIKE_MEM, it runs
+        // once, and `run` never returns, so the reference is the only one.
+        let mem = unsafe { &mut *core::ptr::addr_of_mut!(SPIKE_MEM) };
+        uart_spike::run(
+            &mut serial,
+            p.UART1,
+            p.UHCI0,
+            p.DMA_CH0,
+            mem,
+            sync_uart1,
+            spike_writeback,
+            None,
+        );
     }
 
     // Mapped right after the identity line, so a chip with less PSRAM says

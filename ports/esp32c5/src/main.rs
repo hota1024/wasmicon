@@ -17,6 +17,9 @@
 mod board;
 #[cfg(feature = "hw-probe")]
 mod probe;
+#[cfg(feature = "uart-spike")]
+#[path = "../../esp-uart-spike/spike.rs"]
+mod uart_spike;
 
 use core::mem::MaybeUninit;
 
@@ -338,6 +341,21 @@ fn paint_stack() {
     unsafe { wasmicon_port::stack::paint_unused(core::ptr::addr_of!(__stack_chk_guard)) };
 }
 
+/// The spike's DMA buffers and descriptors (docs/decisions.md A-17 places
+/// them in dram2 where the chip has it).
+#[cfg(feature = "uart-spike")]
+#[link_section = ".dram2_uninit"]
+static mut SPIKE_MEM: MaybeUninit<uart_spike::SpikeMem> = MaybeUninit::uninit();
+
+/// Latches UART1's configuration registers (this chip's UART registers
+/// take effect through `reg_update`).
+#[cfg(feature = "uart-spike")]
+fn sync_uart1() {
+    let r = esp_hal::peripherals::UART1::regs();
+    r.reg_update().write(|w| w.reg_update().set_bit());
+    while r.reg_update().read().reg_update().bit_is_set() {}
+}
+
 #[esp_hal::main]
 fn main() -> ! {
     #[cfg(feature = "stack-stats")]
@@ -402,6 +420,23 @@ fn main() -> ! {
             &mut out,
         );
         serial.write_line(LineKind::Firmware, &[out.as_bytes()]);
+    }
+
+    #[cfg(feature = "uart-spike")]
+    {
+        // SAFETY: this is the only place that touches SPIKE_MEM, it runs
+        // once, and `run` never returns, so the reference is the only one.
+        let mem = unsafe { &mut *core::ptr::addr_of_mut!(SPIKE_MEM) };
+        uart_spike::run(
+            &mut serial,
+            p.UART1,
+            p.UHCI0,
+            p.DMA_CH0,
+            mem,
+            sync_uart1,
+            |_, _| {},
+            None,
+        );
     }
 
     // The app slot, the config slot and the assets are all read through it.
