@@ -181,6 +181,12 @@ impl<C: Chip> Uart1<C> {
     /// Opens UART1 on `pins` with `config` and starts the receive ring
     /// (`Board::uart_open`). Only index 1 has a UART, and only with pins.
     ///
+    /// # Errors
+    /// `unsupported` for another index or without pins, `io` when the ring
+    /// cannot start. `OpenError::pins` names the pins it had connected by
+    /// then, for the caller to `release`: `Hal` never closes a UART whose
+    /// open failed.
+    ///
     /// # Safety
     /// The caller must have exclusive use of UART1, UHCI0, GDMA channel 0 and
     /// the two pins, which must exist on the chip. UART1 must not be open.
@@ -189,10 +195,10 @@ impl<C: Chip> Uart1<C> {
         index: u32,
         pins: Option<UartPins>,
         config: UartConfig,
-    ) -> BoardResult<()> {
+    ) -> Result<(), OpenError> {
         debug_assert!(self.open.is_none());
         if index != UART_GUEST_INDEX {
-            return Err(ErrorCode::Unsupported);
+            return Err(ErrorCode::Unsupported.into());
         }
         let pins = pins.ok_or(ErrorCode::Unsupported)?;
         let ring = self.ring.take().ok_or(ErrorCode::Io)?;
@@ -225,7 +231,7 @@ impl<C: Chip> Uart1<C> {
             Ok(u) => u,
             Err(_) => {
                 self.ring = Some(ring);
-                return Err(ErrorCode::Unsupported);
+                return Err(ErrorCode::Unsupported.into());
             }
         };
         // TX first: `with_tx` drives the pin high before it connects it, so
@@ -254,7 +260,12 @@ impl<C: Chip> Uart1<C> {
             Ok(transfer) => Some(Running::new(transfer)),
             Err((_, _, ring)) => {
                 self.ring = Some(ring);
-                return Err(ErrorCode::Io);
+                // The halves drop on return, which releases UART1 and UHCI0
+                // but leaves the pins as `with_tx` / `with_rx` set them.
+                return Err(OpenError {
+                    code: ErrorCode::Io,
+                    pins: Some(pins),
+                });
             }
         };
         self.open = Some(Open { tx, rx, pins });
@@ -366,6 +377,19 @@ impl<C: Chip> Uart1<C> {
             Ok(transfer) => open.rx = Some(Running::new(transfer)),
             Err((_, _, ring)) => self.ring = Some(ring),
         }
+    }
+}
+
+/// Why `Uart1::open` failed.
+pub struct OpenError {
+    pub code: ErrorCode,
+    /// The pins `open` had connected before it failed, if any.
+    pub pins: Option<UartPins>,
+}
+
+impl From<ErrorCode> for OpenError {
+    fn from(code: ErrorCode) -> Self {
+        OpenError { code, pins: None }
     }
 }
 
