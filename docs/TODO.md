@@ -1167,7 +1167,8 @@ change.**
         redeployed without them, docs/app-workflow.md §3.9), and a receive path that
         survives the probe's stops: probe-rs stops the S3's core about 12 times a second
         for up to 1.9 ms and the P4's for 6-9 ms, the C5's not at all, and attaching stops
-        every chip once for 15-210 ms (docs/verification-report.md §66)
+        every chip once for 15-210 ms (docs/verification-report.md §66). The receive paths
+        exist (§4, stages 3 and 4); the probe-stop runs on hardware are still to do
 
 ### Implementation (stages: docs/app-workflow.md §5)
 
