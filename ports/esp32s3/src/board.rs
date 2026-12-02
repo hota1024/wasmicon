@@ -56,7 +56,7 @@ use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_port::roles::{BusPins, UartPins};
 use wasmicon_port::serial::{LineKind, Serial};
-use wasmicon_port::{Board, BoardResult, UartConfig, UartTake, UART_GUEST_INDEX};
+use wasmicon_port::{Board, BoardResult, UartConfig, UartTake};
 
 use crate::uart1::{Ring, Uart1};
 
@@ -312,27 +312,11 @@ impl crate::uart1::Chip for UartChip {
     }
 
     fn dma_rx_status() -> (bool, bool) {
-        let int = DMA::regs().ch(0).in_int();
-        let raw = int.raw().read();
-        let stopped = raw.in_dscr_empty().bit_is_set() || raw.in_dscr_err().bit_is_set();
-        let done = raw.in_done().bit_is_set() || raw.in_suc_eof().bit_is_set();
-        if done {
-            int.clr().write(|w| {
-                w.in_done().clear_bit_by_one();
-                w.in_suc_eof().clear_bit_by_one()
-            });
-        }
-        (stopped, done)
+        crate::uart1::dma_rx_status!(DMA::regs().ch(0).in_int())
     }
 
     fn dma_rx_clear() {
-        DMA::regs().ch(0).in_int().clr().write(|w| {
-            w.in_done().clear_bit_by_one();
-            w.in_suc_eof().clear_bit_by_one();
-            w.in_err_eof().clear_bit_by_one();
-            w.in_dscr_err().clear_bit_by_one();
-            w.in_dscr_empty().clear_bit_by_one()
-        });
+        crate::uart1::dma_rx_clear!(DMA::regs().ch(0).in_int());
     }
 
     fn writeback(_addr: usize, _len: usize) {
@@ -899,16 +883,12 @@ impl<S: Serial> Board for EspBoard<S> {
         pins: Option<UartPins>,
         config: UartConfig,
     ) -> BoardResult<()> {
-        if index != UART_GUEST_INDEX {
-            return Err(ErrorCode::Unsupported);
-        }
-        let pins = pins.ok_or(ErrorCode::Unsupported)?;
         // SAFETY: by the contract of EspBoard::new, only this board touches
         // UART1, UHCI0 and GDMA channel 0, and `Hal` opens the UART only while
         // it is closed. The pins passed `roles::Limits::with_uart`: they exist
         // on the chip, are not reserved, and no bus, role, display or touch
         // entry takes them.
-        unsafe { self.uart.open(pins, config) }
+        unsafe { self.uart.open(index, pins, config) }
     }
 
     fn uart_write(&mut self, _index: u32, data: &[u8]) -> BoardResult<()> {
@@ -928,12 +908,8 @@ impl<S: Serial> Board for EspBoard<S> {
 
     fn uart_close(&mut self, _index: u32) {
         let serial = &mut self.serial;
-        if let Some(pins) = self.uart.close(&mut || serial.poll()) {
-            // docs/abi-spec.md §5.2: back to input with no pulls. Dropping the
-            // driver only disconnects the signals.
-            let _ = self.gpio_configure(pins.tx, PinMode::Input);
-            let _ = self.gpio_configure(pins.rx, PinMode::Input);
-        }
+        let pins = self.uart.close(&mut || serial.poll());
+        crate::uart1::release(self, pins);
     }
 
     // --- Assets: read from flash by range (docs/app-workflow.md §3.10) ---

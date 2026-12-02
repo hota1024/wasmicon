@@ -35,11 +35,12 @@ use esp_hal::uart::{
     Config as HalUartConfig, DataBits, Parity as HalParity, StopBits as HalStopBits, Uart,
 };
 use esp_hal::Blocking;
+use wasmicon_core::generated::gpio::PinMode;
 use wasmicon_core::generated::uart::{Parity, StopBits};
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_port::roles::UartPins;
 use wasmicon_port::uart_rx::{StallWatch, RING_CHUNK, RING_DESCS, RING_LEN};
-use wasmicon_port::{BoardResult, UartConfig, UartTake};
+use wasmicon_port::{Board, BoardResult, UartConfig, UartTake, UART_GUEST_INDEX};
 
 /// What differs per chip: register paths of the PACs and the P4's cache.
 pub trait Chip {
@@ -53,16 +54,53 @@ pub trait Chip {
 
     /// Reads the raw status of GDMA in-channel 0 and clears its done and EOF
     /// bits: (the DMA ran out of descriptors or met a bad one, it finished a
-    /// descriptor since the last call).
+    /// descriptor since the last call). `dma_rx_status!` on the chip's
+    /// register path.
     fn dma_rx_status() -> (bool, bool);
 
-    /// Clears every raw status bit of GDMA in-channel 0.
+    /// Clears every raw status bit of GDMA in-channel 0. `dma_rx_clear!` on
+    /// the chip's register path.
     fn dma_rx_clear();
 
     /// Writes the data cache back to memory over `len` bytes at `addr`, on a
     /// chip whose internal RAM is cached (P4); nothing elsewhere.
     fn writeback(addr: usize, len: usize);
 }
+
+/// The body of `Chip::dma_rx_status` for the interrupt registers of GDMA
+/// in-channel 0 at `$int`. Only the path differs per PAC (`ch(0).in_int()` on
+/// the S3, `in_int_ch(0)` on the C5 and P4); the fields are the same.
+macro_rules! dma_rx_status {
+    ($int:expr) => {{
+        let int = $int;
+        let raw = int.raw().read();
+        let stopped = raw.in_dscr_empty().bit_is_set() || raw.in_dscr_err().bit_is_set();
+        let done = raw.in_done().bit_is_set() || raw.in_suc_eof().bit_is_set();
+        if done {
+            int.clr().write(|w| {
+                w.in_done().clear_bit_by_one();
+                w.in_suc_eof().clear_bit_by_one()
+            });
+        }
+        (stopped, done)
+    }};
+}
+pub(crate) use dma_rx_status;
+
+/// The body of `Chip::dma_rx_clear` for the interrupt registers of GDMA
+/// in-channel 0 at `$int` (as `dma_rx_status!`).
+macro_rules! dma_rx_clear {
+    ($int:expr) => {
+        $int.clr().write(|w| {
+            w.in_done().clear_bit_by_one();
+            w.in_suc_eof().clear_bit_by_one();
+            w.in_err_eof().clear_bit_by_one();
+            w.in_dscr_err().clear_bit_by_one();
+            w.in_dscr_empty().clear_bit_by_one()
+        })
+    };
+}
+pub(crate) use dma_rx_clear;
 
 /// The receive ring's memory: the data buffer, then its descriptors.
 ///
@@ -140,13 +178,23 @@ impl<C: Chip> Uart1<C> {
         }
     }
 
-    /// Opens UART1 on `pins` with `config` and starts the receive ring.
+    /// Opens UART1 on `pins` with `config` and starts the receive ring
+    /// (`Board::uart_open`). Only index 1 has a UART, and only with pins.
     ///
     /// # Safety
     /// The caller must have exclusive use of UART1, UHCI0, GDMA channel 0 and
     /// the two pins, which must exist on the chip. UART1 must not be open.
-    pub unsafe fn open(&mut self, pins: UartPins, config: UartConfig) -> BoardResult<()> {
+    pub unsafe fn open(
+        &mut self,
+        index: u32,
+        pins: Option<UartPins>,
+        config: UartConfig,
+    ) -> BoardResult<()> {
         debug_assert!(self.open.is_none());
+        if index != UART_GUEST_INDEX {
+            return Err(ErrorCode::Unsupported);
+        }
+        let pins = pins.ok_or(ErrorCode::Unsupported)?;
         let ring = self.ring.take().ok_or(ErrorCode::Io)?;
         let hal_config = HalUartConfig::default()
             .with_baudrate(config.baud)
@@ -283,8 +331,7 @@ impl<C: Chip> Uart1<C> {
     }
 
     /// Waits for pending TX bytes, stops the ring and releases UART1.
-    /// Returns the two pins, which the caller returns to input with no pull
-    /// (docs/abi-spec.md §5.2).
+    /// Returns the two pins, which the caller hands to `release`.
     pub fn close(&mut self, idle: &mut dyn FnMut()) -> Option<UartPins> {
         let _ = self.flush(idle);
         let open = self.open.take()?;
@@ -315,6 +362,15 @@ impl<C: Chip> Uart1<C> {
             Ok(transfer) => open.rx = Some(Running::new(transfer)),
             Err((_, _, ring)) => self.ring = Some(ring),
         }
+    }
+}
+
+/// Returns the UART's pins to input with no pull (docs/abi-spec.md §5.2).
+/// Dropping the driver only disconnects the signals.
+pub fn release<B: Board + ?Sized>(board: &mut B, pins: Option<UartPins>) {
+    if let Some(pins) = pins {
+        let _ = board.gpio_configure(pins.tx, PinMode::Input);
+        let _ = board.gpio_configure(pins.rx, PinMode::Input);
     }
 }
 
