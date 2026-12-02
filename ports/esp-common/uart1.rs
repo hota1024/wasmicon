@@ -253,10 +253,12 @@ impl<C: Chip> Uart1<C> {
             return Err(ErrorCode::Io);
         };
         let uart_lost = take_uart_errors();
-        // The DMA status before the ring: a descriptor finished after this
-        // read is seen at the next call, never counted as hidden.
-        let (dma_stopped, dma_done) = C::dma_rx_status();
+        // The ring before the DMA status: a descriptor that finishes between
+        // the two reads raises the status now and shows in the ring at the
+        // next call, which stops the watchdog's clock. The other order would
+        // count it as visible now and as hidden at the next call.
         let available = run.transfer.available_bytes();
+        let (dma_stopped, dma_done) = C::dma_rx_status();
         let stalled = C::WATCH_STALL
             && run
                 .watch

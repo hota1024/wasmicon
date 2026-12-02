@@ -68,3 +68,47 @@ fn a_restart_starts_it_over() {
     assert!(!w.stalled(STALL_US + 1, false, 0));
     assert!(!w.stalled(10 * STALL_US, false, 0));
 }
+
+/// A healthy ring polled as the port does: the ring first, then the DMA's
+/// status, read and cleared. `finish_at` says when a descriptor finishes
+/// within poll `k`: before the ring read, between the two reads, or after
+/// the status read.
+#[derive(Clone, Copy)]
+enum At {
+    BeforeRing,
+    BetweenReads,
+    AfterStatus,
+}
+
+fn healthy_ring_polled(finish_at: At) {
+    let mut w = StallWatch::new();
+    // What the DMA has finished and the port can see, and the done bit.
+    let (mut finished, mut done) = (0u64, false);
+    let mut t = 0;
+    for k in 0..200u64 {
+        if k == 3 && matches!(finish_at, At::BeforeRing) {
+            finished += 128;
+            done = true;
+        }
+        let visible = finished;
+        if k == 3 && matches!(finish_at, At::BetweenReads) {
+            finished += 128;
+            done = true;
+        }
+        let dma_done = core::mem::replace(&mut done, false);
+        if k == 3 && matches!(finish_at, At::AfterStatus) {
+            finished += 128;
+            done = true;
+        }
+        assert!(!w.stalled(t, dma_done, visible), "poll {k} at {t} us");
+        // Polls 1 ms apart, then the guest stops reading for a while.
+        t += if k < 10 { 1_000 } else { STALL_US };
+    }
+}
+
+#[test]
+fn a_descriptor_finishing_at_any_point_of_a_poll_never_trips_it() {
+    healthy_ring_polled(At::BeforeRing);
+    healthy_ring_polled(At::BetweenReads);
+    healthy_ring_polled(At::AfterStatus);
+}

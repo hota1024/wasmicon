@@ -74,10 +74,13 @@ impl StallWatch {
 
     /// Returns whether the ring has stalled, at a poll at `now_us`.
     ///
-    /// `dma_done` says whether the DMA finished a descriptor since the last
-    /// poll (its done or EOF status, read and cleared before `visible`).
     /// `visible` is the bytes the port has taken since the ring started plus
     /// the bytes it can take now; it never decreases while the ring runs.
+    /// `dma_done` says whether the DMA finished a descriptor since the last
+    /// poll (its done or EOF status), read and cleared after `visible`: a
+    /// descriptor that finishes between the two reads then shows up at the
+    /// next poll, and that stops the clock. Read the other way round, it
+    /// would count as visible at this poll and as hidden at the next.
     pub fn stalled(&mut self, now_us: u64, dma_done: bool, visible: u64) -> bool {
         if visible > self.seen {
             // Whatever the DMA finished is visible (or the next poll sees the
