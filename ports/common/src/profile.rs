@@ -53,10 +53,15 @@ pub struct Interfaces {
     /// `roles::TouchConfig::driver` spells them. Empty when `touch` is false;
     /// the host's mock is not listed, since it needs no entry.
     pub touch_drivers: &'static [&'static str],
+    /// `wasmicon:hal/uart`: the guest's UART at index 1, its pins from the
+    /// config slot (docs/abi-spec.md §8). Every firmware links the imports;
+    /// without this `open` is `unsupported`.
+    pub uart: bool,
 }
 
 impl Interfaces {
-    /// Every HAL interface, and no device interface.
+    /// Every HAL interface but the UART, and no device interface. The UART
+    /// is on where a port implements its receive path (docs/TODO.md §4).
     pub const ALL: Interfaces = Interfaces {
         gpio: true,
         i2c: true,
@@ -69,6 +74,7 @@ impl Interfaces {
         display_drivers: &[],
         touch: false,
         touch_drivers: &[],
+        uart: false,
     };
 
     /// Every HAL interface and the display: the ILI9341 / ST7789 backend in
@@ -224,10 +230,11 @@ const PICO_BUSES: Buses = Buses {
     i2c0: Some(I2cPins { sda: 4, scl: 5 }),
 };
 
-/// Reserved pins of the ESP32-S3. 22..=25 do not exist, 26..=32 are SPI flash /
-/// PSRAM, 33..=37 are the octal PSRAM's extra lines, 43/44 are the trace UART0.
+/// Reserved pins of the ESP32-S3. 19/20 are the USB-Serial-JTAG pads (the
+/// USB console and RTT), 22..=25 do not exist, 26..=32 are SPI flash / PSRAM,
+/// 33..=37 are the octal PSRAM's extra lines, 43/44 are the trace UART0.
 const ESP32S3_RESERVED: &[u32] = &[
-    22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44,
+    19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44,
 ];
 
 /// Default bus pins of the ESP32-S3. I2C0 = GPIO8/9, SPI2 = GPIO12 (SCK) /
@@ -250,7 +257,7 @@ const ESP32S3_FIXED_BUS_PINS: &[u32] = &[48];
 /// GPIO41 (the TF card's chip select, which the firmware holds high so the
 /// card stays off the panel's bus).
 const ESP32S3_LCD2_RESERVED: &[u32] = &[
-    0, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 43, 44,
+    0, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 43, 44,
 ];
 
 /// Default bus pins of the Waveshare ESP32-S3-Touch-LCD-2. I2C0 = GPIO8/9
@@ -626,8 +633,10 @@ pub const HOST: Profile = Profile {
     // The mock display (docs/device-layer.md §5.3), and the ILI9341 backend
     // over the mock SPI (`wasmicon_host::Options::display`). The mock touch
     // panel replays a script (docs/device-layer.md §11.4).
+    // The mock UART is a loopback or replays a board's reads (`ports/host`).
     interfaces: Interfaces {
         touch: true,
+        uart: true,
         ..Interfaces::WITH_DISPLAY
     },
     roles: HOST_ROLES,

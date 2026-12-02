@@ -1,7 +1,8 @@
 //! Role map (role name -> GPIO number) and the config slot format that holds
 //! it (docs/app-workflow.md §3.9), together with the board's display and
-//! touch entries (`Wiring`; docs/device-layer.md §5.2, §11.3) and the pins of
-//! its SPI and I2C buses (`Buses`; docs/abi-spec.md §8).
+//! touch entries (`Wiring`; docs/device-layer.md §5.2, §11.3), the pins of
+//! its SPI and I2C buses (`Buses`) and of the guest's UART (`UartPins`;
+//! docs/abi-spec.md §8).
 //!
 //! Role names are not firmware vocabulary. They are a contract between the
 //! app (`[requirements] pin-roles` in `wasmicon.toml`) and the wiring
@@ -27,15 +28,17 @@ pub const MAGIC: [u8; 4] = *b"WMCR";
 /// Newest format version this firmware reads. Version 1 holds roles only;
 /// version 2 may add one `@display=` line, version 3 one `@touch=` line too,
 /// version 4 a `scale=` on the display line (docs/TODO.md §6-10),
-/// version 5 an `st7789` display line and version 6 the `@spi0=` and
-/// `@i2c0=` bus lines.
+/// version 5 an `st7789` display line, version 6 the `@spi0=` and
+/// `@i2c0=` bus lines and version 7 the `@uart1=` line.
 /// The writer uses the lowest version that holds the entries, so a firmware
 /// that reads only version 1 keeps reading every other app's roles
 /// (docs/TODO.md §6-5), one without touch every app without it, one
 /// without `scale` every app at 1x, one without the ST7789 every other
-/// display, and one without bus lines every app on the default bus pins. Such a firmware refuses a newer table as `UnsupportedVersion`,
-/// which names the cause in its boot line.
-pub const FORMAT_VERSION: u16 = 6;
+/// display, one without bus lines every app on the default bus pins, and
+/// one without the UART line every app that does not use the UART. Such a
+/// firmware refuses a newer table as `UnsupportedVersion`, which names the
+/// cause in its boot line.
+pub const FORMAT_VERSION: u16 = 7;
 
 /// Header size. The body starts right after it.
 pub const HEADER_LEN: usize = 16;
@@ -47,8 +50,8 @@ pub const MAX_ROLES: usize = 8;
 pub const MAX_NAME: usize = 16;
 
 /// Maximum body length. Holds `MAX_ROLES` lines of (16-byte name + `=` + 3-digit
-/// number + newline) plus the longest display, touch and bus lines (a test
-/// locks this in). 256 until version 3: the touch line did not fit next to them.
+/// number + newline) plus the longest display, touch, bus and UART lines (a
+/// test locks this in). 256 until version 3: the touch line did not fit next to them.
 pub const MAX_BODY: usize = 384;
 
 /// Buffer size for the boot line of `describe`: the body, each line one
@@ -66,6 +69,9 @@ const SPI0_KEY: &[u8] = b"@spi0=";
 
 /// Prefix of the line that moves the pins of `i2c.bus` index 0.
 const I2C0_KEY: &[u8] = b"@i2c0=";
+
+/// Prefix of the line that gives `uart.port` index 1 its pins.
+const UART1_KEY: &[u8] = b"@uart1=";
 
 /// Identifier of the binding after the body: the table belongs to the app
 /// whose CRC follows (`binding`).
@@ -120,6 +126,11 @@ pub enum RolesError {
     /// A bus line is malformed or repeated, names a pin the bus cannot be
     /// routed to, or the board's buses cannot be moved at all.
     BadBus,
+    /// The UART line is malformed or repeated, names a pin the UART cannot
+    /// use, or the board gives the guest no UART pins.
+    BadUart,
+    /// A pin the guest's UART uses. Assigning it breaks the UART silently.
+    UartPin,
     /// The table was written for another app than the one in the app slot
     /// (`binding`). Its pins belong to that app.
     OtherApp,
@@ -148,6 +159,8 @@ impl RolesError {
             RolesError::BadDisplay => "display entry is malformed",
             RolesError::BadTouch => "touch entry is malformed or has no matching display",
             RolesError::BadBus => "bus entry is malformed or names a pin the bus cannot use",
+            RolesError::BadUart => "uart entry is malformed or names a pin the uart cannot use",
+            RolesError::UartPin => "role gpio is used by the uart",
             RolesError::OtherApp => "roles belong to another app",
         }
     }
@@ -326,6 +339,29 @@ impl PinMux {
             PinMux::Rp2 => rp2_routes(signal, pin),
         }
     }
+
+    /// Whether the guest's UART (UART1) may put `signal` on GPIO `pin`
+    /// (range and reserved pins aside). Never for `Fixed`.
+    #[must_use]
+    pub const fn routes_uart(self, signal: UartSignal, pin: u32) -> bool {
+        match self {
+            PinMux::Fixed => false,
+            PinMux::Matrix => true,
+            PinMux::Rp2 => rp2_routes_uart1(signal, pin),
+        }
+    }
+}
+
+/// Whether FUNCSEL connects GPIO `pin` to `signal` of UART1: TX at GP4, 8,
+/// 20 and 24, RX one above each (rp235x-hal 0.4.0 and rp2040-hal 0.12.0
+/// `src/uart/pins.rs`). The RP2350's UART-aux pins are not accepted, so the
+/// rule is the RP2040's too (docs/decisions.md A-19).
+const fn rp2_routes_uart1(signal: UartSignal, pin: u32) -> bool {
+    let tx = match signal {
+        UartSignal::Tx => pin,
+        UartSignal::Rx => pin.wrapping_sub(1),
+    };
+    matches!(tx, 4 | 8 | 20 | 24)
 }
 
 /// Whether FUNCSEL connects GPIO `pin` to `signal` of SPI0 / I2C0. GPIOs come
@@ -382,6 +418,91 @@ impl From<BusError> for RolesError {
     }
 }
 
+/// The pins of `uart.port` index 1, the guest's UART (docs/abi-spec.md §8).
+/// They come only from the config slot: no firmware has a default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UartPins {
+    pub tx: u32,
+    pub rx: u32,
+}
+
+impl UartPins {
+    /// Whether `pin` is one of the two.
+    #[must_use]
+    pub fn owns(&self, pin: u32) -> bool {
+        self.tx == pin || self.rx == pin
+    }
+
+    /// TX and RX with their signal.
+    #[must_use]
+    pub const fn signals(&self) -> [(UartSignal, u32); 2] {
+        [(UartSignal::Tx, self.tx), (UartSignal::Rx, self.rx)]
+    }
+
+    /// Writes what follows `@uart1=`.
+    fn encode(&self, out: &mut Buf<'_>) {
+        out.str("tx=");
+        out.u32(self.tx);
+        out.str(" rx=");
+        out.u32(self.rx);
+    }
+}
+
+/// A signal of the guest's UART.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UartSignal {
+    Tx,
+    Rx,
+}
+
+impl UartSignal {
+    /// The key that names it in the UART line and in `wasmicon.toml`.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            UartSignal::Tx => "tx",
+            UartSignal::Rx => "rx",
+        }
+    }
+}
+
+/// Why a UART pin is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UartFault {
+    /// At or above the board's GPIO count.
+    OutOfRange,
+    /// A reserved pin.
+    Reserved,
+    /// The chip cannot route the signal to the pin (`PinMux::routes_uart`).
+    NotRoutable,
+    /// A bus pin in effect, or one that does not move
+    /// (`Limits::is_bus_pin`).
+    BusPin,
+    /// TX and RX are the same pin.
+    Shared,
+}
+
+/// Why the UART pins are refused (`Limits::with_uart`). The CLI turns it
+/// into a message per pin; the firmware only logs `RolesError::BadUart`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UartError {
+    /// The board gives the guest no UART pins (`PinMux::Fixed`: the host
+    /// mock has no pins, the RP2040 has no guest UART).
+    Fixed,
+    /// `pin` cannot carry `signal`.
+    Pin {
+        signal: UartSignal,
+        pin: u32,
+        fault: UartFault,
+    },
+}
+
+impl From<UartError> for RolesError {
+    fn from(_: UartError) -> Self {
+        RolesError::BadUart
+    }
+}
+
 /// Whether `pins` holds `pin`. `slice::contains` is not `const`.
 const fn holds(pins: &[u32], pin: u32) -> bool {
     let mut i = 0;
@@ -409,6 +530,9 @@ pub struct Limits<'a> {
     pub fixed_bus_pins: &'a [u32],
     /// Where the buses may be moved to.
     pub mux: PinMux,
+    /// The pins of the guest's UART, when the config slot names them
+    /// (`Limits::with_uart`). No role, display or touch pin may take them.
+    pub uart: Option<UartPins>,
 }
 
 impl Limits<'static> {
@@ -421,6 +545,7 @@ impl Limits<'static> {
             buses: p.buses,
             fixed_bus_pins: p.fixed_bus_pins,
             mux: p.pin_mux,
+            uart: None,
         }
     }
 }
@@ -431,6 +556,53 @@ impl Limits<'_> {
     #[must_use]
     pub fn is_bus_pin(&self, pin: u32) -> bool {
         self.buses.owns(pin) || self.fixed_bus_pins.contains(&pin)
+    }
+
+    /// Whether the guest's UART uses `pin`.
+    #[must_use]
+    pub fn is_uart_pin(&self, pin: u32) -> bool {
+        self.uart.is_some_and(|u| u.owns(pin))
+    }
+
+    /// The limits with the UART pins `uart` in effect, checked against the
+    /// board and the bus pins in effect: in range (and below 256), not
+    /// reserved, on a pin the chip routes the signal to, not a bus pin (the
+    /// moved ones, the defaults a table keeps, the MOSI of `spi.bus` index 1)
+    /// and not the same pin twice. So call it after `with_buses`. `None`
+    /// returns the limits as they are.
+    ///
+    /// # Errors
+    /// `UartError::Fixed` on a board that gives the guest no UART pins, and
+    /// `UartError::Pin` for the first pin that fails.
+    pub fn with_uart(&self, uart: Option<&UartPins>) -> Result<Self, UartError> {
+        let mut out = *self;
+        out.uart = None;
+        let Some(u) = uart else {
+            return Ok(out);
+        };
+        if self.mux == PinMux::Fixed {
+            return Err(UartError::Fixed);
+        }
+        for (signal, pin) in u.signals() {
+            let fault = if pin >= self.gpio_count || pin > u32::from(u8::MAX) {
+                Some(UartFault::OutOfRange)
+            } else if self.reserved.contains(&pin) {
+                Some(UartFault::Reserved)
+            } else if !self.mux.routes_uart(signal, pin) {
+                Some(UartFault::NotRoutable)
+            } else if self.is_bus_pin(pin) {
+                Some(UartFault::BusPin)
+            } else if signal == UartSignal::Rx && pin == u.tx {
+                Some(UartFault::Shared)
+            } else {
+                None
+            };
+            if let Some(fault) = fault {
+                return Err(UartError::Pin { signal, pin, fault });
+            }
+        }
+        out.uart = Some(*u);
+        Ok(out)
     }
 
     /// Checks every pin of `buses` against the board: in range (and below
@@ -523,14 +695,19 @@ impl Limits<'_> {
     }
 
     /// The wiring and the bus pins a port runs with: `result` and the bus
-    /// pins it was checked against, or the error, no roles and the default
-    /// bus pins. Both come from one check, so the roles never sit on a bus
-    /// pin the port opens.
+    /// pins it was checked against, or the error, no roles, no UART pins and
+    /// the default bus pins. Both come from one check, so the roles never sit
+    /// on a bus pin the port opens, and the UART pins (`Wiring::uart1`) of a
+    /// wiring this returns passed `with_uart` against the same bus pins.
     pub fn settle(
         &self,
         result: Result<Wiring, RolesError>,
     ) -> (Result<Wiring, RolesError>, Wiring, BusPins) {
-        let checked = result.and_then(|w| Ok((w, self.bus_pins(&w)?)));
+        let checked = result.and_then(|w| {
+            let pins = self.bus_pins(&w)?;
+            self.with_buses(&w.buses)?.with_uart(w.uart1.as_ref())?;
+            Ok((w, pins))
+        });
         match checked {
             Ok((w, pins)) => (Ok(w), w, pins),
             Err(e) => (Err(e), Wiring::EMPTY, self.default_bus_pins()),
@@ -665,6 +842,9 @@ impl RoleMap {
         }
         if limits.is_bus_pin(pin) {
             return Err(RolesError::BusPin);
+        }
+        if limits.is_uart_pin(pin) {
+            return Err(RolesError::UartPin);
         }
         if self.pins[..self.n].contains(&pin) {
             return Err(RolesError::DuplicatePin);
@@ -815,6 +995,9 @@ impl DisplayConfig {
             }
             if limits.is_bus_pin(pin) {
                 return Err(RolesError::BusPin);
+            }
+            if limits.is_uart_pin(pin) {
+                return Err(RolesError::UartPin);
             }
             if pins[..i].contains(&Some(pin)) || (0..roles.len()).any(|r| roles.pin(r) == pin) {
                 return Err(RolesError::DuplicatePin);
@@ -1098,6 +1281,9 @@ impl TouchConfig {
             if limits.is_bus_pin(pin) {
                 return Err(RolesError::BusPin);
             }
+            if limits.is_uart_pin(pin) {
+                return Err(RolesError::UartPin);
+            }
             if pins[..i].contains(&Some(pin))
                 || display.owns(pin)
                 || (0..roles.len()).any(|r| roles.pin(r) == pin)
@@ -1177,7 +1363,7 @@ impl TouchConfig {
 }
 
 /// What the config slot holds: the role table, the display and touch
-/// entries, and the bus pins it moves.
+/// entries, the bus pins it moves and the pins of the guest's UART.
 #[derive(Clone, Copy)]
 pub struct Wiring {
     pub roles: RoleMap,
@@ -1186,24 +1372,30 @@ pub struct Wiring {
     /// Bus pins in place of the board's defaults; `None` keeps a default.
     /// `Limits::bus_pins` turns them into the pins a port opens.
     pub buses: Buses,
+    /// TX / RX of `uart.port` index 1. `None` leaves the guest without a
+    /// UART: `open(1, ...)` is `unsupported` (docs/abi-spec.md §8).
+    pub uart1: Option<UartPins>,
 }
 
 impl Wiring {
-    /// No roles, no display, no touch, default bus pins. The firmware runs
-    /// with this when the config slot is empty or corrupt.
+    /// No roles, no display, no touch, default bus pins, no UART pins. The
+    /// firmware runs with this when the config slot is empty or corrupt.
     pub const EMPTY: Wiring = Wiring {
         roles: RoleMap::EMPTY,
         display: None,
         touch: None,
         buses: Buses::NONE,
+        uart1: None,
     };
 
-    /// The format version the writer uses: 6 with a bus line, 5 with an
-    /// ST7789 entry, 4 with a display scale other than 1, 3 with a touch
-    /// entry, 2 with only a display entry, 1 otherwise.
+    /// The format version the writer uses: 7 with a UART line, 6 with a bus
+    /// line, 5 with an ST7789 entry, 4 with a display scale other than 1, 3
+    /// with a touch entry, 2 with only a display entry, 1 otherwise.
     #[must_use]
     pub fn version(&self) -> u16 {
-        if !self.buses.is_none() {
+        if self.uart1.is_some() {
+            7
+        } else if !self.buses.is_none() {
             6
         } else if matches!(self.display, Some(DisplayConfig::St7789 { .. })) {
             5
@@ -1222,12 +1414,12 @@ impl Wiring {
 /// Parses the body (lines of `name=gpio`, from version 2 one `@display=`
 /// line, from version 3 one `@touch=` line, from version 4 a `scale=` on the
 /// display line, from version 5 an `st7789` display line, from version 6
-/// one `@spi0=` and one `@i2c0=` line).
+/// one `@spi0=` and one `@i2c0=` line, from version 7 one `@uart1=` line).
 ///
-/// The bus lines are read first, wherever they stand, so that the roles and
-/// the backends are checked against the bus pins in effect: a role may take
-/// a default bus pin the table moved away, and may not take a pin it moved
-/// a bus to.
+/// The bus and UART lines are read first, wherever they stand, so that the
+/// roles and the backends are checked against the pins in effect: a role may
+/// take a default bus pin the table moved away, and may not take a pin it
+/// moved a bus to or one of the UART's.
 ///
 /// # Errors
 /// A malformed line, or whatever `insert` / `DisplayConfig::check` /
@@ -1246,11 +1438,20 @@ pub fn parse_body(body: &[u8], version: u16, limits: &Limits<'_>) -> Result<Wiri
                 return Err(RolesError::BadBus);
             }
             w.buses.i2c0 = Some(parse_i2c(rest)?);
+        } else if let Some(rest) = line.strip_prefix(UART1_KEY) {
+            if version < 7 || w.uart1.is_some() {
+                return Err(RolesError::BadUart);
+            }
+            w.uart1 = Some(parse_uart(rest)?);
         }
     }
-    let limits = &limits.with_buses(&w.buses)?;
+    let limits = &limits.with_buses(&w.buses)?.with_uart(w.uart1.as_ref())?;
     for line in body.split(|b| *b == b'\n') {
-        if line.is_empty() || line.starts_with(SPI0_KEY) || line.starts_with(I2C0_KEY) {
+        if line.is_empty()
+            || line.starts_with(SPI0_KEY)
+            || line.starts_with(I2C0_KEY)
+            || line.starts_with(UART1_KEY)
+        {
             continue;
         }
         if let Some(rest) = line.strip_prefix(DISPLAY_KEY) {
@@ -1305,6 +1506,12 @@ fn parse_spi(text: &[u8]) -> Result<SpiPins, RolesError> {
 fn parse_i2c(text: &[u8]) -> Result<I2cPins, RolesError> {
     let [sda, scl] = parse_bus(text, &[b"sda", b"scl"])?;
     Ok(I2cPins { sda, scl })
+}
+
+/// Parses what follows `@uart1=` (`tx=17 rx=18`), each key exactly once.
+fn parse_uart(text: &[u8]) -> Result<UartPins, RolesError> {
+    let [tx, rx] = parse_bus(text, &[b"tx", b"rx"]).map_err(|_| RolesError::BadUart)?;
+    Ok(UartPins { tx, rx })
 }
 
 impl SpiPins {
@@ -1492,8 +1699,8 @@ pub fn parse_bound(
 }
 
 /// Encodes the wiring as a body and returns the length written (for the
-/// writer). The bus lines, if any, come after the roles, then the display
-/// line, and the touch line last.
+/// writer). The bus lines, if any, come after the roles, then the UART line,
+/// then the display line, and the touch line last.
 ///
 /// `out` of `MAX_BODY` bytes or more is always enough.
 #[must_use]
@@ -1508,6 +1715,11 @@ pub fn encode_body(w: &Wiring, out: &mut [u8]) -> usize {
     if let Some(i) = &w.buses.i2c0 {
         line.bytes(I2C0_KEY);
         i.encode(&mut line);
+        line.byte(b'\n');
+    }
+    if let Some(u) = &w.uart1 {
+        line.bytes(UART1_KEY);
+        u.encode(&mut line);
         line.byte(b'\n');
     }
     if let Some(d) = &w.display {
@@ -1599,7 +1811,8 @@ pub unsafe fn read_xip(
 ///
 /// `wasmicon: roles lcd-cs=17 lcd-dc=20` when the table was read (`roles none`
 /// when empty), followed by ` spi0=sck=12 mosi=11 miso=13` and
-/// ` i2c0=sda=8 scl=9` when the table moves a bus, ` display=ili9341 spi=0
+/// ` i2c0=sda=8 scl=9` when the table moves a bus, ` uart1=tx=17 rx=18`
+/// when it gives the guest's UART pins, ` display=ili9341 spi=0
 /// ...` when there is a display entry and ` touch=tab5` when there is a
 /// touch entry;
 /// `wasmicon: <reason>, no roles` otherwise. A banner line,
@@ -1630,6 +1843,10 @@ pub fn describe(result: &Result<Wiring, RolesError>, out: &mut Buf<'_>) {
             if let Some(i) = &w.buses.i2c0 {
                 out.str(" i2c0=");
                 i.encode(out);
+            }
+            if let Some(u) = &w.uart1 {
+                out.str(" uart1=");
+                u.encode(out);
             }
             if let Some(d) = &w.display {
                 out.str(" display=");

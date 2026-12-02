@@ -485,7 +485,11 @@ fn main() -> ! {
     let mut hal = hal
         .with_roles(wiring.roles)
         .with_display(wiring.display)
-        .with_touch(wiring.touch);
+        .with_touch(wiring.touch)
+        // The UART pins passed the same check as the roles
+        // (`roles::Limits::settle`); without them the guest's
+        // `uart.port.open(1, ...)` is `unsupported`.
+        .with_uart(wiring.uart1);
     // Assets come only from the assets slot (docs/app-workflow.md §3.10). The
     // bodies stay in flash; the guest's reads go through `esp-storage` by range.
     let (storage, serial) = hal.board_mut().parts();

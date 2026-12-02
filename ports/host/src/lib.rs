@@ -109,6 +109,47 @@ pub fn load_i2c_replay(path: &std::path::Path) -> std::io::Result<Vec<Vec<u8>>> 
     Ok(out)
 }
 
+/// Parses a UART replay (`wasmicon trace replay --uart`).
+///
+/// One line per `uart.port.read` that reached the board, in order: the bytes
+/// it returned as hex separated by spaces, or `timeout` or `io`. Lines
+/// starting with `#` and empty lines are ignored.
+///
+/// # Errors
+/// The line number (from 1) and the reason, for the first line that does not parse.
+pub fn parse_uart_replay(text: &str) -> Result<Vec<hal::UartReply>, (usize, &'static str)> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let reply = match line {
+            "timeout" => hal::UartReply::Timeout,
+            "io" => hal::UartReply::Io,
+            _ => {
+                let bytes = line
+                    .split_whitespace()
+                    .map(|t| {
+                        if t.len() == 2 {
+                            u8::from_str_radix(t, 16).ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Option<Vec<u8>>>()
+                    .ok_or((n + 1, "not hex bytes, `timeout` or `io`"))?;
+                if bytes.len() > wasmicon_port::UART_MAX_READ {
+                    return Err((n + 1, "more than 32 bytes"));
+                }
+                hal::UartReply::Bytes(bytes)
+            }
+        };
+        out.push(reply);
+    }
+    Ok(out)
+}
+
 /// Parses a touch script (docs/device-layer.md §11.4).
 ///
 /// One line per `touch.panel.read`: `-` for no touch, or up to
@@ -242,6 +283,9 @@ pub struct Options {
     /// Compiles the module with the JIT tier before running it, as a board
     /// does for an app with `[runtime] jit = true` (docs/decisions.md A-14).
     pub jit: bool,
+    /// What `uart.port` index 1 answers its reads with, one reply per read
+    /// (`parse_uart_replay`). `None` makes it a loopback of its own writes.
+    pub uart_replay: Option<Vec<hal::UartReply>>,
 }
 
 /// Runs with explicit recorded I2C responses.
@@ -264,6 +308,7 @@ pub fn run_wasm_with(wasm: &[u8], trace: bool, i2c_replay: Vec<Vec<u8>>) -> Resu
             no_touch: false,
             touch_script: Vec::new(),
             jit: false,
+            uart_replay: None,
         },
     )
 }
@@ -336,6 +381,7 @@ pub fn run_wasm_capture(wasm: &[u8], opts: Options) -> (Outcome, Result<(), Erro
             .with_touch(!opts.no_touch)
             .with_touch_script(touch_script)
             .with_bus_log(opts.bus_log)
+            .with_uart_replay(opts.uart_replay)
             .with_assets(image),
         trace,
     )

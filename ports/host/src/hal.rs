@@ -5,6 +5,7 @@
 //! board-specific operations. Keeping the same shape as the board ports
 //! guarantees that the trace format matches (docs/abi-spec.md §9).
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use wasmicon_core::generated::ErrorCode;
@@ -12,7 +13,8 @@ use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
 use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
-use wasmicon_port::{Board, BoardResult, Rect};
+use wasmicon_port::roles::UartPins;
+use wasmicon_port::{Board, BoardResult, Rect, UartConfig, UartTake};
 
 /// Number of GPIOs on the mock board.
 const NUM_GPIO: usize = 48;
@@ -58,6 +60,35 @@ pub type TouchScript = Vec<Vec<(u16, u16)>>;
 struct MockTouch {
     script: TouchScript,
     pos: usize,
+}
+
+/// Bytes the loopback UART holds before it overruns: the 4 KiB a board's
+/// receive ring holds (docs/decisions.md A-19), so a loopback app that
+/// overruns a board overruns here too.
+pub const UART_BUFFER: usize = 4096;
+
+/// One line of a UART replay: what the Nth `uart.port.read` that reached the
+/// board returned there (`wasmicon trace replay --uart`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UartReply {
+    /// The bytes of a successful read.
+    Bytes(Vec<u8>),
+    /// The read timed out.
+    Timeout,
+    /// Received bytes were lost.
+    Io,
+}
+
+/// The mock UART behind index 1.
+enum MockUart {
+    /// What the guest writes comes back on its RX, as with a TX-RX jumper.
+    Loopback {
+        rx: VecDeque<u8>,
+        /// Bytes were lost to an overrun since the last read.
+        lost: bool,
+    },
+    /// Each read gets the next line of a board's reads.
+    Replay { replies: Vec<UartReply>, pos: usize },
 }
 
 /// The mock display backend (docs/device-layer.md §5.3).
@@ -128,6 +159,8 @@ pub struct HostBoard {
     touch: Option<MockTouch>,
     /// GPIO and SPI output, when recording (`with_bus_log`).
     bus_log: Option<Vec<BusEvent>>,
+    /// `uart.port` index 1.
+    uart: MockUart,
 }
 
 impl HostBoard {
@@ -147,7 +180,26 @@ impl HostBoard {
                 pos: 0,
             }),
             bus_log: None,
+            uart: MockUart::Loopback {
+                rx: VecDeque::new(),
+                lost: false,
+            },
         }
+    }
+
+    /// Makes `uart.port` index 1 answer each read with the next reply instead
+    /// of looping its writes back (`wasmicon run --uart-replay`). `None`
+    /// keeps the loopback.
+    #[must_use]
+    pub fn with_uart_replay(mut self, replay: Option<Vec<UartReply>>) -> Self {
+        self.uart = match replay {
+            Some(replies) => MockUart::Replay { replies, pos: 0 },
+            None => MockUart::Loopback {
+                rx: VecDeque::new(),
+                lost: false,
+            },
+        };
+        self
     }
 
     /// Records every GPIO write and SPI write, so a test can decode what a
@@ -435,6 +487,95 @@ impl Board for HostBoard {
             out[2..].copy_from_slice(&y.to_be_bytes());
         }
         Ok(n)
+    }
+
+    // --- UART: a loopback, or a replay of a board's reads ---
+
+    fn uart_needs_pins(&self) -> bool {
+        // The mock has no pins, and refuses a `[board.host.uart.1]` table.
+        false
+    }
+
+    fn uart_open(
+        &mut self,
+        _index: u32,
+        _pins: Option<UartPins>,
+        _config: UartConfig,
+    ) -> BoardResult<()> {
+        // Bytes received before `open` are discarded (wit/uart.wit).
+        if let MockUart::Loopback { rx, lost } = &mut self.uart {
+            rx.clear();
+            *lost = false;
+        }
+        Ok(())
+    }
+
+    fn uart_write(&mut self, _index: u32, data: &[u8]) -> BoardResult<()> {
+        // A replay discards writes: only reads are recorded.
+        if let MockUart::Loopback { rx, lost } = &mut self.uart {
+            for &b in data {
+                if rx.len() < UART_BUFFER {
+                    rx.push_back(b);
+                } else {
+                    *lost = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn uart_flush(&mut self, _index: u32) -> BoardResult<()> {
+        Ok(())
+    }
+
+    fn uart_take(&mut self, _index: u32, buf: &mut [u8]) -> BoardResult<UartTake> {
+        // Nothing arrives later on the mock, so a read that cannot be served
+        // now is `Never`: the host does not wait out the timeout.
+        match &mut self.uart {
+            MockUart::Loopback { rx, lost } => {
+                if *lost {
+                    // As a board: everything buffered up to the loss goes,
+                    // and the loss is reported once.
+                    rx.clear();
+                    *lost = false;
+                    return Err(ErrorCode::Io);
+                }
+                if rx.len() < buf.len() {
+                    return Ok(UartTake::Never);
+                }
+                let n = buf.len();
+                for (b, v) in buf.iter_mut().zip(rx.drain(..n)) {
+                    *b = v;
+                }
+                Ok(UartTake::Taken)
+            }
+            MockUart::Replay { replies, pos } => match replies.get(*pos) {
+                None => Ok(UartTake::Never),
+                // A reply of another length is not consumed, so a retry
+                // fails the same way (as a short I2C response).
+                Some(UartReply::Bytes(b)) if b.len() != buf.len() => Err(ErrorCode::Io),
+                Some(UartReply::Bytes(b)) => {
+                    buf.copy_from_slice(b);
+                    *pos += 1;
+                    Ok(UartTake::Taken)
+                }
+                Some(UartReply::Timeout) => {
+                    *pos += 1;
+                    Ok(UartTake::Never)
+                }
+                Some(UartReply::Io) => {
+                    *pos += 1;
+                    Err(ErrorCode::Io)
+                }
+            },
+        }
+    }
+
+    fn uart_close(&mut self, _index: u32) {
+        if let MockUart::Loopback { rx, lost } = &mut self.uart {
+            rx.clear();
+            *lost = false;
+        }
     }
 
     fn now_us(&mut self) -> u64 {

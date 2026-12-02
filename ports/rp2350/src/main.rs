@@ -249,7 +249,12 @@ fn main() -> ! {
     // the board holds them (the contract of Pico2Board::new above).
     unsafe { hal.board_mut().set_bus_pins(buses) };
     // The display entry selects the display backend (docs/device-layer.md §5.2).
-    let mut hal = hal.with_roles(wiring.roles).with_display(wiring.display);
+    // The UART pins passed the same check as the roles (`roles::Limits::settle`);
+    // without them the guest's `uart.port.open(1, ...)` is `unsupported`.
+    let mut hal = hal
+        .with_roles(wiring.roles)
+        .with_display(wiring.display)
+        .with_uart(wiring.uart1);
     // Assets come only from the assets slot (docs/app-workflow.md §3.10). The
     // slot is memory-mapped, so the board keeps the slice and the guest's
     // reads copy out of it in place.

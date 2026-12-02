@@ -34,13 +34,14 @@ use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
 use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
+use wasmicon_core::generated::uart::{Parity, StopBits};
 use wasmicon_core::generated::{self, ErrorCode, HostFn};
 use wasmicon_core::instance::{Extern, ExternType, Resolver};
 
 use assets::{Directory, MAX_ENTRIES};
 use fmt::Buf;
 use ili9341::Ili9341;
-use roles::{DisplayConfig, MAX_ROLES, MAX_SCALE, RoleMap, TouchConfig};
+use roles::{DisplayConfig, MAX_ROLES, MAX_SCALE, RoleMap, TouchConfig, UartPins};
 use xpt2046::Xpt2046;
 
 /// Number of simultaneous handles docs/abi-spec.md §5.3 guarantees.
@@ -50,6 +51,25 @@ pub const MAX_SPI: usize = 2;
 pub const MAX_BLOBS: usize = 4;
 pub const MAX_SCREENS: usize = 1;
 pub const MAX_PANELS: usize = 1;
+/// One `uart.port`: index 1, the guest's UART on every board.
+pub const MAX_UARTS: usize = 1;
+
+/// The UART index the guest gets on every board. Index 0 belongs to the
+/// host (`busy`), every other one is `unsupported` (docs/abi-spec.md §7).
+pub const UART_GUEST_INDEX: u32 = 1;
+
+/// The baud rates `uart.port.open` accepts on every board; outside them it is
+/// `invalid-argument` (wit/uart.wit).
+pub const UART_BAUD: core::ops::RangeInclusive<u32> = 1200..=1_000_000;
+
+/// Most bytes one `uart.port.read` takes, so the trace carries every byte
+/// (docs/abi-spec.md §9) and a hardware trace replays on the host.
+pub const UART_MAX_READ: usize = 32;
+
+const _: () = assert!(
+    UART_MAX_READ <= TRACE_BYTES_IN_FULL && UART_MAX_READ <= SCRATCH,
+    "a UART read must fit the trace in full and the scratch area"
+);
 
 /// Bytes of an `indexed8` palette: 256 RGB565 values, high byte first
 /// (wit-device/display.wit `set-palette`).
@@ -105,6 +125,32 @@ const LINE: usize = 160;
 
 /// Result of a board operation. The board never traps, so it returns `ErrorCode` directly.
 pub type BoardResult<T> = core::result::Result<T, ErrorCode>;
+
+/// The framing `uart.port.open` asked for. `Hal` has checked `baud` against
+/// `UART_BAUD`; the data bits are always eight, LSB first, no flow control
+/// (wit/uart.wit).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct UartConfig {
+    pub baud: u32,
+    pub parity: Parity,
+    pub stop_bits: StopBits,
+}
+
+/// What `Board::uart_take` found in the receive buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UartTake {
+    /// At least `buf.len()` bytes were buffered: the oldest `buf.len()` of
+    /// them are now in `buf` and consumed.
+    Taken,
+    /// Fewer than `buf.len()` bytes are buffered, this many. Nothing was
+    /// consumed; `Hal` polls again until the read's deadline.
+    Waiting(usize),
+    /// Fewer than `buf.len()` bytes are buffered and no more can arrive
+    /// before any deadline (the host mock, whose bytes arrive only with its
+    /// own writes or from a replay). Nothing was consumed; `Hal` returns
+    /// `timeout` at once instead of waiting.
+    Never,
+}
 
 /// A non-empty rectangle inside a display, in pixels after orientation. `Hal`
 /// builds it only after checking it against `Board::display_size`.
@@ -194,6 +240,73 @@ pub trait Board {
             left -= n as u32;
         }
         Ok(crc32_end(crc))
+    }
+
+    /// Whether the board's UART needs pins from the config slot. Only the
+    /// host mock, which has no pins, says no. When it does, `Hal` answers
+    /// `open(1, ...)` with `unsupported` while the slot has no `@uart1=` line,
+    /// so `uart_open` always gets `Some` pins (docs/abi-spec.md §8).
+    fn uart_needs_pins(&self) -> bool {
+        true
+    }
+
+    /// Opens UART `index` (always `UART_GUEST_INDEX`) on `pins` with
+    /// `config`, and starts receiving into the board's background buffer;
+    /// bytes received before this are discarded. `Hal` has checked the
+    /// index, the baud rate and the enums, that the UART is not open, and
+    /// that `pins` is `Some` when `uart_needs_pins`. The pins passed the
+    /// config slot check (`roles::Limits::with_uart`): in range, not
+    /// reserved, routable, and taken by no bus, role or backend.
+    ///
+    /// The default is for a port without a guest UART: `unsupported`.
+    fn uart_open(
+        &mut self,
+        _index: u32,
+        _pins: Option<UartPins>,
+        _config: UartConfig,
+    ) -> BoardResult<()> {
+        Err(ErrorCode::Unsupported)
+    }
+
+    /// Queues `data` (at least one byte) for sending and returns once every
+    /// byte is in the transmit FIFO, not when it has left the pin.
+    fn uart_write(&mut self, _index: u32, _data: &[u8]) -> BoardResult<()> {
+        Err(ErrorCode::Unsupported)
+    }
+
+    /// Waits until every byte written so far has left the TX pin, stop bits
+    /// included.
+    fn uart_flush(&mut self, _index: u32) -> BoardResult<()> {
+        Err(ErrorCode::Unsupported)
+    }
+
+    /// Takes exactly `buf.len()` bytes (1 to `UART_MAX_READ`) from the
+    /// receive buffer if that many are there, without waiting
+    /// (`UartTake`). The timeout loop is `Hal`'s: it calls this, then
+    /// `poll`, until the bytes are there or the deadline passes, so a port
+    /// only moves its receive path on here (returns DMA descriptors, reads
+    /// the FIFO).
+    ///
+    /// # Errors
+    /// `io` when received bytes were lost since the last call (an overrun of
+    /// the buffer or the FIFO, a parity or framing error): the port discards
+    /// everything buffered up to then and clears the condition, so the loss
+    /// is reported once (wit/uart.wit).
+    fn uart_take(&mut self, _index: u32, _buf: &mut [u8]) -> BoardResult<UartTake> {
+        Err(ErrorCode::Unsupported)
+    }
+
+    /// The guest released UART `index`, or `run` returned with it open:
+    /// waits for pending TX bytes (as `uart_flush`), stops the receiver and
+    /// returns both pins to input with no pull (docs/abi-spec.md §5.2).
+    fn uart_close(&mut self, _index: u32) {}
+
+    /// Moves background work on while `Hal` waits inside a host call (a
+    /// `uart.port.read` waiting for its bytes). The default is `sleep_us(0)`,
+    /// which is where the ESP ports send their USB console; a port that has
+    /// more to do overrides it.
+    fn poll(&mut self) {
+        self.sleep_us(0);
     }
 
     /// Whether this firmware implements `wasmicon:device/display`. Without it
@@ -366,6 +479,9 @@ pub struct Hal<B: Board> {
     blobs: [BlobSlot; MAX_BLOBS],
     screens: [ScreenSlot; MAX_SCREENS],
     panels: [BusSlot; MAX_PANELS],
+    uarts: [BusSlot; MAX_UARTS],
+    /// The pins of the guest's UART from the config slot (`with_uart`).
+    uart1: Option<UartPins>,
     /// The display entry of the config slot (docs/device-layer.md §5.2). Its
     /// bus and pins belong to the backend, not the guest.
     display: Option<DisplayConfig>,
@@ -404,6 +520,8 @@ impl<B: Board> Hal<B> {
             blobs: [BlobSlot::default(); MAX_BLOBS],
             screens: [ScreenSlot::default(); MAX_SCREENS],
             panels: [BusSlot::default(); MAX_PANELS],
+            uarts: [BusSlot::default(); MAX_UARTS],
+            uart1: None,
             display: None,
             ili9341: None,
             scale: 1,
@@ -492,6 +610,16 @@ impl<B: Board> Hal<B> {
         self
     }
 
+    /// Sets the pins of the guest's UART: what the firmware read from the
+    /// config slot (`roles::Wiring::uart1`, checked by `roles::Limits::settle`).
+    /// Without them `open(1, ...)` is `unsupported` on a board whose UART
+    /// needs pins (`Board::uart_needs_pins`).
+    #[must_use]
+    pub fn with_uart(mut self, pins: Option<UartPins>) -> Self {
+        self.uart1 = pins;
+        self
+    }
+
     /// Sets the wiring table: on a board what the firmware read from the config
     /// slot, on the host the mock table in the profile (docs/app-workflow.md §3.9).
     #[must_use]
@@ -534,8 +662,9 @@ impl<B: Board> Hal<B> {
     ///
     /// The release order is fixed: ascending handle, gpio then i2c then spi,
     /// then the blobs (which hold no peripheral, so the board is not told),
-    /// then the screens, then the touch panels. A per-port order would create a difference between
-    /// boards that the trace does not show.
+    /// then the screens, then the touch panels, then the UART. A per-port
+    /// order would create a difference between boards that the trace does
+    /// not show.
     ///
     /// The record of handed-out roles (`handed`) is not cleared here. It is
     /// not a handle but state for the docs/abi-spec.md §9 normalization, and
@@ -586,6 +715,45 @@ impl<B: Board> Hal<B> {
                     board.touch_release(slot.index);
                 }
                 *slot = BusSlot::default();
+            }
+        }
+        for slot in &mut self.uarts {
+            if slot.open {
+                board.uart_close(slot.index);
+                *slot = BusSlot::default();
+            }
+        }
+    }
+
+    /// The UART behind an open port handle.
+    fn uart(&self, handle: u64) -> core::result::Result<u32, u32> {
+        let i = slot_of(handle, MAX_UARTS)?;
+        if self.uarts[i].open {
+            Ok(self.uarts[i].index)
+        } else {
+            Err(ErrorCode::InvalidHandle.status())
+        }
+    }
+
+    /// Waits for `len` bytes of UART `index` until `timeout_ms` has passed
+    /// and puts them in `scratch[..len]` (wit/uart.wit `read`).
+    ///
+    /// The deadline is taken before the first attempt, and a last attempt is
+    /// made once it has passed, so `timeout_ms = 0` takes bytes that are
+    /// already buffered, and a read never gives up on bytes that arrived
+    /// just before its deadline.
+    fn uart_read(&mut self, index: u32, len: usize, timeout_ms: u32) -> BoardResult<()> {
+        let deadline = self
+            .board
+            .now_us()
+            .saturating_add(u64::from(timeout_ms) * 1000);
+        loop {
+            let expired = self.board.now_us() >= deadline;
+            match self.board.uart_take(index, &mut self.scratch[..len])? {
+                UartTake::Taken => return Ok(()),
+                UartTake::Never => return Err(ErrorCode::Timeout),
+                UartTake::Waiting(_) if expired => return Err(ErrorCode::Timeout),
+                UartTake::Waiting(_) => self.board.poll(),
             }
         }
     }
@@ -1568,6 +1736,121 @@ impl<B: Board> Resolver for Hal<B> {
                     let index = self.spi[i].index;
                     self.board.spi_close(index);
                     self.spi[i] = BusSlot::default();
+                }
+            }
+
+            HostFn::UartPortOpen => {
+                let index = args[0] as u32;
+                let baud = args[1] as u32;
+                let parity = args[2] as u32;
+                let stop = args[3] as u32;
+                a.u32(index);
+                for v in [baud, parity, stop] {
+                    a.str(", ");
+                    a.u32(v);
+                }
+                // In this order: a bad argument is reported whatever the
+                // index, and index 0 is `busy` on every board, as UART0 is
+                // the host's (docs/abi-spec.md §7).
+                status = match (Parity::from_u32(parity), StopBits::from_u32(stop)) {
+                    (Some(parity), Some(stop_bits)) if UART_BAUD.contains(&baud) => {
+                        if index == 0 {
+                            ErrorCode::Busy.status()
+                        } else if index != UART_GUEST_INDEX
+                            || (self.uart1.is_none() && self.board.uart_needs_pins())
+                        {
+                            ErrorCode::Unsupported.status()
+                        } else if self.uarts[0].open {
+                            ErrorCode::Busy.status()
+                        } else {
+                            let config = UartConfig {
+                                baud,
+                                parity,
+                                stop_bits,
+                            };
+                            match self.board.uart_open(index, self.uart1, config) {
+                                Ok(()) => {
+                                    self.uarts[0] = BusSlot { open: true, index };
+                                    let handle = 1;
+                                    put_u32(mem, args[4], handle)?;
+                                    o.u32(handle);
+                                    0
+                                }
+                                Err(e) => e.status(),
+                            }
+                        }
+                    }
+                    _ => ErrorCode::InvalidArgument.status(),
+                };
+            }
+            HostFn::UartPortWrite => {
+                let data = guest_slice(mem, args[1], args[2])?;
+                a.u64(args[0]);
+                a.str(", ");
+                write_bytes(&mut a, data);
+                status = match self.uart(args[0]) {
+                    Err(e) => e,
+                    Ok(_) if data.is_empty() => ErrorCode::InvalidArgument.status(),
+                    Ok(index) => match self.board.uart_write(index, data) {
+                        Ok(()) => 0,
+                        Err(e) => e.status(),
+                    },
+                };
+            }
+            HostFn::UartPortFlush => {
+                a.u64(args[0]);
+                status = match self.uart(args[0]) {
+                    Err(e) => e,
+                    Ok(index) => match self.board.uart_flush(index) {
+                        Ok(()) => 0,
+                        Err(e) => e.status(),
+                    },
+                };
+            }
+            HostFn::UartPortRead => {
+                let len = args[1] as u32;
+                let timeout_ms = args[2] as u32;
+                let cap = args[4] as u32;
+                a.u64(args[0]);
+                a.str(", ");
+                a.u32(len);
+                a.str(", ");
+                // A constant of the guest, not a time reading: traced
+                // (docs/abi-spec.md §9).
+                a.u32(timeout_ms);
+                status = match self.uart(args[0]) {
+                    Err(e) => e,
+                    // docs/abi-spec.md §4.4: the requested length must fit `cap`.
+                    Ok(_) if len == 0 || len as usize > UART_MAX_READ || len > cap => {
+                        ErrorCode::InvalidArgument.status()
+                    }
+                    Ok(index) => {
+                        let n = len as usize;
+                        // docs/abi-spec.md §4.4: `[buf, buf+cap)` lies in
+                        // memory. Checked before the bytes are consumed, so
+                        // a trap never takes them from the buffer.
+                        guest_slice(mem, args[3], u64::from(cap))?;
+                        match self.uart_read(index, n, timeout_ms) {
+                            Ok(()) => {
+                                let dst = args[3] as u32 as usize;
+                                mem[dst..dst + n].copy_from_slice(&self.scratch[..n]);
+                                put_u32(mem, args[5], len)?;
+                                o.str("len=");
+                                o.u32(len);
+                                o.str(" data=");
+                                write_bytes(&mut o, &self.scratch[..n]);
+                                0
+                            }
+                            Err(e) => e.status(),
+                        }
+                    }
+                };
+            }
+            HostFn::UartPortDrop => {
+                a.u64(args[0]);
+                if let Ok(index) = self.uart(args[0]) {
+                    self.board.uart_close(index);
+                    self.uarts[0] = BusSlot::default();
                 }
             }
 

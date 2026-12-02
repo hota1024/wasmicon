@@ -432,7 +432,12 @@ fn main() -> ! {
     #[cfg(feature = "hw-probe")]
     probe::run(hal.board_mut());
     // The display entry selects the display backend (docs/device-layer.md §5.2).
-    let mut hal = hal.with_roles(wiring.roles).with_display(wiring.display);
+    // The UART pins passed the same check as the roles (`roles::Limits::settle`);
+    // without them the guest's `uart.port.open(1, ...)` is `unsupported`.
+    let mut hal = hal
+        .with_roles(wiring.roles)
+        .with_display(wiring.display)
+        .with_uart(wiring.uart1);
     // Assets come only from the assets slot (docs/app-workflow.md §3.10). The
     // bodies stay in flash; the guest's reads go through `esp-storage` by range.
     let (storage, serial) = hal.board_mut().parts();

@@ -504,7 +504,11 @@ fn main() -> ! {
     let mut hal = hal
         .with_roles(wiring.roles)
         .with_display(wiring.display)
-        .with_touch(wiring.touch);
+        .with_touch(wiring.touch)
+        // The UART pins passed the same check as the roles
+        // (`roles::Limits::settle`); without them the guest's
+        // `uart.port.open(1, ...)` is `unsupported`.
+        .with_uart(wiring.uart1);
     // PSRAM comes up here in the plain build (at boot in the `psram` one),
     // before the app runs; the panel at the guest's first `open`. The touch
     // entry can only name the Tab5's panel next to its display
