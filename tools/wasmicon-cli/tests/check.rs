@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use wasmicon_cli::check::{self, Facts};
+use wasmicon_cli::check::{self, Facts, Tables};
 use wasmicon_port::profile::{self, Interfaces, Profile};
 
 fn repo_root() -> PathBuf {
@@ -74,7 +74,7 @@ fn blink_rs_passes_on_every_board() {
     assert!(!f.per_iface.contains_key("spi"));
 
     for p in profile::PROFILES {
-        let v = check::judge(&wasm, p, &f, None, &[], None, None);
+        let v = check::judge(&wasm, p, &f, None, &[], Tables::default());
         assert!(
             v.is_ok(),
             "fails on {} ({} failures, unimplemented {:?})",
@@ -97,7 +97,7 @@ fn sensor_display_fails_only_on_rp2040() {
         "draws on the ILI9341 over SPI"
     );
 
-    let rp2040 = check::judge(&wasm, &profile::RP2040, &f, None, &[], None, None);
+    let rp2040 = check::judge(&wasm, &profile::RP2040, &f, None, &[], Tables::default());
     assert!(
         !rp2040.is_ok(),
         "rp2040 fails because I2C / SPI are not implemented"
@@ -111,7 +111,7 @@ fn sensor_display_fails_only_on_rp2040() {
     );
 
     for p in [&profile::RP2350, &profile::ESP32S3, &profile::HOST] {
-        let v = check::judge(&wasm, p, &f, None, &[], None, None);
+        let v = check::judge(&wasm, p, &f, None, &[], Tables::default());
         assert!(v.is_ok(), "passes on {} ({} failures)", p.name, v.fails());
     }
 }
@@ -126,19 +126,19 @@ fn memory_limit_is_per_board() {
 
     assert_eq!(f.mem_pages, Some(4));
     assert!(
-        check::judge(&wasm, &profile::HOST, &f, None, &[], None, None)
+        check::judge(&wasm, &profile::HOST, &f, None, &[], Tables::default())
             .validate
             .is_ok(),
         "host allows up to 65536 pages"
     );
     assert!(
-        check::judge(&wasm, &profile::RP2350, &f, None, &[], None, None)
+        check::judge(&wasm, &profile::RP2350, &f, None, &[], Tables::default())
             .validate
             .is_ok(),
         "rp2350 allows up to 4 pages"
     );
     assert!(
-        check::judge(&wasm, &profile::RP2040, &f, None, &[], None, None)
+        check::judge(&wasm, &profile::RP2040, &f, None, &[], Tables::default())
             .validate
             .is_err(),
         "rp2040 allows up to 2 pages, so validate fails"
@@ -152,12 +152,19 @@ fn the_psram_variant_takes_what_the_plain_esp32s3_refuses() {
     let wasm = wat_memory_pages(64);
     let f = facts_of(&wasm);
     assert!(
-        check::judge(&wasm, &profile::ESP32S3, &f, None, &[], None, None)
+        check::judge(&wasm, &profile::ESP32S3, &f, None, &[], Tables::default())
             .validate
             .is_err(),
         "esp32s3 allows up to 4 pages"
     );
-    let psram = check::judge(&wasm, &profile::ESP32S3_PSRAM, &f, None, &[], None, None);
+    let psram = check::judge(
+        &wasm,
+        &profile::ESP32S3_PSRAM,
+        &f,
+        None,
+        &[],
+        Tables::default(),
+    );
     assert!(psram.is_ok(), "esp32s3-psram fits 64 pages");
 
     // The wiring comes from the board's table for both.
@@ -171,21 +178,36 @@ fn the_p4_psram_variant_fits_what_the_plain_p4_refuses() {
     let wasm = wat_memory_pages(240);
     let f = facts_of(&wasm);
     assert!(
-        check::judge(&wasm, &profile::ESP32P4, &f, None, &[], None, None)
+        check::judge(&wasm, &profile::ESP32P4, &f, None, &[], Tables::default())
             .validate
             .is_err(),
         "esp32p4 allows up to 4 pages"
     );
     assert!(
-        check::judge(&wasm, &profile::ESP32P4_PSRAM, &f, None, &[], None, None).is_ok(),
+        check::judge(
+            &wasm,
+            &profile::ESP32P4_PSRAM,
+            &f,
+            None,
+            &[],
+            Tables::default()
+        )
+        .is_ok(),
         "esp32p4-psram fits 240 pages"
     );
     let wasm = wat_memory_pages(241);
     let f = facts_of(&wasm);
     assert!(
-        check::judge(&wasm, &profile::ESP32P4_PSRAM, &f, None, &[], None, None)
-            .validate
-            .is_err(),
+        check::judge(
+            &wasm,
+            &profile::ESP32P4_PSRAM,
+            &f,
+            None,
+            &[],
+            Tables::default()
+        )
+        .validate
+        .is_err(),
         "one page over the limit"
     );
     assert_eq!(profile::ESP32P4_PSRAM.wiring, profile::ESP32P4.name);
@@ -201,25 +223,50 @@ fn the_psram_variant_validates_deeply_nested_blocks() {
     let wasm = wat_nested_blocks(200);
     let f = facts_of(&wasm);
     assert!(
-        check::judge(&wasm, &profile::ESP32S3, &f, None, &[], None, None)
+        check::judge(&wasm, &profile::ESP32S3, &f, None, &[], Tables::default())
             .validate
             .is_err(),
         "esp32s3 allows a control depth of 64"
     );
     assert!(
-        check::judge(&wasm, &profile::ESP32S3_PSRAM, &f, None, &[], None, None).is_ok(),
+        check::judge(
+            &wasm,
+            &profile::ESP32S3_PSRAM,
+            &f,
+            None,
+            &[],
+            Tables::default()
+        )
+        .is_ok(),
         "esp32s3-psram allows a control depth of 256"
     );
     // The full 256 levels (the function body is one of them) fit as well.
     let wasm = wat_nested_blocks(255);
     let f = facts_of(&wasm);
-    assert!(check::judge(&wasm, &profile::ESP32S3_PSRAM, &f, None, &[], None, None).is_ok());
+    assert!(
+        check::judge(
+            &wasm,
+            &profile::ESP32S3_PSRAM,
+            &f,
+            None,
+            &[],
+            Tables::default()
+        )
+        .is_ok()
+    );
     let wasm = wat_nested_blocks(256);
     let f = facts_of(&wasm);
     assert!(
-        check::judge(&wasm, &profile::ESP32S3_PSRAM, &f, None, &[], None, None)
-            .validate
-            .is_err(),
+        check::judge(
+            &wasm,
+            &profile::ESP32S3_PSRAM,
+            &f,
+            None,
+            &[],
+            Tables::default()
+        )
+        .validate
+        .is_err(),
         "one level over the limit"
     );
 }
@@ -398,7 +445,7 @@ fn declared_roles_must_be_in_the_boards_wiring() {
     let declared = vec!["status-led".to_string(), "lcd-cs".to_string()];
 
     // Without a declaration, roles never fail the check.
-    let without = check::judge(&wasm, &profile::RP2350, &f, None, &[], None, None);
+    let without = check::judge(&wasm, &profile::RP2350, &f, None, &[], Tables::default());
     assert!(without.is_ok(), "no declaration, no role failure");
 
     // When the wiring table has only one of the two, the other one fails.
@@ -409,8 +456,7 @@ fn declared_roles_must_be_in_the_boards_wiring() {
         &f,
         Some(&declared),
         &provided,
-        None,
-        None,
+        Tables::default(),
     );
     assert_eq!(with.missing_declared_roles, ["lcd-cs"]);
     assert!(!with.is_ok(), "a declared role that is not provided fails");
@@ -524,16 +570,36 @@ fn display_demo_needs_a_display_entry_on_a_board() {
         scale: 1,
     };
 
-    let rp2040 = check::judge(&wasm, &profile::RP2040, &f, None, &[], Some(lcd), None);
+    let rp2040 = check::judge(
+        &wasm,
+        &profile::RP2040,
+        &f,
+        None,
+        &[],
+        Tables {
+            display: Some(lcd),
+            ..Tables::default()
+        },
+    );
     assert_eq!(rp2040.unimplemented, ["display"]);
     assert!(rp2040.validate.is_ok(), "only the display row fails");
     assert_eq!(rp2040.fails(), 1);
 
-    let without = check::judge(&wasm, &profile::RP2350, &f, None, &[], None, None);
+    let without = check::judge(&wasm, &profile::RP2350, &f, None, &[], Tables::default());
     assert!(matches!(without.display, Some(Err(_))));
     assert_eq!(without.fails(), 1);
 
-    let with = check::judge(&wasm, &profile::RP2350, &f, None, &[], Some(lcd), None);
+    let with = check::judge(
+        &wasm,
+        &profile::RP2350,
+        &f,
+        None,
+        &[],
+        Tables {
+            display: Some(lcd),
+            ..Tables::default()
+        },
+    );
     assert!(with.is_ok(), "{} failures", with.fails());
 
     // The Tab5 panel's driver is in the ESP32-P4 firmware only: elsewhere
@@ -544,8 +610,10 @@ fn display_demo_needs_a_display_entry_on_a_board() {
         &f,
         None,
         &[],
-        Some(DisplayConfig::TAB5),
-        None,
+        Tables {
+            display: Some(DisplayConfig::TAB5),
+            ..Tables::default()
+        },
     );
     assert!(tab5.is_ok(), "{} failures", tab5.fails());
     let tab5_s3 = check::judge(
@@ -554,13 +622,15 @@ fn display_demo_needs_a_display_entry_on_a_board() {
         &f,
         None,
         &[],
-        Some(DisplayConfig::TAB5),
-        None,
+        Tables {
+            display: Some(DisplayConfig::TAB5),
+            ..Tables::default()
+        },
     );
     assert!(matches!(tab5_s3.display, Some(Err(_))));
     assert_eq!(tab5_s3.fails(), 1);
 
-    let host = check::judge(&wasm, &profile::HOST, &f, None, &[], None, None);
+    let host = check::judge(&wasm, &profile::HOST, &f, None, &[], Tables::default());
     assert!(host.is_ok(), "the host mock needs no entry");
 }
 
@@ -583,7 +653,17 @@ fn touch_demo_runs_on_the_host_the_tab5_and_the_esp32s3() {
         scale: 1,
     };
     for board in [&profile::RP2350, &profile::ESP32C5] {
-        let v = check::judge(&wasm, board, &f, None, &[], Some(lcd), None);
+        let v = check::judge(
+            &wasm,
+            board,
+            &f,
+            None,
+            &[],
+            Tables {
+                display: Some(lcd),
+                ..Tables::default()
+            },
+        );
         assert_eq!(v.unimplemented, ["touch"], "{}", board.name);
         assert_eq!(v.fails(), 1, "{}", board.name);
     }
@@ -596,7 +676,18 @@ fn touch_demo_runs_on_the_host_the_tab5_and_the_esp32s3() {
         y_max: 3900,
     };
     for board in [&profile::ESP32S3, &profile::ESP32S3_PSRAM] {
-        let v = check::judge(&wasm, board, &f, None, &[], Some(lcd), Some(xpt));
+        let v = check::judge(
+            &wasm,
+            board,
+            &f,
+            None,
+            &[],
+            Tables {
+                display: Some(lcd),
+                touch: Some(xpt),
+                uart: None,
+            },
+        );
         assert!(v.is_ok(), "{}: {} failures", board.name, v.fails());
         assert_eq!(
             v.touch,
@@ -606,63 +697,134 @@ fn touch_demo_runs_on_the_host_the_tab5_and_the_esp32s3() {
             "{}",
             board.name
         );
-        let v = check::judge(&wasm, board, &f, None, &[], Some(lcd), None);
+        let v = check::judge(
+            &wasm,
+            board,
+            &f,
+            None,
+            &[],
+            Tables {
+                display: Some(lcd),
+                ..Tables::default()
+            },
+        );
         assert!(matches!(v.touch, Some(Err(_))), "{}", board.name);
     }
-    let host = check::judge(&wasm, &profile::HOST, &f, None, &[], None, None);
+    let host = check::judge(&wasm, &profile::HOST, &f, None, &[], Tables::default());
     assert!(host.is_ok(), "{} failures on the host", host.fails());
 
     let tab5 = Some(DisplayConfig::TAB5);
     for board in [&profile::ESP32P4, &profile::ESP32P4_PSRAM] {
-        let v = check::judge(&wasm, board, &f, None, &[], tab5, Some(TouchConfig::Tab5));
+        let v = check::judge(
+            &wasm,
+            board,
+            &f,
+            None,
+            &[],
+            Tables {
+                display: tab5,
+                touch: Some(TouchConfig::Tab5),
+                uart: None,
+            },
+        );
         assert!(v.is_ok(), "{}: {} failures", board.name, v.fails());
         assert_eq!(v.touch, Some(Ok("tab5".to_string())), "{}", board.name);
         // Without the touch entry the firmware would have no touch backend.
-        let v = check::judge(&wasm, board, &f, None, &[], tab5, None);
+        let v = check::judge(
+            &wasm,
+            board,
+            &f,
+            None,
+            &[],
+            Tables {
+                display: tab5,
+                ..Tables::default()
+            },
+        );
         assert!(matches!(v.touch, Some(Err(_))), "{}", board.name);
         assert_eq!(v.fails(), 1, "{}", board.name);
     }
 }
 
 /// A UART app (docs/abi-spec.md §7, §8): its pins come only from
-/// `[board.<name>.uart.1]`, so a board without the table is refused before
-/// flashing, whatever the firmware. The host mock needs none. A board port
-/// without a receive path yet also says it does not implement `uart`.
+/// `[board.<name>.uart.1]`, so a board with a guest UART but no table is
+/// refused before flashing. A board without a guest UART says so once (the
+/// `unimplemented` row, no advice to add a table it cannot use). The host
+/// mock needs none.
 #[test]
 fn a_uart_app_needs_the_uart_table_of_its_board() {
     let wasm = build("uart-loopback-rs");
     let f = facts_of(&wasm);
     assert!(f.per_iface.contains_key("uart"));
     let pins = wasmicon_port::roles::UartPins { tx: 17, rx: 18 };
+    let with_pins = Tables {
+        uart: Some(pins),
+        ..Tables::default()
+    };
+    let judge = |p: &'static Profile, t: Tables| check::judge(&wasm, p, &f, None, &[], t);
 
-    let without = check::judge_uart(&profile::ESP32S3, &f, None)
+    // A board whose firmware gives the guest a UART (the ESP32-S3 once its
+    // receive path lands; the profile is a copy with the interface on).
+    let s3: &'static Profile = Box::leak(Box::new(Profile {
+        interfaces: Interfaces {
+            uart: true,
+            ..profile::ESP32S3.interfaces
+        },
+        ..profile::ESP32S3
+    }));
+    let without = judge(s3, Tables::default());
+    let why = without
+        .uart
+        .clone()
         .expect("the app imports uart")
         .expect_err("no table");
     assert!(
-        without.contains("add [board.esp32s3.uart.1] to wasmicon.toml"),
-        "{without}"
+        why.contains("add [board.esp32s3.uart.1] to wasmicon.toml"),
+        "{why}"
     );
-    assert_eq!(
-        check::judge_uart(&profile::ESP32S3, &f, Some(pins)),
-        Some(Ok("uart1=tx=17 rx=18".to_string()))
-    );
-    assert_eq!(
-        check::judge_uart(&profile::HOST, &f, None),
-        Some(Ok("built-in loopback".to_string()))
-    );
-    // An app without `uart` gets no row.
-    let blink = facts_of(&build("blink-rs"));
-    assert_eq!(check::judge_uart(&profile::ESP32S3, &blink, None), None);
+    assert_eq!(without.fails(), 1, "one cause, counted once");
+    let with = judge(s3, with_pins);
+    assert_eq!(with.uart, Some(Ok("uart1=tx=17 rx=18".to_string())));
+    assert!(with.is_ok(), "{} failures", with.fails());
 
-    // The whole verdict: the missing table is a failure of its own.
-    let mut v = check::judge(&wasm, &profile::ESP32S3, &f, None, &[], None, None);
-    assert_eq!(v.unimplemented, ["uart"], "no receive path on the S3 yet");
-    v.uart = check::judge_uart(&profile::ESP32S3, &f, None);
-    assert_eq!(v.fails(), 2);
-    v.uart = check::judge_uart(&profile::ESP32S3, &f, Some(pins));
-    assert_eq!(v.fails(), 1);
+    // A board port without a guest UART: one failure, the `unimplemented`
+    // row, and no uart row whether or not the table is there.
+    for t in [Tables::default(), with_pins] {
+        let v = judge(&profile::ESP32S3, t);
+        assert_eq!(v.unimplemented, ["uart"], "no receive path on the S3 yet");
+        assert_eq!(v.uart, None);
+        assert_eq!(v.fails(), 1);
+    }
+    // The RP2040 never gets one: `manifest::load` refuses its table, so the
+    // verdict never asks for it.
+    let rp2040 = judge(&profile::RP2040, Tables::default());
+    assert_eq!(rp2040.unimplemented, ["uart"]);
+    assert_eq!(rp2040.uart, None);
+    assert_eq!(rp2040.fails(), 1);
+    // Were the interface on with pins that cannot move, the verdict says
+    // why instead of asking for a table.
+    let fixed: &'static Profile = Box::leak(Box::new(Profile {
+        interfaces: Interfaces {
+            uart: true,
+            ..profile::RP2040.interfaces
+        },
+        ..profile::RP2040
+    }));
+    let why = judge(fixed, Tables::default())
+        .uart
+        .expect("a uart row")
+        .expect_err("no pins");
+    assert!(
+        why.contains("gives the guest no uart pins") && !why.contains("add ["),
+        "{why}"
+    );
 
-    let mut host = check::judge(&wasm, &profile::HOST, &f, None, &[], None, None);
-    host.uart = check::judge_uart(&profile::HOST, &f, None);
+    let host = judge(&profile::HOST, Tables::default());
+    assert_eq!(host.uart, Some(Ok("built-in loopback".to_string())));
     assert!(host.is_ok(), "{} failures", host.fails());
+
+    // An app without `uart` gets no row.
+    let blink = build("blink-rs");
+    let v = check::judge(&blink, s3, &facts_of(&blink), None, &[], Tables::default());
+    assert_eq!(v.uart, None);
 }

@@ -39,6 +39,7 @@
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
+use wasmicon_host::hal::UartReply;
 
 pub struct Options {
     pub a: PathBuf,
@@ -430,19 +431,8 @@ pub fn touch_reads(t: &Trace) -> Result<Vec<Vec<(u16, u16)>>> {
     Ok(out)
 }
 
-/// What one `uart.port.read` that reached the board returned
-/// (`uart_reads`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UartRead {
-    /// The bytes of a successful read.
-    Bytes(Vec<u8>),
-    /// Status `timeout`.
-    Timeout,
-    /// Status `io`: received bytes were lost.
-    Io,
-}
-
-/// Extracts the result of each UART read, in trace order.
+/// Extracts the result of each UART read, in trace order, as the replay
+/// lines the host mock answers with (`UartReply`).
 ///
 /// Picks the result line that follows each `uart.port.read` call line
 /// (docs/abi-spec.md §9): the `data=0x...` of a success, or `timeout` / `io`.
@@ -453,7 +443,7 @@ pub enum UartRead {
 /// # Errors
 /// When a successful read has no complete `data=` (a read is at most 32
 /// bytes, so a CRC-folded result means the trace is broken).
-pub fn uart_reads(t: &Trace) -> Result<Vec<UartRead>> {
+pub fn uart_reads(t: &Trace) -> Result<Vec<UartReply>> {
     let timeout = format!(
         "< {}",
         wasmicon_core::generated::ErrorCode::Timeout.status()
@@ -469,11 +459,11 @@ pub fn uart_reads(t: &Trace) -> Result<Vec<UartRead>> {
         }
         let Some(result) = lines.next() else { break };
         if result == timeout.as_bytes() {
-            out.push(UartRead::Timeout);
+            out.push(UartReply::Timeout);
             continue;
         }
         if result == io.as_bytes() {
-            out.push(UartRead::Io);
+            out.push(UartReply::Io);
             continue;
         }
         if !result.starts_with(b"< 0 ") {
@@ -500,7 +490,7 @@ pub fn uart_reads(t: &Trace) -> Result<Vec<UartRead>> {
             .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("zz"), 16))
             .collect::<Result<Vec<u8>, _>>()
             .context("cannot parse data= as hex")?;
-        out.push(UartRead::Bytes(bytes));
+        out.push(UartReply::Bytes(bytes));
     }
     Ok(out)
 }
@@ -508,19 +498,19 @@ pub fn uart_reads(t: &Trace) -> Result<Vec<UartRead>> {
 /// The form `run --uart-replay` reads (one line per read: hex bytes
 /// separated by spaces, `timeout` or `io`).
 #[must_use]
-pub fn format_uart_replay(reads: &[UartRead], source: &str) -> String {
+pub fn format_uart_replay(reads: &[UartReply], source: &str) -> String {
     let mut s = format!("# UART reads extracted from {source} by wasmicon trace replay --uart.\n");
     s.push_str(
         "# One line per uart read: the bytes in hex separated by spaces, `timeout` or `io`.\n",
     );
     for r in reads {
         match r {
-            UartRead::Bytes(b) => {
+            UartReply::Bytes(b) => {
                 let line: Vec<String> = b.iter().map(|b| format!("{b:02x}")).collect();
                 s.push_str(&line.join(" "));
             }
-            UartRead::Timeout => s.push_str("timeout"),
-            UartRead::Io => s.push_str("io"),
+            UartReply::Timeout => s.push_str("timeout"),
+            UartReply::Io => s.push_str("io"),
         }
         s.push('\n');
     }
@@ -716,9 +706,9 @@ mod tests {
         assert_eq!(
             reads,
             [
-                UartRead::Bytes(b"hello".to_vec()),
-                UartRead::Timeout,
-                UartRead::Io
+                UartReply::Bytes(b"hello".to_vec()),
+                UartReply::Timeout,
+                UartReply::Io
             ]
         );
         assert_eq!(
@@ -734,9 +724,9 @@ mod tests {
         assert_eq!(
             back,
             [
-                wasmicon_host::hal::UartReply::Bytes(b"hello".to_vec()),
-                wasmicon_host::hal::UartReply::Timeout,
-                wasmicon_host::hal::UartReply::Io
+                UartReply::Bytes(b"hello".to_vec()),
+                UartReply::Timeout,
+                UartReply::Io
             ]
         );
     }

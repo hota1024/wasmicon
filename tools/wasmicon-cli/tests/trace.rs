@@ -421,8 +421,14 @@ fn uart_reads_extracted_from_a_trace_replay_it_exactly() {
     assert!(first.contains(r#"log(2, "uart-loopback done")"#), "{first}");
 
     let reads = trace::uart_reads(&trace::normalize(first.as_bytes())).expect("uart reads");
-    assert!(reads.contains(&trace::UartRead::Timeout), "{reads:?}");
-    assert!(reads.contains(&trace::UartRead::Io), "{reads:?}");
+    assert!(
+        reads.contains(&wasmicon_host::hal::UartReply::Timeout),
+        "{reads:?}"
+    );
+    assert!(
+        reads.contains(&wasmicon_host::hal::UartReply::Io),
+        "{reads:?}"
+    );
 
     let written = trace::format_uart_replay(&reads, "a test");
     let again = wasmicon_host::parse_uart_replay(&written).expect("the written replay parses");

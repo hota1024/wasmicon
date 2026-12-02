@@ -261,7 +261,8 @@ pub struct Manifest {
     /// the roles and the backends are checked against the pins in effect.
     pub board_buses: BTreeMap<String, Buses>,
     /// Per-board pins of the guest's UART (`[board.<name>.uart.1]`), written
-    /// to the config slot with the roles. Checked against the board and the
+    /// to the config slot with the roles for an app that imports `uart`
+    /// (`wiring`). Checked against the board and the
     /// bus pins in effect at load time; the roles and the backends are
     /// checked against them. Without one, `uart.port.open(1, ...)` is
     /// `unsupported` on that board.
@@ -339,17 +340,21 @@ impl Manifest {
     }
 
     /// What `deploy` writes to the board's config slot: the roles, the
-    /// display and touch entries, the bus pins and the UART pins.
+    /// display and touch entries, the bus pins and, for an app that imports
+    /// `uart` (`uses_uart`), the UART pins. Without them the table keeps the
+    /// lowest format version its entries need (`Wiring::version`): the UART
+    /// line needs version 7, and a firmware that reads only up to 6 would
+    /// refuse the whole table, the roles of an app that has no UART included.
     ///
     /// # Errors
     /// As `role_map`.
-    pub fn wiring(&self, board: &'static Profile) -> Result<Wiring> {
+    pub fn wiring(&self, board: &'static Profile, uses_uart: bool) -> Result<Wiring> {
         Ok(Wiring {
             roles: self.role_map(board)?,
             display: self.display(board),
             touch: self.touch(board),
             buses: self.buses(board),
-            uart1: self.uart(board),
+            uart1: self.uart(board).filter(|_| uses_uart),
         })
     }
 }
@@ -740,9 +745,13 @@ fn uart_error(e: UartError, board: &'static Profile, limits: &Limits<'_>) -> any
                 ),
                 UartFault::Reserved => anyhow::anyhow!("{at}: the pin is reserved"),
                 UartFault::NotRoutable => {
+                    // Only pins that pass `with_uart` here: routable, not
+                    // reserved and not a bus pin in effect.
                     let can: Vec<String> = (0..limits.gpio_count)
                         .filter(|&n| {
-                            limits.mux.routes_uart(signal, n) && !limits.reserved.contains(&n)
+                            limits.mux.routes_uart(signal, n)
+                                && !limits.reserved.contains(&n)
+                                && !limits.is_bus_pin(n)
                         })
                         .map(|n| format!("`{n}`"))
                         .collect();
@@ -1239,7 +1248,7 @@ driver = "tab5"
             Some(DisplayConfig::TAB5)
         );
         assert_eq!(m.display(&profile::RP2350), None);
-        let w = m.wiring(&profile::ESP32P4).expect("wiring");
+        let w = m.wiring(&profile::ESP32P4, false).expect("wiring");
         assert_eq!(w.version(), 2);
     }
 
@@ -1366,7 +1375,7 @@ driver = "tab5"
         // The PSRAM firmware reads its board's entry.
         assert_eq!(m.touch(&profile::ESP32P4_PSRAM), Some(TouchConfig::Tab5));
         assert_eq!(m.touch(&profile::ESP32S3), None);
-        let w = m.wiring(&profile::ESP32P4).expect("wiring");
+        let w = m.wiring(&profile::ESP32P4, false).expect("wiring");
         assert_eq!(w.version(), 3);
     }
 
@@ -1473,7 +1482,7 @@ driver = "tab5"
         )
         .unwrap_or_else(|e| panic!("{e:#}"));
         let w = m
-            .wiring(&profile::ESP32S3)
+            .wiring(&profile::ESP32S3, false)
             .unwrap_or_else(|e| panic!("{e:#}"));
         assert_eq!(
             w.buses.spi0,
@@ -1492,10 +1501,13 @@ driver = "tab5"
         // A board without the tables keeps its defaults: no bus line, no
         // version 6.
         let rp = m
-            .wiring(&profile::RP2350)
+            .wiring(&profile::RP2350, false)
             .unwrap_or_else(|e| panic!("{e:#}"));
         assert_eq!(rp.buses.spi0, None);
-        assert!(m.wiring(&profile::ESP32C5).is_ok_and(|w| w.version() == 1));
+        assert!(
+            m.wiring(&profile::ESP32C5, false)
+                .is_ok_and(|w| w.version() == 1)
+        );
         assert_eq!(
             crate::pack::describe_buses(&w).as_deref(),
             Some("spi0=sck=1 mosi=2 miso=3 i2c0=sda=4 scl=5")
@@ -1619,24 +1631,34 @@ driver = "tab5"
                 .is_some_and(|p| p.ends_with("fixtures/uart.txt"))
         );
         let w = m
-            .wiring(&profile::ESP32S3)
+            .wiring(&profile::ESP32S3, true)
             .unwrap_or_else(|e| panic!("{e:#}"));
         assert_eq!(w.uart1, Some(UartPins { tx: 17, rx: 18 }));
         assert_eq!(w.version(), 7);
         assert_eq!(
-            crate::pack::describe_uart(&w).as_deref(),
+            w.uart1.map(crate::pack::describe_uart).as_deref(),
             Some("uart1=tx=17 rx=18")
         );
+        // An app that does not import `uart` gets the table without the
+        // UART line, at the version its other entries need, so a firmware
+        // that reads only up to version 6 still takes its roles.
+        let blink = m
+            .wiring(&profile::ESP32S3, false)
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!(blink.uart1, None);
+        assert_eq!(blink.version(), 1);
+        let mut body = [0u8; wasmicon_port::roles::MAX_BODY];
+        let n = wasmicon_port::roles::encode_body(&blink, &mut body);
+        assert_eq!(&body[..n], b"led=2\n");
         // A firmware variant reads its board's entry.
         assert_eq!(m.uart(&profile::ESP32S3_PSRAM), m.uart(&profile::ESP32S3));
         // A board without the table gives the guest no UART, and the table
         // stays at the version it was.
         let c5 = m
-            .wiring(&profile::ESP32C5)
+            .wiring(&profile::ESP32C5, true)
             .unwrap_or_else(|e| panic!("{e:#}"));
         assert_eq!(c5.uart1, None);
         assert_eq!(c5.version(), 1);
-        assert_eq!(crate::pack::describe_uart(&c5), None);
     }
 
     #[test]
@@ -1678,8 +1700,17 @@ driver = "tab5"
                 "tx = 19: the pin is reserved",
             ),
             (
+                // GP4 is I2C0's SDA by default: a pin a bus holds is not
+                // suggested, since it would fail next.
                 "funcsel",
                 "[board.rp2350.uart.1]\ntx = 6\nrx = 9\n",
+                "the `rp2350` cannot route uart `1` `tx` there (it can: `8`, `20`)",
+            ),
+            (
+                // With I2C0 moved off GP4, GP4 is suggested again.
+                "funcsel-moved-bus",
+                "[board.rp2350.i2c.0]\nsda = 12\nscl = 13\n\
+                 [board.rp2350.uart.1]\ntx = 6\nrx = 9\n",
                 "the `rp2350` cannot route uart `1` `tx` there (it can: `4`, `8`, `20`)",
             ),
             (

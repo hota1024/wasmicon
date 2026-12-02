@@ -40,7 +40,7 @@ use wasmicon_host::Usage;
 use wasmicon_port::Hal;
 use wasmicon_port::assets::Directory;
 use wasmicon_port::profile::{self, Interfaces, Profile, SlotRead};
-use wasmicon_port::roles::{DisplayConfig, TouchConfig, UartPins, Wiring};
+use wasmicon_port::roles::{DisplayConfig, PinMux, TouchConfig, UartPins, Wiring};
 
 /// Arena for the decode that only extracts facts (board-independent).
 ///
@@ -175,8 +175,9 @@ pub struct Verdict {
     /// `[board.<name>.touch]` (docs/device-layer.md §11.3).
     pub touch: Option<std::result::Result<String, String>>,
     /// The guest's UART, as `display` is for the display: `None` when the
-    /// app imports no `uart`, else its pins from `[board.<name>.uart.1]`, or
-    /// `Err` when the board has no table (`judge_uart`).
+    /// app imports no `uart` or the board has no guest UART (`unimplemented`
+    /// says so), else its pins from `[board.<name>.uart.1]`, or `Err` when
+    /// the board has no table (docs/abi-spec.md §7, §8).
     pub uart: Option<std::result::Result<String, String>>,
     /// With `[runtime] jit`: the size of the compiled code when the module
     /// still instantiates in this board's arena with it, else the reason
@@ -216,6 +217,28 @@ impl Verdict {
     #[must_use]
     pub fn is_ok(&self) -> bool {
         self.fails() == 0
+    }
+}
+
+/// What `wasmicon.toml` gives one board for the backends and the guest's
+/// UART: `[board.<name>.display]`, `[board.<name>.touch]` and
+/// `[board.<name>.uart.1]`. `Default` is none of them.
+#[derive(Clone, Copy, Default)]
+pub struct Tables {
+    pub display: Option<DisplayConfig>,
+    pub touch: Option<TouchConfig>,
+    pub uart: Option<UartPins>,
+}
+
+impl Tables {
+    /// The tables of board `p` in `manifest` (none without one).
+    #[must_use]
+    pub fn of(manifest: Option<&Manifest>, p: &'static Profile) -> Self {
+        manifest.map_or_else(Self::default, |m| Tables {
+            display: m.display(p),
+            touch: m.touch(p),
+            uart: m.uart(p),
+        })
     }
 }
 
@@ -306,14 +329,8 @@ pub fn run(opts: &Options) -> Result<bool> {
     let mut all_ok = common == 0;
     for board in boards {
         let provided = provided_roles(board, opts.manifest.as_ref());
-        let display = opts.manifest.as_ref().and_then(|m| m.display(board));
-        let touch = opts.manifest.as_ref().and_then(|m| m.touch(board));
-        let mut v = judge(&wasm, board, &facts, declared, &provided, display, touch);
-        v.uart = judge_uart(
-            board,
-            &facts,
-            opts.manifest.as_ref().and_then(|m| m.uart(board)),
-        );
+        let tables = Tables::of(opts.manifest.as_ref(), board);
+        let mut v = judge(&wasm, board, &facts, declared, &provided, tables);
         if opts.manifest.as_ref().is_some_and(|m| m.jit) && v.validate.is_ok() {
             v.jit = Some(
                 instantiate_tier(&wasm, board, true)
@@ -405,7 +422,8 @@ pub fn facts(wasm: &[u8]) -> Result<Facts> {
 ///
 /// `declared` is `[requirements] pin-roles` from `wasmicon.toml`; `provided`
 /// is the roles that board hands out (`provided_roles`). A declared role that
-/// is not provided counts as a failure.
+/// is not provided counts as a failure. `tables` is what `wasmicon.toml`
+/// gives the board for its backends and the guest's UART (`Tables::of`).
 #[must_use]
 pub fn judge(
     wasm: &[u8],
@@ -413,9 +431,13 @@ pub fn judge(
     f: &Facts,
     declared: Option<&[String]>,
     provided: &[String],
-    display: Option<DisplayConfig>,
-    touch: Option<TouchConfig>,
+    tables: Tables,
 ) -> Verdict {
+    let Tables {
+        display,
+        touch,
+        uart,
+    } = tables;
     let (validate, stage) = match instantiate_with(wasm, p) {
         Ok(()) => (Ok(p.config.max_memory_pages), Stage::Instantiate),
         Err((stage, e)) => (Err(e), stage),
@@ -485,6 +507,27 @@ pub fn judge(
         .unwrap_or_default()),
     });
 
+    // The guest's UART takes its pins only from `[board.<name>.uart.1]`
+    // (docs/abi-spec.md §8), so without the table `open(1, ...)` is
+    // `unsupported` and the app is refused before flashing. A board without
+    // a guest UART is reported once, by `unimplemented`; the host's mock
+    // needs no table. `manifest::load` already checked the pins against the
+    // board's pin mux and bus pins.
+    let uart = (f.per_iface.contains_key("uart") && p.interfaces.uart).then(|| match uart {
+        _ if p.role_slot.is_none() => Ok("built-in loopback".to_string()),
+        // `manifest::load` refuses a table here (`UartError::Fixed`), so
+        // asking for one would be advice that cannot be followed.
+        None if p.pin_mux == PinMux::Fixed => Err(format!(
+            "none  <- fails (the {} firmware gives the guest no uart pins)",
+            p.name
+        )),
+        None => Err(format!(
+            "none for this board  <- fails (add [board.{}.uart.1] to wasmicon.toml)",
+            p.wiring
+        )),
+        Some(u) => Ok(pack::describe_uart(u)),
+    });
+
     Verdict {
         board: p.name,
         validate,
@@ -493,37 +536,9 @@ pub fn judge(
         missing_declared_roles,
         display,
         touch,
-        uart: None,
+        uart,
         jit: None,
     }
-}
-
-/// The guest's UART on board `p` for an app that imports `uart`: its pins
-/// come only from `[board.<name>.uart.1]` (`uart`, docs/abi-spec.md §8), so
-/// without the table `open(1, ...)` is `unsupported` and the app is refused
-/// before flashing. The host's mock needs none. `None` when the app does not
-/// import `uart`.
-#[must_use]
-pub fn judge_uart(
-    p: &'static Profile,
-    f: &Facts,
-    uart: Option<UartPins>,
-) -> Option<std::result::Result<String, String>> {
-    if !f.per_iface.contains_key("uart") {
-        return None;
-    }
-    Some(match uart {
-        _ if p.role_slot.is_none() => Ok("built-in loopback".to_string()),
-        None => Err(format!(
-            "none for this board  <- fails (add [board.{}.uart.1] to wasmicon.toml)",
-            p.wiring
-        )),
-        Some(u) => Ok(pack::describe_uart(&Wiring {
-            uart1: Some(u),
-            ..Wiring::EMPTY
-        })
-        .unwrap_or_default()),
-    })
 }
 
 /// Runs decode -> validate -> `Exec` -> instantiate with the board's real

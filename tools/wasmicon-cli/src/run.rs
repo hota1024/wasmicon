@@ -149,11 +149,6 @@ pub fn run(opts: &Options) -> Result<bool> {
     }
 }
 
-/// Reads a touch script and checks it against the mock display's size.
-///
-/// # Errors
-/// When the file cannot be read, a line does not parse, or a point is
-/// outside the display.
 /// Reads a UART replay (`wasmicon trace replay --uart`).
 ///
 /// # Errors
@@ -165,6 +160,11 @@ pub fn load_uart_replay(path: &Path) -> Result<Vec<wasmicon_host::hal::UartReply
         .map_err(|(line, why)| anyhow::anyhow!("{}:{line}: {why}", path.display()))
 }
 
+/// Reads a touch script and checks it against the mock display's size.
+///
+/// # Errors
+/// When the file cannot be read, a line does not parse, or a point is
+/// outside the display.
 pub fn load_touch_script(path: &Path, size: (u32, u32)) -> Result<wasmicon_host::hal::TouchScript> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("cannot read `{}`", path.display()))?;
