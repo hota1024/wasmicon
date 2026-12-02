@@ -21,6 +21,8 @@
 //! `i2c/controller.rs` in `rp235x-hal`, but return error codes instead of
 //! `assert!`-ing, because the panic handler cannot print a reason
 //! (docs/TODO.md §1.4).
+//!
+//! The guest's UART is UART1 with a DMA receive ring (`crate::uart`).
 
 use rp235x_hal::pac;
 use wasmicon_core::generated::ErrorCode;
@@ -28,9 +30,11 @@ use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
 use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
-use wasmicon_port::roles::BusPins;
+use wasmicon_port::roles::{BusPins, UartPins};
 use wasmicon_port::serial::{LineKind, Serial};
-use wasmicon_port::{Board, BoardResult};
+use wasmicon_port::{Board, BoardResult, UART_GUEST_INDEX, UartConfig, UartTake};
+
+use crate::uart;
 
 /// The RP2350A (QFN-60, on the Pico 2 / Pico 2 W) has GP0..GP29.
 /// The QFN-80 RP2350B has GP0..GP47, but no target board carries it.
@@ -110,14 +114,18 @@ pub struct Pico2Board<S: Serial> {
     /// The pins of `spi.bus` index 0 and `i2c.bus` index 0: the profile's
     /// defaults until `set_bus_pins`.
     buses: BusPins,
+    /// The guest's UART while it is open.
+    uart: Option<uart::Rx>,
 }
 
 impl<S: Serial> Pico2Board<S> {
     /// # Safety
     /// This board must have exclusive use of SIO / IO_BANK0 / PADS_BANK0 /
-    /// TIMER0 / SPI0 / I2C0, of the SPI0 / I2C0 bits of RESETS, and of the
-    /// default bus pins of the profile (`profile::RP2350.buses`). The caller
-    /// must not touch those peripherals or pins anywhere else.
+    /// TIMER0 / SPI0 / I2C0 / UART1, of the SPI0 / I2C0 / UART1 / DMA bits of
+    /// RESETS, of DMA channel `uart::DMA_CH` and its bit of the DMA interrupt
+    /// registers, and of the default bus pins of the profile
+    /// (`profile::RP2350.buses`). The caller must not touch those peripherals
+    /// or pins anywhere else, and must leave the DMA interrupts disabled.
     ///
     /// `peri_clock_hz` is `clocks.peripheral_clock.freq()` (for SPI) and
     /// `sys_clock_hz` is `clocks.system_clock.freq()` (for I2C). They are
@@ -132,6 +140,7 @@ impl<S: Serial> Pico2Board<S> {
             open_drain: 0,
             assets: None,
             buses: crate::LIMITS.default_bus_pins(),
+            uart: None,
         }
     }
 
@@ -976,6 +985,74 @@ impl<S: Serial> Board for Pico2Board<S> {
         // SIO as well).
         if let Some(p) = self.buses.spi0() {
             for n in [p.sck, p.mosi, p.miso] {
+                let _ = self.gpio_configure(n, PinMode::Input);
+            }
+        }
+    }
+
+    // --- UART. index 1 = UART1, its pins only from the config slot ---
+
+    fn uart_open(
+        &mut self,
+        index: u32,
+        pins: Option<UartPins>,
+        config: UartConfig,
+    ) -> BoardResult<()> {
+        // `Hal` has checked the index, the rate, that the port is not open
+        // and that the config slot gave pins; this only keeps the board
+        // consistent if it did not.
+        if index != UART_GUEST_INDEX {
+            return Err(ErrorCode::Unsupported);
+        }
+        let pins = pins.ok_or(ErrorCode::Unsupported)?;
+        if self.uart.is_some() {
+            return Err(ErrorCode::Busy);
+        }
+        self.uart = Some(uart::Rx::open(
+            pins,
+            config,
+            self.peri_clock_hz,
+            Self::micros,
+        )?);
+        Ok(())
+    }
+
+    fn uart_write(&mut self, index: u32, data: &[u8]) -> BoardResult<()> {
+        match &mut self.uart {
+            Some(u) if index == UART_GUEST_INDEX => {
+                u.write(data);
+                Ok(())
+            }
+            _ => Err(ErrorCode::Unsupported),
+        }
+    }
+
+    fn uart_flush(&mut self, index: u32) -> BoardResult<()> {
+        match &mut self.uart {
+            Some(u) if index == UART_GUEST_INDEX => {
+                u.flush();
+                Ok(())
+            }
+            _ => Err(ErrorCode::Unsupported),
+        }
+    }
+
+    fn uart_take(&mut self, index: u32, buf: &mut [u8]) -> BoardResult<UartTake> {
+        match &mut self.uart {
+            Some(u) if index == UART_GUEST_INDEX => u.take(buf, Self::micros),
+            _ => Err(ErrorCode::Unsupported),
+        }
+    }
+
+    fn uart_close(&mut self, index: u32) {
+        if index != UART_GUEST_INDEX {
+            return;
+        }
+        if let Some(u) = self.uart.take() {
+            // Back to input with no pulls, as in gpio_release (FUNCSEL
+            // returns to SIO as well; docs/abi-spec.md §5.2).
+            let pins = u.close();
+            for n in [pins.tx, pins.rx] {
                 let _ = self.gpio_configure(n, PinMode::Input);
             }
         }
