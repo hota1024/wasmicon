@@ -40,7 +40,7 @@ use wasmicon_host::Usage;
 use wasmicon_port::Hal;
 use wasmicon_port::assets::Directory;
 use wasmicon_port::profile::{self, Interfaces, Profile, SlotRead};
-use wasmicon_port::roles::{DisplayConfig, TouchConfig, Wiring};
+use wasmicon_port::roles::{DisplayConfig, TouchConfig, UartPins, Wiring};
 
 /// Arena for the decode that only extracts facts (board-independent).
 ///
@@ -174,6 +174,10 @@ pub struct Verdict {
     /// The touch panel the app uses, as `display` is for the display, from
     /// `[board.<name>.touch]` (docs/device-layer.md §11.3).
     pub touch: Option<std::result::Result<String, String>>,
+    /// The guest's UART, as `display` is for the display: `None` when the
+    /// app imports no `uart`, else its pins from `[board.<name>.uart.1]`, or
+    /// `Err` when the board has no table (`judge_uart`).
+    pub uart: Option<std::result::Result<String, String>>,
     /// With `[runtime] jit`: the size of the compiled code when the module
     /// still instantiates in this board's arena with it, else the reason
     /// (docs/decisions.md A-14). `None` without `jit`.
@@ -203,6 +207,7 @@ impl Verdict {
         usize::from(self.validate.is_err())
             + usize::from(matches!(self.display, Some(Err(_))))
             + usize::from(matches!(self.touch, Some(Err(_))))
+            + usize::from(matches!(self.uart, Some(Err(_))))
             + usize::from(matches!(self.jit, Some(Err(_))))
             + self.unimplemented.len()
             + self.missing_declared_roles.len()
@@ -304,6 +309,11 @@ pub fn run(opts: &Options) -> Result<bool> {
         let display = opts.manifest.as_ref().and_then(|m| m.display(board));
         let touch = opts.manifest.as_ref().and_then(|m| m.touch(board));
         let mut v = judge(&wasm, board, &facts, declared, &provided, display, touch);
+        v.uart = judge_uart(
+            board,
+            &facts,
+            opts.manifest.as_ref().and_then(|m| m.uart(board)),
+        );
         if opts.manifest.as_ref().is_some_and(|m| m.jit) && v.validate.is_ok() {
             v.jit = Some(
                 instantiate_tier(&wasm, board, true)
@@ -483,8 +493,37 @@ pub fn judge(
         missing_declared_roles,
         display,
         touch,
+        uart: None,
         jit: None,
     }
+}
+
+/// The guest's UART on board `p` for an app that imports `uart`: its pins
+/// come only from `[board.<name>.uart.1]` (`uart`, docs/abi-spec.md §8), so
+/// without the table `open(1, ...)` is `unsupported` and the app is refused
+/// before flashing. The host's mock needs none. `None` when the app does not
+/// import `uart`.
+#[must_use]
+pub fn judge_uart(
+    p: &'static Profile,
+    f: &Facts,
+    uart: Option<UartPins>,
+) -> Option<std::result::Result<String, String>> {
+    if !f.per_iface.contains_key("uart") {
+        return None;
+    }
+    Some(match uart {
+        _ if p.role_slot.is_none() => Ok("built-in loopback".to_string()),
+        None => Err(format!(
+            "none for this board  <- fails (add [board.{}.uart.1] to wasmicon.toml)",
+            p.wiring
+        )),
+        Some(u) => Ok(pack::describe_uart(&Wiring {
+            uart1: Some(u),
+            ..Wiring::EMPTY
+        })
+        .unwrap_or_default()),
+    })
 }
 
 /// Runs decode -> validate -> `Exec` -> instantiate with the board's real
@@ -643,6 +682,7 @@ fn implemented(i: &Interfaces, iface: &str) -> Option<bool> {
         "log" => Some(i.log),
         "board" => Some(i.board),
         "assets" => Some(i.assets),
+        "uart" => Some(i.uart),
         "display" => Some(i.display),
         "touch" => Some(i.touch),
         // types has no functions, so it never appears as an import
@@ -858,7 +898,11 @@ fn print_verdict(
         Some(Err(e)) => row("jit", e, "<- fails"),
     }
 
-    for (iface, verdict) in [("display", &v.display), ("touch", &v.touch)] {
+    for (iface, verdict) in [
+        ("display", &v.display),
+        ("touch", &v.touch),
+        ("uart", &v.uart),
+    ] {
         match verdict {
             None => {}
             Some(Ok(backend)) => row(iface, backend, "ok"),

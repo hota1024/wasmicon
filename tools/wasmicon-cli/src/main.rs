@@ -32,7 +32,7 @@ Commands:
     assets write             build it and flash it to the board's assets slot
     monitor                  open the serial port and capture the trace
     trace diff <a> <b>       compare the traces in two serial captures
-    trace replay <log>       extract the I2C responses (or the touch reads) from a hardware trace
+    trace replay <log>       extract the I2C responses (or the touch / UART reads) from a hardware trace
     doctor                   report which tools are installed
     fw install <ver>         download a release's firmware for a board (see below)
     fw list                  the firmware builds installed on this machine
@@ -123,10 +123,12 @@ Options for trace diff:
 Options for trace replay:
     -o <file>                output path (default: stdout), in the form run --i2c-replay reads
     --touch                  extract the touch reads instead, in the form run --touch-script reads
+    --uart                   extract the UART reads instead, in the form run --uart-replay reads
 
 Options for run:
     --trace                  print every host call in the docs/abi-spec.md §9 format
     --i2c-replay <file>      recorded I2C responses (the host has no sensor)
+    --uart-replay <file>     a board's UART reads to replay (default: UART 1 loops its writes back)
     --asset <name>=<file>    serve <file> as the asset <name> (repeatable; on top of [assets])
     --display-out <file>     write the mock display's picture (after the last present) as a PNG
     --display-size <W>x<H>   size of the mock display (default 320x240; the Tab5 panel is 720x1280)
@@ -284,6 +286,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
     let mut path: Option<PathBuf> = None;
     let mut trace_on = false;
     let mut i2c_replay: Option<PathBuf> = None;
+    let mut uart_replay: Option<PathBuf> = None;
     let mut overrides: Vec<(String, PathBuf)> = Vec::new();
     let mut display_out: Option<PathBuf> = None;
     let mut display_size: Option<(u32, u32)> = None;
@@ -300,6 +303,10 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
             "--i2c-replay" => {
                 let v = args.next().context("--i2c-replay needs a value")?;
                 i2c_replay = Some(PathBuf::from(v));
+            }
+            "--uart-replay" => {
+                let v = args.next().context("--uart-replay needs a file")?;
+                uart_replay = Some(PathBuf::from(v));
             }
             "--display-out" => {
                 let v = args.next().context("--display-out needs a file")?;
@@ -365,6 +372,12 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
         Some(p) => Some(p),
         None => manifest.as_ref().and_then(|m| m.default_i2c_replay.clone()),
     };
+    let uart_replay = match uart_replay {
+        Some(p) => Some(p),
+        None => manifest
+            .as_ref()
+            .and_then(|m| m.default_uart_replay.clone()),
+    };
     let jit = jit.unwrap_or_else(|| manifest.as_ref().is_some_and(|m| m.jit));
     let mut assets = manifest.map(|m| m.assets).unwrap_or_default();
     for (name, file) in overrides {
@@ -381,6 +394,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
         path,
         trace: trace_on,
         i2c_replay,
+        uart_replay,
         assets: assets.into_iter().collect(),
         display_out,
         display_size,
@@ -724,6 +738,7 @@ fn parse_trace(mut args: impl Iterator<Item = String>) -> Result<TraceCmd> {
     let mut out: Option<PathBuf> = None;
     let mut ignore: Vec<String> = Vec::new();
     let mut touch = false;
+    let mut uart = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-h" | "--help" => help(),
@@ -736,6 +751,7 @@ fn parse_trace(mut args: impl Iterator<Item = String>) -> Result<TraceCmd> {
                 ignore.push(t);
             }
             "--touch" if sub == "replay" => touch = true,
+            "--uart" if sub == "replay" => uart = true,
             "-o" if sub == "replay" => {
                 out = Some(PathBuf::from(args.next().context("-o needs a file")?));
             }
@@ -747,10 +763,14 @@ fn parse_trace(mut args: impl Iterator<Item = String>) -> Result<TraceCmd> {
         let [log] = files.as_slice() else {
             bail!("pass exactly one log to extract from (got {})", files.len());
         };
+        if touch && uart {
+            bail!("--touch and --uart extract different reads; pass one");
+        }
         return Ok(TraceCmd::Replay(trace::ReplayOptions {
             log: log.clone(),
             out,
             touch,
+            uart,
         }));
     }
     let [a, b] = files.as_slice() else {

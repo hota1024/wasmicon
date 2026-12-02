@@ -357,6 +357,22 @@ pub fn describe_buses(w: &Wiring) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Describes the pins of the guest's UART as the boot banner does
+/// (`uart1=tx=17 rx=18`). `None` when the table gives none.
+#[must_use]
+pub fn describe_uart(w: &Wiring) -> Option<String> {
+    let only = Wiring {
+        uart1: Some(w.uart1?),
+        ..Wiring::EMPTY
+    };
+    let mut line = [0u8; 256];
+    let mut out = wasmicon_port::fmt::Buf::new(&mut line);
+    roles::describe(&Ok(only), &mut out);
+    let text = String::from_utf8_lossy(out.as_bytes()).into_owned();
+    text.strip_prefix("wasmicon: roles none ")
+        .map(str::to_string)
+}
+
 /// Describes the touch entry as the boot banner does (`tab5`,
 /// `xpt2046 cs=16 irq=17 x-min=200 ...`).
 #[must_use]

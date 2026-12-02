@@ -1,7 +1,9 @@
 //! `wasmicon trace diff`: extracts the traces from two serial captures and
 //! compares them (the two-board determinism check, docs/decisions.md D-10).
 //! `wasmicon trace replay`: extracts the I2C responses from a hardware trace
-//! in the form `run --i2c-replay` reads (to replace `verify/sht4x-replay.txt`).
+//! in the form `run --i2c-replay` reads (to replace `verify/sht4x-replay.txt`),
+//! or the touch reads (`run --touch-script`), or the UART reads
+//! (`run --uart-replay`).
 //!
 //! The normalization rules are identical to `verify/diff-traces.sh`. CI keeps
 //! running that script's `--self-test`, and `tests/trace.rs` checks that the
@@ -51,6 +53,8 @@ pub struct ReplayOptions {
     pub out: Option<PathBuf>,
     /// Extract the touch reads (`run --touch-script`) instead of the I2C reads.
     pub touch: bool,
+    /// Extract the UART reads (`run --uart-replay`) instead of the I2C reads.
+    pub uart: bool,
 }
 
 /// A normalized trace.
@@ -426,6 +430,103 @@ pub fn touch_reads(t: &Trace) -> Result<Vec<Vec<(u16, u16)>>> {
     Ok(out)
 }
 
+/// What one `uart.port.read` that reached the board returned
+/// (`uart_reads`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UartRead {
+    /// The bytes of a successful read.
+    Bytes(Vec<u8>),
+    /// Status `timeout`.
+    Timeout,
+    /// Status `io`: received bytes were lost.
+    Io,
+}
+
+/// Extracts the result of each UART read, in trace order.
+///
+/// Picks the result line that follows each `uart.port.read` call line
+/// (docs/abi-spec.md §9): the `data=0x...` of a success, or `timeout` / `io`.
+/// The host mock consumes one replay line per read that reaches the board
+/// (`ports/host/src/hal.rs`); any other failure (a bad handle or length) is
+/// refused before the board and skipped here, as the host refuses it too.
+///
+/// # Errors
+/// When a successful read has no complete `data=` (a read is at most 32
+/// bytes, so a CRC-folded result means the trace is broken).
+pub fn uart_reads(t: &Trace) -> Result<Vec<UartRead>> {
+    let timeout = format!(
+        "< {}",
+        wasmicon_core::generated::ErrorCode::Timeout.status()
+    );
+    let io = format!("< {}", wasmicon_core::generated::ErrorCode::Io.status());
+    let mut out = Vec::new();
+    let mut lines = t.lines.iter();
+    while let Some(line) = lines.next() {
+        let is_read =
+            line.starts_with(b"> wasmicon:hal/uart@") && contains(line, b"/[method]port.read(");
+        if !is_read {
+            continue;
+        }
+        let Some(result) = lines.next() else { break };
+        if result == timeout.as_bytes() {
+            out.push(UartRead::Timeout);
+            continue;
+        }
+        if result == io.as_bytes() {
+            out.push(UartRead::Io);
+            continue;
+        }
+        if !result.starts_with(b"< 0 ") {
+            continue;
+        }
+        let hex: Vec<u8> = after(result, b"data=0x")
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .take_while(u8::is_ascii_hexdigit)
+            .collect();
+        if after(result, b"data=0x").is_none()
+            || hex.is_empty()
+            || hex.len() % 2 != 0
+            || after(result, b"..len=").is_some()
+        {
+            bail!(
+                "a uart read result does not carry its bytes in full: {}",
+                String::from_utf8_lossy(result)
+            );
+        }
+        let bytes = hex
+            .chunks(2)
+            .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("zz"), 16))
+            .collect::<Result<Vec<u8>, _>>()
+            .context("cannot parse data= as hex")?;
+        out.push(UartRead::Bytes(bytes));
+    }
+    Ok(out)
+}
+
+/// The form `run --uart-replay` reads (one line per read: hex bytes
+/// separated by spaces, `timeout` or `io`).
+#[must_use]
+pub fn format_uart_replay(reads: &[UartRead], source: &str) -> String {
+    let mut s = format!("# UART reads extracted from {source} by wasmicon trace replay --uart.\n");
+    s.push_str(
+        "# One line per uart read: the bytes in hex separated by spaces, `timeout` or `io`.\n",
+    );
+    for r in reads {
+        match r {
+            UartRead::Bytes(b) => {
+                let line: Vec<String> = b.iter().map(|b| format!("{b:02x}")).collect();
+                s.push_str(&line.join(" "));
+            }
+            UartRead::Timeout => s.push_str("timeout"),
+            UartRead::Io => s.push_str("io"),
+        }
+        s.push('\n');
+    }
+    s
+}
+
 /// The form `run --touch-script` reads (one line per read: `-`, or `x,y`
 /// points separated by spaces).
 #[must_use]
@@ -474,6 +575,14 @@ pub fn replay(opts: &ReplayOptions) -> Result<bool> {
              so reads may be missing too; capture again from the reset (wasmicon monitor --board <board>)",
             opts.log.display()
         );
+    }
+    if opts.uart {
+        let reads = uart_reads(&t)?;
+        if reads.is_empty() {
+            bail!("no uart read in `{}`", opts.log.display());
+        }
+        let text = format_uart_replay(&reads, &short(&opts.log));
+        return write_replay(opts.out.as_deref(), &text, reads.len());
     }
     if opts.touch {
         let reads = touch_reads(&t)?;
@@ -588,6 +697,57 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["64 21 e0 74 e9 70", "ab cd"]
         );
+    }
+
+    #[test]
+    fn extracts_uart_reads_in_order() {
+        let t = normalize(
+            b"> wasmicon:hal/uart@0.1.0/[static]port.open(1, 115200, 0, 0)\n< 0 [1]\n\
+              > wasmicon:hal/uart@0.1.0/[method]port.write(1, 0x68656c6c6f)\n< 0\n\
+              > wasmicon:hal/uart@0.1.0/[method]port.read(1, 5, 100)\n< 0 [len=5 data=0x68656c6c6f]\n\
+              > wasmicon:hal/uart@0.1.0/[method]port.read(1, 1, 0)\n< 4\n\
+              > wasmicon:hal/uart@0.1.0/[method]port.read(1, 0, 0)\n< 1\n\
+              > wasmicon:hal/uart@0.1.0/[method]port.read(1, 2, 10)\n< 6\n\
+              > wasmicon:hal/i2c@0.1.0/[method]bus.read(1, 68, 2)\n< 0 [len=2 data=0xabcd]\n",
+        );
+        let reads = uart_reads(&t).expect("parses");
+        // The read refused for its length (< 1) never reached the board,
+        // and the I2C read is not a UART read.
+        assert_eq!(
+            reads,
+            [
+                UartRead::Bytes(b"hello".to_vec()),
+                UartRead::Timeout,
+                UartRead::Io
+            ]
+        );
+        assert_eq!(
+            format_uart_replay(&reads, "x.log")
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .collect::<Vec<_>>(),
+            ["68 65 6c 6c 6f", "timeout", "io"]
+        );
+        // And the host reads that form back.
+        let back =
+            wasmicon_host::parse_uart_replay(&format_uart_replay(&reads, "x.log")).expect("parses");
+        assert_eq!(
+            back,
+            [
+                wasmicon_host::hal::UartReply::Bytes(b"hello".to_vec()),
+                wasmicon_host::hal::UartReply::Timeout,
+                wasmicon_host::hal::UartReply::Io
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folded_uart_read_is_an_error() {
+        let t = normalize(
+            b"> wasmicon:hal/uart@0.1.0/[method]port.read(1, 40, 0)\n\
+              < 0 [len=40 data=0x00112233445566778899aabbccddeeff..len=40 crc32=01234567]\n",
+        );
+        assert!(uart_reads(&t).is_err());
     }
 
     #[test]

@@ -623,3 +623,46 @@ fn touch_demo_runs_on_the_host_the_tab5_and_the_esp32s3() {
         assert_eq!(v.fails(), 1, "{}", board.name);
     }
 }
+
+/// A UART app (docs/abi-spec.md §7, §8): its pins come only from
+/// `[board.<name>.uart.1]`, so a board without the table is refused before
+/// flashing, whatever the firmware. The host mock needs none. A board port
+/// without a receive path yet also says it does not implement `uart`.
+#[test]
+fn a_uart_app_needs_the_uart_table_of_its_board() {
+    let wasm = build("uart-loopback-rs");
+    let f = facts_of(&wasm);
+    assert!(f.per_iface.contains_key("uart"));
+    let pins = wasmicon_port::roles::UartPins { tx: 17, rx: 18 };
+
+    let without = check::judge_uart(&profile::ESP32S3, &f, None)
+        .expect("the app imports uart")
+        .expect_err("no table");
+    assert!(
+        without.contains("add [board.esp32s3.uart.1] to wasmicon.toml"),
+        "{without}"
+    );
+    assert_eq!(
+        check::judge_uart(&profile::ESP32S3, &f, Some(pins)),
+        Some(Ok("uart1=tx=17 rx=18".to_string()))
+    );
+    assert_eq!(
+        check::judge_uart(&profile::HOST, &f, None),
+        Some(Ok("built-in loopback".to_string()))
+    );
+    // An app without `uart` gets no row.
+    let blink = facts_of(&build("blink-rs"));
+    assert_eq!(check::judge_uart(&profile::ESP32S3, &blink, None), None);
+
+    // The whole verdict: the missing table is a failure of its own.
+    let mut v = check::judge(&wasm, &profile::ESP32S3, &f, None, &[], None, None);
+    assert_eq!(v.unimplemented, ["uart"], "no receive path on the S3 yet");
+    v.uart = check::judge_uart(&profile::ESP32S3, &f, None);
+    assert_eq!(v.fails(), 2);
+    v.uart = check::judge_uart(&profile::ESP32S3, &f, Some(pins));
+    assert_eq!(v.fails(), 1);
+
+    let mut host = check::judge(&wasm, &profile::HOST, &f, None, &[], None, None);
+    host.uart = check::judge_uart(&profile::HOST, &f, None);
+    assert!(host.is_ok(), "{} failures", host.fails());
+}

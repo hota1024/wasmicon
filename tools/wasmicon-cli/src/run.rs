@@ -20,6 +20,9 @@ pub struct Options {
     /// Recorded I2C responses. The host has no real sensor, so what reads
     /// return comes from a file (`verify/sht4x-replay.txt`).
     pub i2c_replay: Option<PathBuf>,
+    /// A board's UART reads to replay (`wasmicon trace replay --uart`).
+    /// `None`: `uart.port` index 1 is a loopback of its own writes.
+    pub uart_replay: Option<PathBuf>,
     /// Assets the guest may open, as `(name, file)`: the `[assets]` table of
     /// `wasmicon.toml` with `--asset` applied on top
     /// (docs/app-workflow.md §3.10).
@@ -61,6 +64,11 @@ pub fn run(opts: &Options) -> Result<bool> {
             .with_context(|| format!("cannot read `{}`", p.display()))?,
     };
 
+    let uart_replay = match &opts.uart_replay {
+        None => None,
+        Some(p) => Some(load_uart_replay(p)?),
+    };
+
     let touch_script = match &opts.touch_script {
         None => Vec::new(),
         Some(p) => {
@@ -96,6 +104,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         no_touch: false,
         touch_script,
         jit: opts.jit,
+        uart_replay,
     };
 
     // The entry point that returns the trace even on failure. A trap is
@@ -145,6 +154,17 @@ pub fn run(opts: &Options) -> Result<bool> {
 /// # Errors
 /// When the file cannot be read, a line does not parse, or a point is
 /// outside the display.
+/// Reads a UART replay (`wasmicon trace replay --uart`).
+///
+/// # Errors
+/// When the file cannot be read or a line does not parse.
+pub fn load_uart_replay(path: &Path) -> Result<Vec<wasmicon_host::hal::UartReply>> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read `{}`", path.display()))?;
+    wasmicon_host::parse_uart_replay(&text)
+        .map_err(|(line, why)| anyhow::anyhow!("{}:{line}: {why}", path.display()))
+}
+
 pub fn load_touch_script(path: &Path, size: (u32, u32)) -> Result<wasmicon_host::hal::TouchScript> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("cannot read `{}`", path.display()))?;
