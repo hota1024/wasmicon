@@ -200,8 +200,9 @@ session:
   errors. Like the I2C replay it refuses a capture with `! dropped` (docs/abi-spec.md §9).
 - `wasmicon run --uart-replay <file>` (and `[defaults] uart-replay` in `wasmicon.toml`, as
   `i2c-replay`) makes the host mock answer each `read` with the next line. A line whose length
-  is not the requested `len` gives `io` and is not consumed, as a short I2C response is.
-  When the file runs out every read is `timeout`. Writes are discarded.
+  is not the requested `len` is consumed and gives `io` once, as the WIT reports a loss, with a
+  warning on stderr naming the read and both lengths. When the file runs out every read is
+  `timeout`, with one warning on stderr naming the read where it ran out. Writes are discarded.
 - **Without a replay file the host mock is a loopback**: what the guest writes to index 1 comes
   back on its RX, into a 4096-byte buffer that overruns like a board's (§6 item 7). A loopback app then traces the same on the host as on a board with a TX-RX
   jumper, with no recorded input, and CI can run it.
@@ -239,7 +240,8 @@ tx = 17
 rx = 18
 ```
 
-- `deploy` writes `@uart1=tx=17 rx=18` in config slot format version 7. Without the table,
+- `deploy` writes `@uart1=tx=17 rx=18` in config slot format version 7, for an app that imports
+  `uart` (any other app's table keeps the version its other entries need). Without the table,
   `open(1, ...)` is `unsupported`, and `check --board` refuses an app that imports `uart`
   without one, before flashing (as for a missing display entry, docs/device-layer.md §6).
 - Why no default, unlike SPI / I2C: the ESP32-C5 has no free pin left (GPIO0/1/4 are the

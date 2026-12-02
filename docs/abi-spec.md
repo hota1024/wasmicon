@@ -467,13 +467,15 @@ rx = 18
 ```
 
 - `deploy` writes them as a `@uart1=tx=17 rx=18` line, in config slot format version 7, and only when the toml
-  has the table: a table without it stays at the version it was. Without the line `open(1, ...)` is
+  has the table and the app imports `uart`: any other table stays at the version its other entries need, so a
+  firmware that predates version 7 still reads the roles of an app without a UART. Without the line `open(1, ...)` is
   `unsupported`, and `wasmicon check --board` refuses an app that imports `uart` for a board without the table,
   before anything is flashed. A firmware that predates version 7 refuses such a table whole (no roles); `deploy`
   prints a note to flash a firmware whose `wasmicon id` line says `roles=v7` or later
 - Both pins are required. Each must be in range and not reserved, the two must differ, neither may be a bus pin
   in effect (a moved one, a default the table keeps, or the MOSI of `spi.bus` index 1), and no role, display or
-  touch pin may take either. The check is `roles::Limits::with_uart`, run in `roles::Limits::settle` with the
+  touch pin may take either. While the line is there, `gpio.pin.open` of either pin is `invalid-argument`,
+  whether or not the UART is open, as for a pin of the display or touch backend. The check is `roles::Limits::with_uart`, run in `roles::Limits::settle` with the
   bus pins, so a port never opens the UART on pins its roles were not checked against; the CLI runs the same
   check and says which pin fails and why. A bad line discards the whole table like any bad entry
 - Where UART1 may go is the chip's: the ESP32-S3 / C5 / P4 route it to any GPIO through the GPIO matrix; the
