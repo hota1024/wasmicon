@@ -467,6 +467,10 @@ comes back, expect "blink does not light" as the first outcome.
     `esp_storage::ll::spiflash_read` (docs/decisions.md A-17). The measured peak is
     6,560 B with the UART0 trace and 9,968 B with `trace-rtt` (docs/verification-report.md
     §62); `stack-stats` and `verify/stack-peak.sh` measure it again after a change
+  - **The validation scratch moved to `dram2`** (2026-12-02, with the guest UART): the
+    receive path's esp-hal code and statics took 316 B of main RAM and left 16,928 B, under
+    the 17,000 B floor, so `SCRATCH` (8 KiB) went to `.dram2_uninit` as on the ESP32-C5
+    (docs/decisions.md A-17). The default build's stack is 25,120 B (17,244 B before)
 
 ---
 

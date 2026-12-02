@@ -369,7 +369,7 @@ struct Window([u8; 256]);
 ///
 /// Not `FlashStorage::read`: that puts a 4 KiB sector buffer on the stack on
 /// every call, and the guest's asset reads happen while the interpreter is
-/// running, with the native stack (about 17 KiB, docs/TODO.md §1.4) already
+/// running, with the native stack (about 25 KiB, docs/TODO.md §1.4) already
 /// in use. `read_words` wants a word-aligned flash offset and length and reads
 /// straight into a word-aligned destination, so the word-aligned head of a
 /// request goes straight into the guest's memory and anything else (an
