@@ -1046,6 +1046,50 @@ status-led = 2
     }
 
     #[test]
+    fn the_s3_usb_pins_are_refused_before_deploy() {
+        // GPIO19 / 20 carry the S3's USB console and RTT. A config slot an
+        // older CLI wrote with either pin is refused whole at boot, so
+        // `deploy` and `check` must stop such a table first.
+        for (name, text, needle) in [
+            (
+                "role-19",
+                "[board.esp32s3.roles]\nx = 19\n",
+                "x = 19: role gpio is reserved",
+            ),
+            (
+                "role-20",
+                "[board.esp32s3.roles]\nx = 20\n",
+                "x = 20: role gpio is reserved",
+            ),
+            (
+                "spi-20",
+                "[board.esp32s3.spi.0]\nsck = 20\nmosi = 2\nmiso = 3\n",
+                "sck = 20: the pin is reserved",
+            ),
+            (
+                "uart-20",
+                "[board.esp32s3.uart.1]\ntx = 17\nrx = 20\n",
+                "rx = 20: the pin is reserved",
+            ),
+            (
+                "display-19",
+                "[board.esp32s3.display]\ndriver = \"ili9341\"\ncs = 19\ndc = 14\nrst = 15\n",
+                "[board.esp32s3.display]: role gpio is reserved",
+            ),
+            (
+                "touch-20",
+                "[board.esp32s3.display]\ndriver = \"ili9341\"\ncs = 10\ndc = 14\nrst = 15\n\
+                 [board.esp32s3.touch]\ndriver = \"xpt2046\"\ncs = 20\n\
+                 x-min = 200\nx-max = 3900\ny-min = 200\ny-max = 3900",
+                "[board.esp32s3.touch]: role gpio is reserved",
+            ),
+        ] {
+            let e = parse(name, &format!("version = 1\n{text}")).expect_err(name);
+            assert!(format!("{e:#}").contains(needle), "{name}: {e:#}");
+        }
+    }
+
+    #[test]
     fn unknown_keys_are_rejected() {
         // Ignoring them silently hides "I set it but it has no effect".
         let e = parse(
