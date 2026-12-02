@@ -88,7 +88,12 @@ enum MockUart {
         lost: bool,
     },
     /// Each read gets the next line of a board's reads.
-    Replay { replies: Vec<UartReply>, pos: usize },
+    Replay {
+        replies: Vec<UartReply>,
+        pos: usize,
+        /// The warning that the replay ran out was printed.
+        exhausted: bool,
+    },
 }
 
 /// The mock display backend (docs/device-layer.md §5.3).
@@ -193,7 +198,11 @@ impl HostBoard {
     #[must_use]
     pub fn with_uart_replay(mut self, replay: Option<Vec<UartReply>>) -> Self {
         self.uart = match replay {
-            Some(replies) => MockUart::Replay { replies, pos: 0 },
+            Some(replies) => MockUart::Replay {
+                replies,
+                pos: 0,
+                exhausted: false,
+            },
             None => MockUart::Loopback {
                 rx: VecDeque::new(),
                 lost: false,
@@ -549,25 +558,50 @@ impl Board for HostBoard {
                 }
                 Ok(UartTake::Taken)
             }
-            MockUart::Replay { replies, pos } => match replies.get(*pos) {
-                None => Ok(UartTake::Never),
-                // A reply of another length is not consumed, so a retry
-                // fails the same way (as a short I2C response).
-                Some(UartReply::Bytes(b)) if b.len() != buf.len() => Err(ErrorCode::Io),
-                Some(UartReply::Bytes(b)) => {
-                    buf.copy_from_slice(b);
-                    *pos += 1;
-                    Ok(UartTake::Taken)
+            MockUart::Replay {
+                replies,
+                pos,
+                exhausted,
+            } => {
+                // Every read that reaches the mock takes one line, so the
+                // read's number is the line's.
+                let read = *pos + 1;
+                let Some(reply) = replies.get(*pos) else {
+                    // Still `timeout` (docs/app-workflow.md §4.2), but said
+                    // once: a real timeout of the board looks the same.
+                    if !*exhausted {
+                        *exhausted = true;
+                        eprintln!(
+                            "wasmicon: uart replay ran out at read {read} ({} lines); \
+                             this and every later read is timeout",
+                            replies.len()
+                        );
+                    }
+                    return Ok(UartTake::Never);
+                };
+                *pos += 1;
+                match reply {
+                    // A line of another length is consumed and reported as
+                    // `io` once, as the WIT reports a loss: the replay and
+                    // the guest are out of step, and the next read gets the
+                    // next line instead of failing for ever.
+                    UartReply::Bytes(b) if b.len() != buf.len() => {
+                        eprintln!(
+                            "wasmicon: uart replay read {read} asks for {} bytes, its line \
+                             has {}; replying io",
+                            buf.len(),
+                            b.len()
+                        );
+                        Err(ErrorCode::Io)
+                    }
+                    UartReply::Bytes(b) => {
+                        buf.copy_from_slice(b);
+                        Ok(UartTake::Taken)
+                    }
+                    UartReply::Timeout => Ok(UartTake::Never),
+                    UartReply::Io => Err(ErrorCode::Io),
                 }
-                Some(UartReply::Timeout) => {
-                    *pos += 1;
-                    Ok(UartTake::Never)
-                }
-                Some(UartReply::Io) => {
-                    *pos += 1;
-                    Err(ErrorCode::Io)
-                }
-            },
+            }
         }
     }
 

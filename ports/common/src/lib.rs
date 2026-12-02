@@ -820,6 +820,13 @@ impl<B: Board> Hal<B> {
         self.display.is_some_and(|d| d.owns(index)) || self.touch.is_some_and(|t| t.owns(index))
     }
 
+    /// Whether the guest's UART owns GPIO `index` (`Wiring::uart1`): as for a
+    /// display pin, the guest may not open it as a GPIO, whether or not the
+    /// UART is open, so a pin never has two owners.
+    fn uart_pin(&self, index: u32) -> bool {
+        self.uart1.is_some_and(|u| u.owns(index))
+    }
+
     /// Checks `x, y, w, h` against display `index`: non-empty and inside.
     fn rect(&self, index: u32, args: &[u64]) -> core::result::Result<Rect, u32> {
         let bad = ErrorCode::InvalidArgument.status();
@@ -1366,6 +1373,7 @@ impl<B: Board> Resolver for Hal<B> {
                     || mode >= PinMode::COUNT
                     || self.board.gpio_reserved(index)
                     || self.display_pin(index)
+                    || self.uart_pin(index)
                 {
                     ErrorCode::InvalidArgument.status()
                 } else if taken {
@@ -1826,10 +1834,13 @@ impl<B: Board> Resolver for Hal<B> {
                     }
                     Ok(index) => {
                         let n = len as usize;
-                        // docs/abi-spec.md §4.4: `[buf, buf+cap)` lies in
-                        // memory. Checked before the bytes are consumed, so
-                        // a trap never takes them from the buffer.
+                        // docs/abi-spec.md §4.4: `[buf, buf+cap)` and the
+                        // four bytes of the length out-pointer lie in
+                        // memory. Both are checked before the bytes are
+                        // consumed, so a trap never takes them from the
+                        // receive buffer, on a board as on the host replay.
                         guest_slice(mem, args[3], u64::from(cap))?;
+                        guest_slice(mem, args[5], 4)?;
                         match self.uart_read(index, n, timeout_ms) {
                             Ok(()) => {
                                 let dst = args[3] as u32 as usize;

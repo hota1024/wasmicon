@@ -704,9 +704,11 @@ impl Limits<'_> {
         result: Result<Wiring, RolesError>,
     ) -> (Result<Wiring, RolesError>, Wiring, BusPins) {
         let checked = result.and_then(|w| {
-            let pins = self.bus_pins(&w)?;
-            self.with_buses(&w.buses)?.with_uart(w.uart1.as_ref())?;
-            Ok((w, pins))
+            // One `with_buses` for both: the UART pins are checked against
+            // the very bus pins the port opens (what `bus_pins` returns).
+            let buses = self.with_buses(&w.buses)?;
+            buses.with_uart(w.uart1.as_ref())?;
+            Ok((w, BusPins(buses.buses)))
         });
         match checked {
             Ok((w, pins)) => (Ok(w), w, pins),

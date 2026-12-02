@@ -454,6 +454,76 @@ fn a_buffer_outside_memory_traps_before_anything_is_taken() {
     assert!(r.is_err(), "the buffer runs past memory");
     assert_eq!(hal.board_mut().takes, 0);
     assert_eq!(hal.board_mut().rx.len(), 4);
+
+    // The same for a length out-pointer past memory: the bytes stay in the
+    // receive buffer, so the host replay (which never consumes a line for a
+    // trap) and a board agree.
+    let r = hal.call(
+        host("[method]port.read"),
+        &[1, 4, 0, 16, 4, 61],
+        &mut out,
+        &mut mem,
+    );
+    assert!(r.is_err(), "len-out runs past memory");
+    assert_eq!(hal.board_mut().takes, 0);
+    assert_eq!(hal.board_mut().rx.len(), 4);
+    // A read with both in memory still gets every byte.
+    assert_eq!(
+        call(
+            &mut hal,
+            "[method]port.read",
+            &[1, 4, 0, 16, 4, 8],
+            &mut mem
+        ),
+        0
+    );
+    assert_eq!(&mem[16..20], b"abcd");
+}
+
+/// The pins of the guest's UART are not GPIOs the guest may open, whether
+/// the UART is open or not: `invalid-argument`, as for a display or touch
+/// backend's pins, so a pin never has two owners.
+#[test]
+fn gpio_open_refuses_the_uart_pins() {
+    let gpio = |name: &str| {
+        u32::from(
+            generated::resolve("wasmicon:hal/gpio@0.1.0", name)
+                .expect("not in the import table")
+                .host_fn
+                .index(),
+        )
+    };
+    let pin_open = |hal: &mut Hal<UartBoard>, mem: &mut [u8], index: u64| {
+        let mut out = [0u64; 1];
+        if hal
+            .call(gpio("[static]pin.open"), &[index, 0, 0], &mut out, mem)
+            .is_err()
+        {
+            panic!("pin.open trapped");
+        }
+        out[0]
+    };
+    let mut mem = [0u8; 64];
+    let mut hal = wired();
+    for pin in [PINS.tx, PINS.rx] {
+        assert_eq!(
+            pin_open(&mut hal, &mut mem, u64::from(pin)),
+            INVALID_ARGUMENT,
+            "GPIO{pin} before open"
+        );
+    }
+    assert_eq!(open(&mut hal, &mut mem, [1, 115_200, 0, 0]), 0);
+    for pin in [PINS.tx, PINS.rx] {
+        assert_eq!(
+            pin_open(&mut hal, &mut mem, u64::from(pin)),
+            INVALID_ARGUMENT,
+            "GPIO{pin} while open"
+        );
+    }
+    // Any other pin opens, and without UART pins these do too.
+    assert_eq!(pin_open(&mut hal, &mut mem, 16), 0);
+    let mut plain = Hal::new(UartBoard::default(), true);
+    assert_eq!(pin_open(&mut plain, &mut mem, u64::from(PINS.tx)), 0);
 }
 
 #[test]
