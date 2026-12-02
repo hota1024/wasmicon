@@ -480,6 +480,9 @@ rx = 18
   RP2350's FUNCSEL reaches UART1 TX only at GP4/8/20 (and GP24, reserved on the Pico 2 W) and RX one above each.
   The RP2350's UART-aux pins are not accepted. The RP2040 has no guest UART and the host mock no pins, so they
   refuse the line
+- The pins `apps/uart-loopback-rs` uses, with a jumper from TX to RX: GPIO17 / 18 on the ESP32-S3, GPIO1 / 0
+  on the ESP32-C5 (without the LCD), GPIO6 / 7 on the ESP32-P4 (M5-Bus pins 16 / 15 of the M5Stack Tab5,
+  labeled `PC_TX` / `PC_RX`, which no role, bus or reserved pin of §8 uses), GP8 / GP9 on the Pico 2 W
 - Traces do not change: a host call names only the UART `index`, never its pins (§9)
 
 The mapping from role names to GPIO numbers that `board.pin-by-role` (§7) answers from (the **wiring table**)

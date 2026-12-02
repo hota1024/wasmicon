@@ -825,8 +825,8 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
     `io`, until more bytes arrive, if a descriptor before it became visible at the same poll
   - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
-  - [ ] **UART pins on the ESP32-P4 (M5Stack Tab5)**: pick two pins the Tab5 brings out
-    unused and add `[board.esp32p4.uart.1]` to `apps/uart-loopback-rs/wasmicon.toml`
+  - [x] **UART pins on the ESP32-P4 (M5Stack Tab5)** (2026-12-02): GPIO6 / GPIO7, M5-Bus pins
+    16 / 15 (`PC_TX` / `PC_RX`), in `apps/uart-loopback-rs/wasmicon.toml` (docs/abi-spec.md §8)
 
 ---
 

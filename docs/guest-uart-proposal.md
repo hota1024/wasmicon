@@ -260,7 +260,8 @@ rx = 18
   wiring of docs/abi-spec.md §8 and not reserved; whether the Freenove board wires them to
   anything was not checked), ESP32-C5 GPIO1/0 (free when the app has no LCD),
   Pico 2 W GP8/GP9. The ESP32-P4 pins must come from what the Tab5 brings out unused; this
-  proposal did not settle which.
+  proposal did not settle which; stage 3 took GPIO6 / GPIO7 (M5-Bus pins 16 / 15, `PC_TX` /
+  `PC_RX`; docs/abi-spec.md §8).
 
 ### 4.3 Reserved pins
 
