@@ -690,8 +690,8 @@ roles`). One bad entry discards the whole table. When it reads fine it prints
 
 **A table an older CLI wrote can be refused by a newer firmware.** GPIO19 / GPIO20 of the
 ESP32-S3 became reserved with the guest UART (docs/decisions.md A-19; docs/guest-uart-proposal.md
-§4.3). A config slot written before that with a role, bus, display, touch or UART pin on either
-is refused whole at boot by a firmware built since: the banner gives the reason (for a role,
+§4.3). A config slot written before that with a role, bus, display or touch pin on either is
+refused whole at boot by a firmware built since: the banner gives the reason (for a role,
 `wasmicon: role gpio is reserved, no roles`), and the app runs with no roles, no display, touch
 or UART entry, and the buses on their default pins. Move the pin off 19 / 20 in `wasmicon.toml`
 and `deploy` again; the CLI refuses such a table before it flashes anything (for a role,
