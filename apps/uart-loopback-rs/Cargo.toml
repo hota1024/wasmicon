@@ -1,0 +1,13 @@
+[package]
+name = "uart-loopback-rs"
+description = "Writes known messages to uart.port index 1 and reads them back through a TX-RX jumper (the host mock loops them back)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+# cdylib exports the memory as "memory" (docs/abi-spec.md §3.3).
+crate-type = ["cdylib"]
+
+[dependencies]
+wasmicon-hal.workspace = true

@@ -555,6 +555,7 @@ fn sensor_display_agrees_when_spi_is_unsupported() {
         no_touch: false,
         touch_script: Vec::new(),
         jit: false,
+        uart_replay: None,
     };
     let go = |wasm: &[u8], label: &str| -> String {
         match wasmicon_host::run_wasm_opts(wasm, opts()) {
@@ -887,7 +888,12 @@ fn every_app_runs_the_same_through_the_jit() {
         trace: true,
         ..Default::default()
     };
-    for pkg in ["blink-rs", "lcd-demo-rs", "display-demo-rs"] {
+    for pkg in [
+        "blink-rs",
+        "lcd-demo-rs",
+        "display-demo-rs",
+        "uart-loopback-rs",
+    ] {
         assert_jit_agrees(&build_rust_app(pkg), pkg, &traced);
     }
     assert_jit_agrees(
@@ -927,4 +933,53 @@ fn every_app_runs_the_same_through_the_jit() {
         "assets-c",
         &assets,
     );
+}
+
+/// The trace `uart-loopback-rs` gives on the host loopback: what a board with
+/// a TX-RX jumper must give too (docs/guest-uart-proposal.md §7). It locks in
+/// the trace lines of the UART calls (docs/abi-spec.md §9): the enums as
+/// discriminants, `write` data by the `list<u8>` rule, a successful `read`
+/// as `len=<n> data=...`, `timeout` (4) and `io` (6) as statuses.
+#[test]
+fn uart_loopback_rs_traces_the_loopback() {
+    let trace = run(&build_rust_app("uart-loopback-rs"), "uart-loopback-rs");
+    let uart = "> wasmicon:hal/uart@0.1.0/[";
+    let log = |m: &str| format!("> wasmicon:hal/log@0.1.0/log(2, \"{m}\")\n<\n");
+    let echo = |hex: &str, len: usize| {
+        format!(
+            "{uart}method]port.write(1, 0x{hex})\n< 0\n\
+             {uart}method]port.flush(1)\n< 0\n\
+             {uart}method]port.read(1, {len}, 100)\n< 0 [len={len} data=0x{hex}]\n"
+        )
+    };
+    let mut want = log("uart-loopback start");
+    want += &format!("{uart}static]port.open(1, 115200, 0, 0)\n< 0 [1]\n");
+    want += &format!("{uart}method]port.read(1, 1, 0)\n< 4\n");
+    want += &log("empty read: timeout");
+    for m in ["U", "hello, uart", "0123456789abcdefghijklmnopqrstuv"] {
+        let hex: String = m.bytes().map(|b| format!("{b:02x}")).collect();
+        want += &echo(&hex, m.len());
+        want += &log("message: match");
+    }
+    want += &format!(
+        "{uart}method]port.write(1, 0x616263)\n< 0\n{uart}method]port.flush(1)\n< 0\n\
+         {uart}method]port.read(1, 4, 20)\n< 4\n"
+    );
+    want += &log("short read: timeout");
+    want += &format!("{uart}method]port.read(1, 3, 100)\n< 0 [len=3 data=0x616263]\n");
+    want += &log("short read: bytes kept");
+    for _ in 0..8 {
+        want += &format!(
+            "{uart}method]port.write(1, 0x000102030405060708090a0b0c0d0e0f..len=1024 \
+             crc32=b70b4c26)\n< 0\n"
+        );
+    }
+    want += &format!("{uart}method]port.flush(1)\n< 0\n");
+    want += &format!("{uart}method]port.read(1, 1, 10)\n< 6\n");
+    want += &log("overrun: io");
+    want += &format!("{uart}method]port.read(1, 1, 0)\n< 4\n");
+    want += &log("after overrun: empty");
+    want += &log("uart-loopback done");
+    want += &format!("{uart}resource-drop]port(1)\n<\n");
+    assert_eq!(trace, want);
 }

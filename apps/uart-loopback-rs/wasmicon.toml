@@ -1,0 +1,29 @@
+# App manifest (docs/app-workflow.md §4.7).
+# Looks up no role. The guest's UART is index 1 on every board, and its pins
+# come only from [board.<name>.uart.1] (docs/abi-spec.md §8): deploy writes
+# them to the config slot. Put a jumper from TX to RX. The host mock loops
+# the writes back without one. No default board: pass --board to deploy.
+version = 1
+
+[requirements]
+pin-roles = []
+
+# Freenove ESP32-S3-WROOM: GPIO17 / GPIO18 are free in the evaluation wiring.
+[board.esp32s3.uart.1]
+tx = 17
+rx = 18
+
+# ESP32-C5-WIFI6-KIT: GPIO1 / GPIO0 carry lcd-rst / lcd-dc in the display
+# apps, so this app runs without the LCD.
+[board.esp32c5.uart.1]
+tx = 1
+rx = 0
+
+# Pico 2 W: GP8 / GP9, a UART1 pin pair of FUNCSEL.
+[board.rp2350.uart.1]
+tx = 8
+rx = 9
+
+# No [board.esp32p4.uart.1] yet: which pins the M5Stack Tab5 brings out
+# unused for it is not settled (docs/TODO.md §4). The RP2040 has no guest
+# UART.
