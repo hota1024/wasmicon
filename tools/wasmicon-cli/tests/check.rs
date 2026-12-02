@@ -797,23 +797,18 @@ fn a_uart_app_needs_the_uart_table_of_its_board() {
     assert_eq!(rp2040.unimplemented, ["uart"]);
     assert_eq!(rp2040.uart, None);
     assert_eq!(rp2040.fails(), 1);
-    // Were the interface on with pins that cannot move, the verdict says
-    // why instead of asking for a table.
-    let fixed: &'static Profile = Box::leak(Box::new(Profile {
-        interfaces: Interfaces {
-            uart: true,
-            ..profile::RP2040.interfaces
-        },
-        ..profile::RP2040
-    }));
-    let why = judge(fixed, Tables::default())
-        .uart
-        .expect("a uart row")
-        .expect_err("no pins");
-    assert!(
-        why.contains("gives the guest no uart pins") && !why.contains("add ["),
-        "{why}"
-    );
+    // The verdict asks for the table on every board with a config slot and
+    // a guest UART. `manifest::load` refuses one where the pins cannot move,
+    // so no such board may have a fixed pin mux.
+    for p in profile::PROFILES {
+        assert!(
+            !(p.interfaces.uart
+                && p.role_slot.is_some()
+                && p.pin_mux == wasmicon_port::roles::PinMux::Fixed),
+            "{}",
+            p.name
+        );
+    }
 
     let host = judge(&profile::HOST, Tables::default());
     assert_eq!(host.uart, Some(Ok("built-in loopback".to_string())));

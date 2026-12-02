@@ -40,7 +40,7 @@ use wasmicon_host::Usage;
 use wasmicon_port::Hal;
 use wasmicon_port::assets::Directory;
 use wasmicon_port::profile::{self, Interfaces, Profile, SlotRead};
-use wasmicon_port::roles::{DisplayConfig, PinMux, TouchConfig, UartPins, Wiring};
+use wasmicon_port::roles::{DisplayConfig, TouchConfig, UartPins, Wiring};
 
 /// Arena for the decode that only extracts facts (board-independent).
 ///
@@ -515,12 +515,8 @@ pub fn judge(
     // board's pin mux and bus pins.
     let uart = (f.per_iface.contains_key("uart") && p.interfaces.uart).then(|| match uart {
         _ if p.role_slot.is_none() => Ok("built-in loopback".to_string()),
-        // `manifest::load` refuses a table here (`UartError::Fixed`), so
-        // asking for one would be advice that cannot be followed.
-        None if p.pin_mux == PinMux::Fixed => Err(format!(
-            "none  <- fails (the {} firmware gives the guest no uart pins)",
-            p.name
-        )),
+        // No board with a config slot and a guest UART has a fixed pin mux
+        // (tests/check.rs), so the table can always be added.
         None => Err(format!(
             "none for this board  <- fails (add [board.{}.uart.1] to wasmicon.toml)",
             p.wiring
