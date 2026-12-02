@@ -819,9 +819,11 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     `dram2` on the S3 and C5 and in `.bss` on the P4; loss on an RX FIFO overflow, a parity or
     framing error, the DMA out of descriptors, and on the P4 the stall watchdog of
     `uart_rx::StallWatch`), `Interfaces::uart` on in every ESP profile; the identity line
-    still fits `identity::LINE_LEN` (276 B for `esp32p4-psram`). Builds only. To do on each
-    board with a TX-RX jumper: the loopback trace must match the host's (`trace diff`), then
-    the probe-stop and external-sender runs of docs/guest-uart-proposal.md §7. Known limit
+    still fits `identity::LINE_LEN` (276 B for `esp32p4-psram`). The loopback trace matches the
+    host's on the S3, C5 and P4 at 9600 to 1000000 baud with probe-rs polling RTT
+    (docs/verification-report.md §73). Left: the probe-stop runs (a) with UART0 and (c) with an
+    attach mid-transfer, and the external sender of docs/guest-uart-proposal.md §7, which is also
+    the only way to provoke the P4 ring stall the watchdog handles. Known limit
     of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
     `io`, until more bytes arrive, if a descriptor before it became visible at the same poll
   - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`

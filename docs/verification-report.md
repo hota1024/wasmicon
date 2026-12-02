@@ -3299,8 +3299,7 @@ starts the firmware.
 
 ## 72. A UART receive path while probe-rs halts the core: FIFO and UHCI DMA (2026-12-02)
 
-Question (the guest UART proposal, `docs/guest-uart-proposal.md` on the branch
-`docs/guest-uart-proposal`, which is not on this branch: its section 5.6, and stage 0 of its section 7): while probe-rs halts the core to read
+Question (docs/guest-uart-proposal.md §5.6, and stage 0 of its §7): while probe-rs halts the core to read
 RTT (§66), does a UART receive path keep every byte (a) with the RX FIFO only, read by the CPU, and (b)
 with UHCI0 writing into a `DmaRxStreamBuf` ring that the CPU drains? Also: does UHCI close a descriptor
 when the line goes idle, does UHCI work on the Tab5's ESP32-P4 v1.0, can the DMA use `dram2` on the S3
@@ -3413,3 +3412,48 @@ Further findings:
   5-byte burst were run.
 - 1200 baud idle EOF, and any rate below 1200 or above 1,000,000.
 - RP2350 / RP2040 (the proposal's ring DMA): not part of this run.
+
+## 73. The guest UART loopback on the ESP32-S3, C5 and P4 (2026-12-02)
+
+Question: with stages 3 of docs/guest-uart-proposal.md §7 in place (docs/decisions.md A-19), does
+`apps/uart-loopback-rs` on each ESP board give the same trace as the host's loopback mock, at every
+baud rate of the "Loopback trace" plan, while probe-rs polls RTT for the whole run?
+
+Setup:
+
+- Boards: the Freenove ESP32-S3 (jumper GPIO17 to GPIO18), the ESP32-C5 (GPIO1 to GPIO0) and the
+  Tab5's ESP32-P4 (M5-Bus pins 16 / 15, GPIO6 to GPIO7), each on its own USB-Serial-JTAG only.
+- Firmware: each port's default build (`trace` = RTT, docs/decisions.md A-16) at `aa11b54` (the P4,
+  S3 and C5 were rebuilt there after the review fixes), flashed with `espflash flash`, started with
+  `espflash reset`.
+- App: `apps/uart-loopback-rs` at `624a87e` (3,286 B): at 115200 the empty read after `open`
+  (`timeout`), a short read that keeps its bytes, an 8 KiB overrun (`io` once, then empty); then for
+  9600, 115200, 921600 and 1000000 baud: 1-, 7- and 32-byte messages written, flushed and read back,
+  1,024 bytes written in one call and read back as 32 reads of 32 bytes without a flush in between,
+  and a final `read(1, 0)` that must be `timeout`.
+- Run: `wasmicon deploy <app.wasm> --board <b> --monitor --elf <firmware ELF>` (probe-rs polls RTT from
+  the reset to the end), then `wasmicon trace diff` against `wasmicon run --trace` of the same wasm.
+
+Results:
+
+| Board | Runs | `trace diff` against the host | `! dropped` |
+|---|---|---|---|
+| ESP32-S3 | 2 | match: 418 lines, both | none |
+| ESP32-C5 | 2 | match: 418 lines, both | none |
+| ESP32-P4 | 4 | match: 418 lines, every run | none |
+
+An earlier app at `aa11b54` (115200 only, 74 lines) also matched on the three boards, before and after
+the review fixes. Every board logged `<baud> baud: match` for the four rates, so the 1,024-byte write
+at 9600 (about 1.07 s blocked in `write`) never overran the ring, and the P4 stall watchdog
+(`uart_rx::StallWatch`) never gave a false `io`, including the idle reads and 9600 baud.
+
+What this does not say:
+
+- (a) of the "Probe stops" plan, a `trace-uart` build with no probe: no UART0 bridge was connected.
+- (c), probe-rs attaching in the middle of the 1,024-byte transfer: not run. Stage 0 (§72) measured
+  attach stops of 107-210 ms, which the ring covers at 115200 and not at 921600.
+- The external sender: no USB-serial adapter on UART1 RX. So no continuous stream during a probe stop,
+  and the P4 ring stall of §72 (seen at 921600 with a continuous stream under polling) was not
+  provoked; the watchdog's recovery is untested on hardware.
+- The RP2350 (no debug probe here); its port builds only.
+
