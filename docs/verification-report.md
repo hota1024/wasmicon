@@ -3296,3 +3296,120 @@ starts the firmware.
 
 - OUT data: nothing typed into the console
 - A reset with the console's cable in landing in the download mode on other boards (docs/TODO.md §1.3)
+
+## 72. A UART receive path while probe-rs halts the core: FIFO and UHCI DMA (2026-12-02)
+
+Question (the guest UART proposal, `docs/guest-uart-proposal.md` on the branch
+`docs/guest-uart-proposal`, which is not on this branch: its section 5.6, and stage 0 of its section 7): while probe-rs halts the core to read
+RTT (§66), does a UART receive path keep every byte (a) with the RX FIFO only, read by the CPU, and (b)
+with UHCI0 writing into a `DmaRxStreamBuf` ring that the CPU drains? Also: does UHCI close a descriptor
+when the line goes idle, does UHCI work on the Tab5's ESP32-P4 v1.0, can the DMA use `dram2` on the S3
+and C5, and what baud rates come out.
+
+Boards: the ESP32-C5, the Freenove ESP32-S3 and the Tab5, each on its own USB-Serial-JTAG only.
+Firmware: each port with `--features uart-spike` at `d0a3751`, a throwaway spike on the branch
+`spike/uart-stage0` (`ports/esp-uart-spike/spike.rs`, not for merging), one build per baud rate. After
+the boot lines it runs the experiment instead of the guest:
+
+- **Sender.** UART1 loops back on itself: the UART's CONF0 `loopback` bit, no pins, on the C5 and P4;
+  on the S3 that bit delivered nothing (the TX FIFO emptied, the RX FIFO stayed at 0, also with RX tied
+  high), so there TX and RX share GPIO21 through the GPIO matrix. UHCI0 sends a 3,840-byte `DmaLoopBuf`
+  (one self-linked descriptor) of a byte counter forever, so the line stays busy whatever the core does.
+- **Receiver.** It alternates every 15 s between the CPU reading the 128-byte RX FIFO (esp-hal
+  `read_buffered`) and UHCI0 writing into a 4 KiB `DmaRxStreamBuf` of 32 descriptors of 128 bytes
+  (`chunk_limit` 128, idle and length EOF on) that the CPU drains with `peek` / `consume`. When the
+  ring shows nothing for 30 ms the spike cancels and restarts the transfer (a "stall").
+- **Report.** One firmware line a second: bytes received, breaks in the counter, RX FIFO overflows,
+  stalls, and, as in §66, how many poll-loop intervals passed 200 us and the longest.
+- **Memory.** The descriptors and both buffers are one block in `.dram2_uninit` on the S3 (0x3FCDB900)
+  and the C5 (0x4084E7C0), and a plain static on the P4 (0x4FF41C40). On the P4 the spike writes the
+  cache back over the block before the TX DMA starts: esp-hal 1.2.2's `DmaLoopBuf` writes back neither
+  its descriptor nor its data, and without that the DMA sent stale memory (garbage, then nothing).
+- **Run.** Started with `espflash reset`, the USB console read for the whole run (`wasmicon monitor
+  --console`). After 60 s (two phases of each mode, no probe) `probe-rs attach` (0.32.0) was started at
+  the third second of a FIFO phase (run "attach in FIFO") or of a DMA phase (run "attach in DMA"), read
+  RTT for 60 windows, and was stopped with SIGINT. The three boards ran at once. Bytes lost are the line
+  rate times the window lengths minus the bytes received; the line rate is the median of the FIFO
+  windows without a probe (DMA windows count whole descriptors, so a window is off by up to 128 bytes).
+  The first window of each phase (the switch) is left out.
+
+The line rate itself: 11,532 B/s at 115200 (+0.10 %) and 92,285-92,309 B/s at 921600 (+0.14 to +0.16 %)
+on every chip, the same with and without a probe in every DMA run, so the DMA sender never paused.
+
+Bytes lost per state, both runs of each baud rate together (windows: 72 FIFO and 58 DMA without a
+probe, 55 and 55 with probe-rs polling, one attach window of each mode):
+
+| Chip | Baud | Mode | No probe | Probe polling (stops per window, longest) | Attach (core stop) |
+|---|---|---|---|---|---|
+| S3 | 115200 | FIFO | 0 | 0 (11-12, 1.5-7.9 ms) | 2,990 B (209 ms) |
+| S3 | 115200 | DMA | 0 | 0 (11-12, 1.3-2.4 ms) | **0** (210 ms) |
+| S3 | 921600 | FIFO | 0 | **10,670 B**, an overflow in all 55 windows (11-12, 1.5-2.7 ms) | 24,858 B (209 ms) |
+| S3 | 921600 | DMA | 0 | **0** (11-12, 1.5-2.8 ms) | 21,653 B, 2 stalls (210 ms; 19.4 KB > 4 KiB ring) |
+| C5 | 115200 | FIFO | 0 | 0 (no stops) | 751 B (39 ms) |
+| C5 | 115200 | DMA | 0 | 0 (no stops) | **0** (30 ms) |
+| C5 | 921600 | FIFO | 0 | 0 (no stops) | 4,641 B (25 ms) |
+| C5 | 921600 | DMA | 0 | 0 (no stops) | **0** (31 ms) |
+| P4 | 115200 | FIFO | 0 | 0 (11-12, 5.6-10.0 ms) | 1,172 B (89 ms) |
+| P4 | 115200 | DMA | 0 | 0 (11-12, 6.2-10.0 ms) | **0** (107 ms) |
+| P4 | 921600 | FIFO | 0 | **261,466 B** (5.2 %), overflows in all 55 windows (11-12, 6.3-13.6 ms) | 12,518 B (80 ms) |
+| P4 | 921600 | DMA | 0 | **9,167 B: 3 stalls**, nothing else (11-12, 4.7-10.4 ms) | 8,980 B, 1 stall (113 ms; 10.4 KB > 4 KiB ring) |
+
+So **the GDMA keeps writing while the core is halted**, on all three chips: the S3's 210 ms attach stop
+at 115200 (2.4 KB) and the P4's 107 ms one lost nothing in DMA mode and lost 2,990 B and 1,172 B in FIFO
+mode, and at 921600 the S3's polling stops (up to 2.8 ms, past the FIFO's 1.39 ms) cost the FIFO an
+overflow every second and the DMA ring nothing. Losses in DMA mode came only where a stop outlasted the
+4 KiB ring (S3 and P4 attach at 921600, as the proposal's section 5.5 predicts) and from the P4
+stalls below. probe-rs's detach stopped the S3 for 209-215 ms and the C5 for 20-35 ms as well.
+
+Answers to the proposal's section 5.6:
+
+- **Idle EOF: yes.** Five bytes written by the CPU on an idle line into a running UHCI receive were
+  visible (`available_bytes` 5, `peek_until_eof` EOF set) 2.67 ms after the write at 115200, 31.8 ms at
+  9600, 0.35 ms at 921600 and 0.33 ms at 1,000,000, on all three chips. At 1200 the 50 ms the spike
+  waited was shorter than the five bytes take (42 ms) plus the idle time, so 1200 was not checked.
+- **UHCI on the P4 v1.0: works**, with two catches. The `DmaLoopBuf` cache write-back above. And **the
+  receive ring stalled 3 times in 55 windows at 921600 while probe-rs polled** (and 3 more times in
+  earlier runs of the same setup), never without a probe, never at 115200 and never on the S3 or C5:
+  no descriptor came back for 30 ms although the sender ran, and the restart cost about 3 KB each. The
+  cause was not found. One explanation that fits: `DmaRxStreamBufView::consume` invalidates the
+  descriptor array, edits a descriptor and writes the whole array back; 12-byte descriptors share
+  64-byte cache lines, so a halt between the invalidate and the write-back lets the DMA finish a
+  neighbour descriptor whose status the write-back then overwrites with the stale one. Unverified.
+- **`dram2` and DMA on the S3 and C5: yes**, the whole run (`DmaAlignedMut::new` accepted the
+  addresses and the DMA read and wrote there).
+- **Baud rates** (FIFO windows, no probe, 14 s each): 1200 gives 120.00 B/s, 9600 gives 960.86 B/s
+  (+0.09 %), 115200 +0.10 %, 921600 +0.14 to +0.16 %, 1,000,000 gives 100,095-100,099 B/s (+0.10 %),
+  on all three chips, all far inside 2 %. esp-hal refused none of them. As the TX and RX share one
+  divider in a loopback, this is the rate the UART sends at, not proof that it reads another device's
+  rate.
+
+Further findings:
+
+- **The S3's RX FIFO, read by the CPU, sometimes returns a stale byte**: one byte 128 places old
+  (expected n, received n - 128, then n + 1 correct), so the byte count stays right and no overflow is
+  flagged. It came right after the loop had paused (the report line, or a probe stop): about once a
+  second without a probe, 12 times a second in one 115200 phase with probe-rs polling. Never on the C5
+  or P4, never through UHCI. Cause not found (esp-hal 1.2.1 reads the count, then the FIFO register
+  byte by byte).
+- The FIFO path also loses to the firmware's own output: a 110-byte report line on UART0 at 921600
+  (flushed, about 1.2 ms) overflowed the 1.39 ms FIFO every second until the line was shortened.
+- In an earlier run, a `cargo build` on the Mac during the probe-polling windows made probe-rs's stops
+  much longer: up to 304 ms on the P4 and 57 ms on the S3 (those runs are not in the table). Stop
+  lengths depend on the host's load.
+
+### What this measurement does not say
+
+- A sender outside the chip. Both ends were UART1 on the same chip, so a baud mismatch, line noise or
+  another device's timing were not tested. That needs a USB-serial adapter streaming into the RX pin
+  (the proposal's section 7, "External sender"): for example a CP2102N's TX to GPIO18 of the S3, to
+  a free pin of the C5, or to a pin on the Tab5's M5-Bus, plus GND. On the Freenove S3 the CH343
+  (`USB-UART` port) reaches UART0 RX on GPIO44 only, which is the firmware's UART.
+- The receive path inside the port, with the guest's `read` and the trace: the spike only counted
+  bytes in a tight loop.
+- The cause of the P4 stalls and of the S3 stale FIFO byte; whether a P4 descriptor array with one
+  descriptor per cache line stops the stalls.
+- Bursts shorter than 128 bytes with gaps longer than the idle time while the CPU is halted (each would
+  close its own descriptor, so 32 such bursts fill the ring); only the continuous stream and one
+  5-byte burst were run.
+- 1200 baud idle EOF, and any rate below 1200 or above 1,000,000.
+- RP2350 / RP2040 (the proposal's ring DMA): not part of this run.
