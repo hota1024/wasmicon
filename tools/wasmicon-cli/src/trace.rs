@@ -352,31 +352,19 @@ pub fn i2c_reads(t: &Trace) -> Result<Vec<Vec<u8>>> {
         if !result.starts_with(b"< 0 ") {
             continue;
         }
-        let Some(hex) = after(result, b"data=0x") else {
-            bail!(
+        match read_data(result) {
+            Ok(bytes) => out.push(bytes),
+            Err(DataFault::Missing) => bail!(
                 "a read result has no data=: {}\n  \
                  check whether the trace came from firmware that predates data=",
                 String::from_utf8_lossy(result)
-            );
-        };
-        let hex: Vec<u8> = hex
-            .iter()
-            .copied()
-            .take_while(u8::is_ascii_hexdigit)
-            .collect();
-        if hex.len() % 2 != 0 || after(result, b"..len=").is_some() {
-            bail!(
+            ),
+            Err(DataFault::Incomplete) => bail!(
                 "the read's bytes are not fully recorded (reads over 32 bytes are folded into \
                  a CRC): {}",
                 String::from_utf8_lossy(result)
-            );
+            ),
         }
-        let bytes = hex
-            .chunks(2)
-            .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("zz"), 16))
-            .collect::<Result<Vec<u8>, _>>()
-            .context("cannot parse data= as hex")?;
-        out.push(bytes);
     }
     Ok(out)
 }
@@ -405,27 +393,21 @@ pub fn touch_reads(t: &Trace) -> Result<Vec<Vec<(u16, u16)>>> {
         if !result.starts_with(b"< 0 ") {
             continue;
         }
-        let hex: Vec<u8> = after(result, b"data=0x")
-            .unwrap_or_default()
-            .iter()
-            .copied()
-            .take_while(u8::is_ascii_hexdigit)
-            .collect();
-        if after(result, b"data=0x").is_none()
-            || hex.len() % 8 != 0
-            || after(result, b"..len=").is_some()
-        {
+        let Some(bytes) = read_data(result).ok().filter(|b| b.len() % 4 == 0) else {
             bail!(
                 "a touch read result is not 4 bytes per point: {}",
                 String::from_utf8_lossy(result)
             );
-        }
-        let word = |p: &[u8]| u16::from_str_radix(std::str::from_utf8(p).unwrap_or("zz"), 16);
-        let points = hex
-            .chunks(8)
-            .map(|p| Ok((word(&p[..4])?, word(&p[4..])?)))
-            .collect::<Result<Vec<(u16, u16)>, std::num::ParseIntError>>()
-            .context("cannot parse data= as hex")?;
+        };
+        let points = bytes
+            .chunks(4)
+            .map(|p| {
+                (
+                    u16::from_be_bytes([p[0], p[1]]),
+                    u16::from_be_bytes([p[2], p[3]]),
+                )
+            })
+            .collect();
         out.push(points);
     }
     Ok(out)
@@ -469,27 +451,12 @@ pub fn uart_reads(t: &Trace) -> Result<Vec<UartReply>> {
         if !result.starts_with(b"< 0 ") {
             continue;
         }
-        let hex: Vec<u8> = after(result, b"data=0x")
-            .unwrap_or_default()
-            .iter()
-            .copied()
-            .take_while(u8::is_ascii_hexdigit)
-            .collect();
-        if after(result, b"data=0x").is_none()
-            || hex.is_empty()
-            || hex.len() % 2 != 0
-            || after(result, b"..len=").is_some()
-        {
+        let Some(bytes) = read_data(result).ok().filter(|b| !b.is_empty()) else {
             bail!(
                 "a uart read result does not carry its bytes in full: {}",
                 String::from_utf8_lossy(result)
             );
-        }
-        let bytes = hex
-            .chunks(2)
-            .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("zz"), 16))
-            .collect::<Result<Vec<u8>, _>>()
-            .context("cannot parse data= as hex")?;
+        };
         out.push(UartReply::Bytes(bytes));
     }
     Ok(out)
@@ -602,6 +569,31 @@ fn write_replay(out: Option<&Path>, text: &str, reads: usize) -> Result<bool> {
         None => print!("{text}"),
     }
     Ok(true)
+}
+
+/// Why a read's result line does not give its bytes (`read_data`).
+#[derive(Debug, PartialEq, Eq)]
+enum DataFault {
+    /// No `data=0x` at all.
+    Missing,
+    /// An odd number of hex digits, or a read over 32 bytes folded into a
+    /// CRC (`..len=`): the bytes are not all in the trace.
+    Incomplete,
+}
+
+/// The bytes of a read's result line: the hex digits after `data=0x`
+/// (docs/abi-spec.md §9), which may be none.
+fn read_data(result: &[u8]) -> std::result::Result<Vec<u8>, DataFault> {
+    let hex = after(result, b"data=0x").ok_or(DataFault::Missing)?;
+    let digits = hex.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+    if digits % 2 != 0 || after(result, b"..len=").is_some() {
+        return Err(DataFault::Incomplete);
+    }
+    let nibble = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
+    Ok(hex[..digits]
+        .chunks(2)
+        .map(|p| nibble(p[0]) << 4 | nibble(p[1]))
+        .collect())
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -745,6 +737,18 @@ mod tests {
         // A trace from firmware that predates data=. Never silently empty.
         let t = normalize(b"> wasmicon:hal/i2c@0.1.0/[method]bus.read(1, 68, 6)\n< 0 [len=6]\n");
         assert!(i2c_reads(&t).is_err());
+    }
+
+    #[test]
+    fn read_data_tells_missing_from_incomplete() {
+        assert_eq!(read_data(b"< 0 [len=2 data=0xAbcd]"), Ok(vec![0xab, 0xcd]));
+        assert_eq!(read_data(b"< 0 [len=0 data=0x]"), Ok(vec![]));
+        assert_eq!(read_data(b"< 0 [len=2]"), Err(DataFault::Missing));
+        assert_eq!(read_data(b"< 0 [data=0xabc]"), Err(DataFault::Incomplete));
+        assert_eq!(
+            read_data(b"< 0 [len=40 data=0x0011..len=40 crc32=01234567]"),
+            Err(DataFault::Incomplete)
+        );
     }
 
     #[test]
