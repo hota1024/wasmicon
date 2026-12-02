@@ -63,6 +63,20 @@ const _: () = assert!(error_ppm(CLK_PERI_HZ, 9600) == 0);
 const _: () = assert!(error_ppm(CLK_PERI_HZ, 115_200) < 100);
 const _: () = assert!(error_ppm(CLK_PERI_HZ, 921_600) < 100);
 
+/// Bytes the channel wrote between two reads of its transfer count, `then`
+/// and `now`, if fewer than `PASS`. The count falls from `PASS` to 0 and
+/// reloads; 0 and `PASS` are the same point, the end of a pass.
+const fn passed(then: u32, now: u32) -> u32 {
+    then.wrapping_sub(now) & (PASS - 1)
+}
+const _: () = assert!(passed(PASS, PASS) == 0);
+const _: () = assert!(passed(PASS, PASS - 5) == 5);
+const _: () = assert!(passed(PASS, 0) == 0);
+const _: () = assert!(passed(0, PASS) == 0);
+const _: () = assert!(passed(0, PASS - 3) == 3);
+const _: () = assert!(passed(2, PASS - 3) == 5);
+const _: () = assert!(passed(7, 7) == 0);
+
 /// The receive ring. Aligned to its size, as `RING_SIZE` wraps the write
 /// address on that boundary.
 #[repr(C, align(4096))]
@@ -258,12 +272,14 @@ impl Rx {
     fn stop_dma() {
         let dma = dma();
         let mask = 1u32 << DMA_CH;
+        // AL1_CTRL is CTRL without the trigger. Only EN changes, so CHAIN_TO
+        // keeps pointing at the channel itself.
+        dma.ch(DMA_CH)
+            .ch_al1_ctrl()
+            .modify(|_, w| w.en().clear_bit());
         // SAFETY: DMA_CH < 16, so `mask` is one bit of the 16-bit CHAN_ABORT
-        // field; the AL1_CTRL write of 0 clears EN without triggering.
-        unsafe {
-            dma.ch(DMA_CH).ch_al1_ctrl().write(|w| w.bits(0));
-            dma.chan_abort().write(|w| w.bits(mask));
-        }
+        // field.
+        dma.chan_abort().write(|w| unsafe { w.bits(mask) });
         while dma.chan_abort().read().bits() & mask != 0 {
             core::hint::spin_loop();
         }
@@ -362,7 +378,7 @@ impl Rx {
         if ended && most >= u64::from(PASS) {
             return Err(ErrorCode::Io);
         }
-        let delta = self.count.wrapping_sub(count) & (PASS - 1);
+        let delta = passed(self.count, count);
         self.count = count;
         self.at_us = now;
         self.written += u64::from(delta);
