@@ -1,5 +1,6 @@
 //! Throwaway hardware spike for the guest UART proposal, stage 0
-//! (docs/guest-uart-proposal.md §5.6, §7). Not product code.
+//! (docs/guest-uart-proposal.md on the branch docs/guest-uart-proposal,
+//! sections 5.6 and 7). Not product code.
 //!
 //! UART1 runs in loopback: the UART's own CONF0 `loopback` bit with no pins
 //! (C5, P4), or TX and RX on one pad through the GPIO matrix where the port
