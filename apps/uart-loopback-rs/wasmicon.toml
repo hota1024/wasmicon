@@ -1,8 +1,9 @@
 # App manifest (docs/app-workflow.md §4.7).
 # Looks up no role. The guest's UART is index 1 on every board, and its pins
 # come only from [board.<name>.uart.1] (docs/abi-spec.md §8): deploy writes
-# them to the config slot. Put a jumper from TX to RX. The host mock loops
-# the writes back without one. No default board: pass --board to deploy.
+# them to the config slot. Put a jumper from TX to RX on the board (the
+# pins of each board are below). The host mock loops the writes back
+# without one. No default board: pass --board to deploy.
 version = 1
 
 [requirements]
@@ -25,6 +26,11 @@ rx = 0
 tx = 8
 rx = 9
 
-# No [board.esp32p4.uart.1] yet: which pins the M5Stack Tab5 brings out
-# unused for it is not settled (docs/TODO.md §4). The RP2040 has no guest
-# UART.
+# M5Stack Tab5: GPIO6 / GPIO7, M5-Bus pins 16 / 15 (labeled PC_TX / PC_RX),
+# which no other app, bus or reserved pin uses; the jumper goes from pin 16
+# to pin 15.
+[board.esp32p4.uart.1]
+tx = 6
+rx = 7
+
+# The RP2040 has no guest UART.

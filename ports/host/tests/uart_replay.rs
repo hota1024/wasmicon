@@ -13,7 +13,7 @@ fn take(b: &mut HostBoard, len: usize) -> Result<Option<Vec<u8>>, ()> {
     match b.uart_take(1, &mut buf) {
         Ok(UartTake::Taken) => Ok(Some(buf)),
         Ok(UartTake::Never) => Ok(None),
-        Ok(UartTake::Waiting(_)) => panic!("the mock never waits"),
+        Ok(UartTake::Waiting) => panic!("the mock never waits"),
         Err(ErrorCode::Io) => Err(()),
         Err(_) => panic!("only io is expected"),
     }

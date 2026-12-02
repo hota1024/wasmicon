@@ -763,15 +763,8 @@ fn a_uart_app_needs_the_uart_table_of_its_board() {
     };
     let judge = |p: &'static Profile, t: Tables| check::judge(&wasm, p, &f, None, &[], t);
 
-    // A board whose firmware gives the guest a UART (the ESP32-S3 once its
-    // receive path lands; the profile is a copy with the interface on).
-    let s3: &'static Profile = Box::leak(Box::new(Profile {
-        interfaces: Interfaces {
-            uart: true,
-            ..profile::ESP32S3.interfaces
-        },
-        ..profile::ESP32S3
-    }));
+    // A board whose firmware gives the guest a UART.
+    let s3: &'static Profile = &profile::ESP32S3;
     let without = judge(s3, Tables::default());
     let why = without
         .uart
@@ -787,14 +780,17 @@ fn a_uart_app_needs_the_uart_table_of_its_board() {
     assert_eq!(with.uart, Some(Ok("uart1=tx=17 rx=18".to_string())));
     assert!(with.is_ok(), "{} failures", with.fails());
 
-    // A board port without a guest UART: one failure, the `unimplemented`
-    // row, and no uart row whether or not the table is there.
-    for t in [Tables::default(), with_pins] {
-        let v = judge(&profile::ESP32S3, t);
-        assert_eq!(v.unimplemented, ["uart"], "no receive path on the S3 yet");
-        assert_eq!(v.uart, None);
-        assert_eq!(v.fails(), 1);
+    // The real boards with a receive path judge the same way.
+    for p in [
+        &profile::ESP32S3,
+        &profile::ESP32C5,
+        &profile::ESP32P4,
+        &profile::RP2350,
+    ] {
+        assert!(p.interfaces.uart, "{}", p.name);
+        assert_eq!(judge(p, Tables::default()).fails(), 1, "{}", p.name);
     }
+    assert!(judge(&profile::ESP32S3, with_pins).is_ok());
     // The RP2040 never gets one: `manifest::load` refuses its table, so the
     // verdict never asks for it.
     let rp2040 = judge(&profile::RP2040, Tables::default());

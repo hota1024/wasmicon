@@ -8,6 +8,8 @@
 //! Traces go to UART0 (GPIO37=TX, GPIO38=RX, the chip's default pads) at
 //! 921600 8N1 (`serial::UART_BAUD`). On the M5Stack Tab5 UART0 reaches only the M5-Bus (pins 14 /
 //! 13), so a 3.3 V USB serial adapter takes the trace.
+//! The guest's UART (`uart.port` index 1) is UART1 on the two pins of the
+//! config slot, received through UHCI0 and GDMA channel 0 (`uart1`).
 //!
 //! With the `psram` feature it is the firmware of the `esp32p4-psram`
 //! profile: the arena lives in PSRAM, brought up at boot.
@@ -28,6 +30,8 @@ mod psram;
 mod tab5;
 mod tab5_dpi;
 mod tab5_ili9881c;
+#[path = "../../esp-common/uart1.rs"]
+mod uart1;
 
 use esp_hal::clock::CpuClock;
 use esp_hal::peripherals::USB_DEVICE;
@@ -361,6 +365,12 @@ fn paint_stack() {
     unsafe { wasmicon_port::stack::paint_unused(core::ptr::addr_of!(__stack_chk_guard)) };
 }
 
+/// The guest UART's receive ring (`uart1::Ring`, 4.6 KiB), in internal RAM
+/// like the other statics: this chip has no `dram2` (docs/decisions.md A-17
+/// is about the S3 and C5). The internal RAM is cached, so the ring is
+/// 64-byte aligned and `uart1::Uart1::new` writes it back once.
+static mut UART_RING: core::mem::MaybeUninit<uart1::Ring> = core::mem::MaybeUninit::uninit();
+
 #[esp_hal::main]
 fn main() -> ! {
     #[cfg(feature = "stack-stats")]
@@ -487,7 +497,17 @@ fn main() -> ! {
     // role-assignable GPIO nor a bus pin: the defaults (GPIO5/18/19 and
     // GPIO54/53) or any pin the config slot may move a bus to
     // (`roles::Limits::with_buses` refuses reserved pins).
-    let board = unsafe { EspBoard::new(serial, storage, ASSETS_SLOT.offset) };
+    // UART1, UHCI0 and GDMA channel 0 are the guest UART's (`uart1`); nothing
+    // else here uses them. UART_RING is touched only here, once, so the
+    // reference is the only one.
+    let board = unsafe {
+        EspBoard::new(
+            serial,
+            storage,
+            ASSETS_SLOT.offset,
+            &mut *core::ptr::addr_of_mut!(UART_RING),
+        )
+    };
 
     let mut hal = Hal::new(board, cfg!(feature = "trace"));
     // Roles come only from the table in the config slot. The firmware has no

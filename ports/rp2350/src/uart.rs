@@ -424,7 +424,7 @@ impl Rx {
         }
         let len = buf.len();
         if unread < len as u64 {
-            return Ok(UartTake::Waiting(unread as usize));
+            return Ok(UartTake::Waiting);
         }
         let ring = ring();
         let start = self.read as usize % RING;

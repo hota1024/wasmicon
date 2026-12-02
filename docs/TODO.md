@@ -467,6 +467,10 @@ comes back, expect "blink does not light" as the first outcome.
     `esp_storage::ll::spiflash_read` (docs/decisions.md A-17). The measured peak is
     6,560 B with the UART0 trace and 9,968 B with `trace-rtt` (docs/verification-report.md
     §62); `stack-stats` and `verify/stack-peak.sh` measure it again after a change
+  - **The validation scratch moved to `dram2`** (2026-12-02, with the guest UART): the
+    receive path's esp-hal code and statics took 316 B of main RAM and left 16,928 B, under
+    the 17,000 B floor, so `SCRATCH` (8 KiB) went to `.dram2_uninit` as on the ESP32-C5
+    (docs/decisions.md A-17). The default build's stack is 25,120 B (17,244 B before)
 
 ---
 
@@ -810,19 +814,24 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     reserved on the ESP32-S3, and `apps/uart-loopback-rs` with its host trace test. Not
     verified on hardware
   - [ ] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
-    §5.7): implement `uart_open` / `uart_write` / `uart_flush` / `uart_take` / `uart_close`
-    and, where the port has more to do while a read waits, `poll`; turn on
-    `Interfaces::uart` in the board's profile, and check that the identity line still fits
-    `identity::LINE_LEN` with `,uart` in it (the `esp32s3-psram` line has 4 bytes to spare).
-    The loopback trace on each board must match the host's (`trace diff`)
+    §5.7). Implemented 2026-12-02 (`ports/esp-common/uart1.rs`:
+    UART1 through UHCI0 and GDMA channel 0 into a ring of 33 descriptors of 128 bytes, in
+    `dram2` on the S3 and C5 and in `.bss` on the P4; loss on an RX FIFO overflow, a parity or
+    framing error, the DMA out of descriptors, and on the P4 the stall watchdog of
+    `uart_rx::StallWatch`), `Interfaces::uart` on in every ESP profile; the identity line
+    still fits `identity::LINE_LEN` (276 B for `esp32p4-psram`). Builds only. To do on each
+    board with a TX-RX jumper: the loopback trace must match the host's (`trace diff`), then
+    the probe-stop and external-sender runs of docs/guest-uart-proposal.md §7. Known limit
+    of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
+    `io`, until more bytes arrive, if a descriptor before it became visible at the same poll
   - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
-    - Implemented on branch `feat/guest-uart-rp` (`ports/rp2350/src/uart.rs`): UART1, DMA
+    - Implemented 2026-12-02 (`ports/rp2350/src/uart.rs`): UART1, DMA
       channel 11 into a 4 KiB ring in TRANS_COUNT mode `TRIGGER_SELF`, line errors from
       `UARTRIS`. Builds; not verified on hardware. Left: the loopback trace with a GP8-GP9
       jumper against the host's, the probe stops and the external sender of
       docs/guest-uart-proposal.md §7, and whether UART1's RX DREQ asks for every byte
-  - [ ] **UART pins on the ESP32-P4 (M5Stack Tab5)**: pick two pins the Tab5 brings out
-    unused and add `[board.esp32p4.uart.1]` to `apps/uart-loopback-rs/wasmicon.toml`
+  - [x] **UART pins on the ESP32-P4 (M5Stack Tab5)** (2026-12-02): GPIO6 / GPIO7, M5-Bus pins
+    16 / 15 (`PC_TX` / `PC_RX`), in `apps/uart-loopback-rs/wasmicon.toml` (docs/abi-spec.md §8)
 
 ---
 

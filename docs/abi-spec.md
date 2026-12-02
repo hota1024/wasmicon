@@ -312,7 +312,7 @@ The guest's UART (docs/decisions.md A-19): eight data bits, LSB first, no flow c
 - `read` takes exactly `len` bytes or none: `len` of 0, above 32, or above `cap` is `invalid-argument` (§4.4); fewer than `len` bytes by `timeout-ms` is `timeout` and consumes nothing, and `timeout-ms` = 0 takes only bytes already buffered. Received bytes that were lost (an overrun, a parity or framing error) make the next `read` `io`, once, and discard everything buffered up to then. The port waits inside the call; nothing of the guest runs meanwhile. A read never returns more than 32 bytes, so the trace carries every byte (§9).
 - Dropping a port waits for pending TX bytes, stops the receiver and returns both pins to input with no pull (§5.2).
 
-The interface joined `wasmicon:hal@0.1.0` without a version bump, as `assets` did (docs/decisions.md A-10). A firmware built before it refuses an app that imports it at instantiate (a link error, §3.1); every firmware built since links it, and one without a guest UART (the RP2040, and every board port until its receive path lands, docs/TODO.md §4) returns `unsupported` from `open`. The host mock's index 1 is a loopback of its own writes into a 4096-byte buffer that overruns like a board's, or replays a board's reads (`wasmicon run --uart-replay`, docs/app-workflow.md §4.2).
+The interface joined `wasmicon:hal@0.1.0` without a version bump, as `assets` did (docs/decisions.md A-10). A firmware built before it refuses an app that imports it at instantiate (a link error, §3.1); every firmware built since links it, and one without a guest UART (the RP2040, and the RP2350 until its receive path lands, docs/TODO.md §4) returns `unsupported` from `open`. The host mock's index 1 is a loopback of its own writes into a 4096-byte buffer that overruns like a board's, or replays a board's reads (`wasmicon run --uart-replay`, docs/app-workflow.md §4.2).
 
 ### `wasmicon:hal/types@0.1.0`
 
@@ -482,6 +482,9 @@ rx = 18
   RP2350's FUNCSEL reaches UART1 TX only at GP4/8/20 (and GP24, reserved on the Pico 2 W) and RX one above each.
   The RP2350's UART-aux pins are not accepted. The RP2040 has no guest UART and the host mock no pins, so they
   refuse the line
+- The pins `apps/uart-loopback-rs` uses, with a jumper from TX to RX: GPIO17 / 18 on the ESP32-S3, GPIO1 / 0
+  on the ESP32-C5 (without the LCD), GPIO6 / 7 on the ESP32-P4 (M5-Bus pins 16 / 15 of the M5Stack Tab5,
+  labeled `PC_TX` / `PC_RX`, which no role, bus or reserved pin of §8 uses), GP8 / GP9 on the Pico 2 W
 - Traces do not change: a host call names only the UART `index`, never its pins (§9)
 
 The mapping from role names to GPIO numbers that `board.pin-by-role` (§7) answers from (the **wiring table**)

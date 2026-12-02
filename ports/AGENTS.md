@@ -3,6 +3,9 @@
 `ports/common` is the shared HAL implementation and trace formatter; each board
 directory implements only the `Board` trait and `main`. `ports/host` is the PC
 port that CI and the CLI use.
+`ports/esp-common` is not a crate: it holds source the ESP32-S3, C5 and P4
+ports include with `#[path]` (the guest UART, `uart1.rs`), so a change there
+is checked by building and linting all three.
 
 - Trace formatting is identical on every port; `time` is the only host call
   that is not traced (docs/decisions.md D-10, docs/abi-spec.md §9). Never

@@ -3,8 +3,9 @@
 **Status: approved by the owner on 2026-12-02, every recommendation of §6 as written (docs/decisions.md A-19).**
 
 Created: 2026-12-02
-Status: stages 1 and 2 of §7 are implemented (docs/TODO.md §4); the board ports' receive
-paths (stages 3 and 4) are not. It adds an interface to the HAL, so it changed the ABI
+Status: stages 1 and 2 of §7 are implemented (docs/TODO.md §4); stage 3 (the ESP32-S3, C5
+and P4 receive paths) and stage 4 (the RP2350 receive path) are implemented and build, not yet
+verified on hardware. It adds an interface to the HAL, so it changed the ABI
 (`AGENTS.md`, "Ask the owner before"); the questions the owner settled are in §6.
 Related: docs/decisions.md A-13, A-16, A-17, D-10, docs/abi-spec.md §2, §3, §4, §5, §7, §8, §9,
 docs/verification-report.md §66, docs/TODO.md §4
@@ -261,7 +262,8 @@ rx = 18
   wiring of docs/abi-spec.md §8 and not reserved; whether the Freenove board wires them to
   anything was not checked), ESP32-C5 GPIO1/0 (free when the app has no LCD),
   Pico 2 W GP8/GP9. The ESP32-P4 pins must come from what the Tab5 brings out unused; this
-  proposal did not settle which.
+  proposal did not settle which; stage 3 took GPIO6 / GPIO7 (M5-Bus pins 16 / 15, `PC_TX` /
+  `PC_RX`; docs/abi-spec.md §8).
 
 ### 4.3 Reserved pins
 

@@ -127,7 +127,7 @@ impl Board for UartBoard {
             return Err(ErrorCode::Io);
         }
         if self.rx.len() < buf.len() {
-            return Ok(UartTake::Waiting(self.rx.len()));
+            return Ok(UartTake::Waiting);
         }
         for b in buf.iter_mut() {
             *b = self.rx.pop_front().unwrap_or_default();

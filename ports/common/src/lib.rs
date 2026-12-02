@@ -26,6 +26,7 @@ pub mod serial;
 pub mod slot;
 pub mod stack;
 pub mod tier;
+pub mod uart_rx;
 pub mod xpt2046;
 
 use wasmicon_core::error::{Error, Result, Trap};
@@ -142,9 +143,9 @@ pub enum UartTake {
     /// At least `buf.len()` bytes were buffered: the oldest `buf.len()` of
     /// them are now in `buf` and consumed.
     Taken,
-    /// Fewer than `buf.len()` bytes are buffered, this many. Nothing was
-    /// consumed; `Hal` polls again until the read's deadline.
-    Waiting(usize),
+    /// Fewer than `buf.len()` bytes are buffered. Nothing was consumed;
+    /// `Hal` polls again until the read's deadline.
+    Waiting,
     /// Fewer than `buf.len()` bytes are buffered and no more can arrive
     /// before any deadline (the host mock, whose bytes arrive only with its
     /// own writes or from a replay). Nothing was consumed; `Hal` returns
@@ -752,8 +753,8 @@ impl<B: Board> Hal<B> {
             match self.board.uart_take(index, &mut self.scratch[..len])? {
                 UartTake::Taken => return Ok(()),
                 UartTake::Never => return Err(ErrorCode::Timeout),
-                UartTake::Waiting(_) if expired => return Err(ErrorCode::Timeout),
-                UartTake::Waiting(_) => self.board.poll(),
+                UartTake::Waiting if expired => return Err(ErrorCode::Timeout),
+                UartTake::Waiting => self.board.poll(),
             }
         }
     }

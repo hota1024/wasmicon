@@ -6,6 +6,8 @@
 //! and park (`wasmicon_port::idle`; pins are not driven).
 //! Traces go to UART0 (GPIO43=TX, GPIO44=RX) at 921600 8N1 (`serial::UART_BAUD`). On the Freenove board
 //! UART0 is wired to the USB-serial bridge.
+//! The guest's UART (`uart.port` index 1) is UART1 on the two pins of the
+//! config slot, received through UHCI0 and GDMA channel 0 (`uart1`).
 //!
 //! SPI2 and I2C0 are implemented with the `esp-hal` drivers.
 //!
@@ -18,6 +20,8 @@
 mod board;
 #[cfg(feature = "hw-probe")]
 mod probe;
+#[path = "../../esp-common/uart1.rs"]
+mod uart1;
 
 use core::mem::MaybeUninit;
 
@@ -108,7 +112,13 @@ const SLOT: Slot = match PROFILE.slot {
 static mut ARENA: [u8; PROFILE.arena] = [0; PROFILE.arena];
 
 /// Scratch space used only during validation. Sized for the `MCU_CONFIG` limits.
-static mut SCRATCH: [u8; PROFILE.scratch] = [0; PROFILE.scratch];
+///
+/// In the RAM reclaimed from the bootloader (`dram2`), as on the ESP32-C5:
+/// next to the arena it would come out of the native stack
+/// (docs/decisions.md A-17). The region is not initialized, so `main` fills
+/// it with zeros before use.
+#[esp_hal::ram(reclaimed)]
+static mut SCRATCH: MaybeUninit<[u8; PROFILE.scratch]> = MaybeUninit::uninit();
 
 /// Limits for the microcontroller. The source of truth is `PROFILE.config`
 /// in `ports/common`; the CLI reads the same table
@@ -353,6 +363,14 @@ fn paint_stack() {
     unsafe { wasmicon_port::stack::paint_unused(core::ptr::addr_of!(__stack_chk_guard)) };
 }
 
+/// The guest UART's receive ring (`uart1::Ring`, 4.6 KiB): in the RAM
+/// reclaimed from the bootloader (`dram2`) with `SCRATCH`, not next to the
+/// arena, where it would come out of the native stack (docs/decisions.md
+/// A-17). The GDMA reaches it (docs/verification-report.md §72). The region
+/// is not initialized; `uart1::Uart1::new` writes all of it.
+#[esp_hal::ram(reclaimed)]
+static mut UART_RING: core::mem::MaybeUninit<uart1::Ring> = core::mem::MaybeUninit::uninit();
+
 #[esp_hal::main]
 fn main() -> ! {
     #[cfg(feature = "stack-stats")]
@@ -460,7 +478,17 @@ fn main() -> ! {
     // GPIO48, or GPIO39/38/40 on the LCD-2, and GPIO8/9) or any pin the
     // config slot may move a bus to (`roles::Limits::with_buses` refuses
     // reserved pins).
-    let mut board = unsafe { EspBoard::new(serial, storage, ASSETS_SLOT.offset) };
+    // UART1, UHCI0 and GDMA channel 0 are the guest UART's (`uart1`); nothing
+    // else here uses them. UART_RING is touched only here, once, so the
+    // reference is the only one.
+    let mut board = unsafe {
+        EspBoard::new(
+            serial,
+            storage,
+            ASSETS_SLOT.offset,
+            &mut *core::ptr::addr_of_mut!(UART_RING),
+        )
+    };
     // Before anything uses SPI2: the TF card shares the panel's SCK and MOSI.
     #[cfg(feature = "lcd2")]
     board.deselect_sd_card();
@@ -501,8 +529,15 @@ fn main() -> ! {
     #[cfg(not(feature = "psram"))]
     let arena_buf = unsafe { &mut *core::ptr::addr_of_mut!(ARENA) };
     // SAFETY: only one task ever touches SCRATCH, so this is the only place
-    // that creates a reference to it, and it runs once.
-    let scratch_buf = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) };
+    // that creates a reference to it, and it runs once. SCRATCH lies in
+    // uninitialized RAM, so it is zero-filled in place first (any bit pattern
+    // is a valid `[u8; N]`, but the contents are made definite), and only then
+    // treated as an initialized array.
+    let scratch_buf = unsafe {
+        let p = core::ptr::addr_of_mut!(SCRATCH);
+        core::ptr::write_bytes((*p).as_mut_ptr(), 0, 1);
+        (*p).assume_init_mut()
+    };
 
     let outcome = run(&mut hal, arena_buf, scratch_buf);
 
