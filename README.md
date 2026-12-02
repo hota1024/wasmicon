@@ -84,6 +84,8 @@ apps/                 Guests (separate workspace). Rust and AS versions of blink
                       rgb-led-rs drives the on-board RGB LED (esp32c5 GPIO27, esp32s3 GPIO48)
                       assets-rs reads two assets from the assets slot and checks every byte
                       assets-as and assets-c are its AssemblyScript and C versions (same trace)
+                      uart-loopback-rs writes to wasmicon:hal/uart index 1 and reads it back (TX-RX jumper;
+                      the host mock loops it back)
 verify/               Verification tools: differential test against wasmtime, trace diff
 docs/                 Spec, design, verification report, remaining work
 ```
@@ -168,7 +170,10 @@ slot together with the app. The boot banner shows `wasmicon: roles lcd-cs=17 ...
 ([`docs/app-workflow.md`](docs/app-workflow.md) §3.9). Every app under `apps/` has one.
 The pins of `spi.bus` 0 and `i2c.bus` 0 have defaults in the firmware, and
 `[board.<name>.spi.0]` / `[board.<name>.i2c.0]` move them the same way
-([`docs/abi-spec.md`](docs/abi-spec.md) §8).
+([`docs/abi-spec.md`](docs/abi-spec.md) §8). The guest's UART (`uart.port` index 1) has no
+default pins: `[board.<name>.uart.1]` (`tx`, `rx`) gives them, and without it `open` is
+`unsupported`. On the host `wasmicon run` loops the UART's writes back, or replays a board's
+reads with `--uart-replay` (from `wasmicon trace replay --uart`).
 
 ```bash
 # Build the CLI. To put it on PATH: cargo install --path tools/wasmicon-cli

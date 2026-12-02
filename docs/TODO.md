@@ -801,6 +801,23 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
   - Proposal written after docs/decisions.md A-16 (2026-12-02): docs/guest-uart-proposal.md.
     **Approved 2026-12-02 as recommended (docs/decisions.md A-19)**; stage 0 done
     (docs/verification-report.md §72). Implementation follows docs/guest-uart-proposal.md §7
+  - [x] **Stages 1 and 2** (2026-12-02, branch `feat/guest-uart`): `wit/uart.wit` and the
+    bindings, docs/abi-spec.md §5.3 / §7 / §8 / §9, the dispatch in `ports/common` with
+    `Board::uart_*` methods whose defaults are `unsupported` (every board port builds
+    unchanged and returns `unsupported`), the host mock (loopback, `run --uart-replay`),
+    `trace replay --uart`, `[board.<name>.uart.1]` and the `@uart1=` line in config slot
+    format version 7, `check --board` refusing an app without the table, GPIO19 / 20
+    reserved on the ESP32-S3, and `apps/uart-loopback-rs` with its host trace test. Not
+    verified on hardware
+  - [ ] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
+    §5.7): implement `uart_open` / `uart_write` / `uart_flush` / `uart_take` / `uart_close`
+    and, where the port has more to do while a read waits, `poll`; turn on
+    `Interfaces::uart` in the board's profile, and check that the identity line still fits
+    `identity::LINE_LEN` with `,uart` in it (the `esp32s3-psram` line has 4 bytes to spare).
+    The loopback trace on each board must match the host's (`trace diff`)
+  - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
+  - [ ] **UART pins on the ESP32-P4 (M5Stack Tab5)**: pick two pins the Tab5 brings out
+    unused and add `[board.esp32p4.uart.1]` to `apps/uart-loopback-rs/wasmicon.toml`
 
 ---
 
@@ -1131,7 +1148,7 @@ change.**
         `wasmicon id` line says which path a firmware's trace takes; marking it would
         change the build ID format (docs/decisions.md A-15), an owner question.
         Before UART goes to the guest:
-        reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3), and a receive path that
+        reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3; done 2026-12-02), and a receive path that
         survives the probe's stops: probe-rs stops the S3's core about 12 times a second
         for up to 1.9 ms and the P4's for 6-9 ms, the C5's not at all, and attaching stops
         every chip once for 15-210 ms (docs/verification-report.md §66)
