@@ -1,5 +1,7 @@
 # Guest UART proposal (`wasmicon:hal/uart`)
 
+**Status: approved by the owner on 2026-12-02, every recommendation of §6 as written (docs/decisions.md A-19).**
+
 Created: 2026-12-02
 Status: **proposal, awaiting the owner's decision.** Nothing here is implemented. It adds an
 interface to the HAL, so it changes the ABI (`AGENTS.md`, "Ask the owner before"). The
@@ -417,7 +419,7 @@ Stage 0 of §7 measures these on hardware before anything is committed.
 
 ### 5.7 Stage 0 results (2026-12-02)
 
-A throwaway spike on branch `spike/uart-stage0` (section 72 of the verification report there)
+A throwaway spike on branch `spike/uart-stage0` (docs/verification-report.md §72)
 looped UART1 back to itself with the TX driven by UHCI DMA from a self-linked buffer, so the
 sender never stopped while the core was halted, and received alternately through the FIFO (read
 by the CPU) and through a 4 KiB `DmaRxStreamBuf` (128 B x 32). Probe-rs polled RTT for 60 s and

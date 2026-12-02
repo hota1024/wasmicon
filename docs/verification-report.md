@@ -3358,10 +3358,10 @@ So **the GDMA keeps writing while the core is halted**, on all three chips: the 
 at 115200 (2.4 KB) and the P4's 107 ms one lost nothing in DMA mode and lost 2,990 B and 1,172 B in FIFO
 mode, and at 921600 the S3's polling stops (up to 2.8 ms, past the FIFO's 1.39 ms) cost the FIFO an
 overflow every second and the DMA ring nothing. Losses in DMA mode came only where a stop outlasted the
-4 KiB ring (S3 and P4 attach at 921600, as the proposal's section 5.5 predicts) and from the P4
+4 KiB ring (S3 and P4 attach at 921600, as docs/guest-uart-proposal.md §5.5 predicts) and from the P4
 stalls below. probe-rs's detach stopped the S3 for 209-215 ms and the C5 for 20-35 ms as well.
 
-Answers to the proposal's section 5.6:
+Answers to docs/guest-uart-proposal.md §5.6:
 
 - **Idle EOF: yes.** Five bytes written by the CPU on an idle line into a running UHCI receive were
   visible (`available_bytes` 5, `peek_until_eof` EOF set) 2.67 ms after the write at 115200, 31.8 ms at
@@ -3401,7 +3401,7 @@ Further findings:
 
 - A sender outside the chip. Both ends were UART1 on the same chip, so a baud mismatch, line noise or
   another device's timing were not tested. That needs a USB-serial adapter streaming into the RX pin
-  (the proposal's section 7, "External sender"): for example a CP2102N's TX to GPIO18 of the S3, to
+  (docs/guest-uart-proposal.md §7, "External sender"): for example a CP2102N's TX to GPIO18 of the S3, to
   a free pin of the C5, or to a pin on the Tab5's M5-Bus, plus GND. On the Freenove S3 the CH343
   (`USB-UART` port) reaches UART0 RX on GPIO44 only, which is the firmware's UART.
 - The receive path inside the port, with the guest's `read` and the trace: the spike only counted
