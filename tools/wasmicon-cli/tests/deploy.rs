@@ -767,15 +767,16 @@ fn deploy_writes_no_uart_line_for_an_app_without_uart() {
 }
 
 /// An app that imports `uart` is not flashed where `open(1, ...)` would be
-/// `unsupported`: on a board port without a guest UART, as here, or on a
-/// board with one but no `[board.<name>.uart.1]` (tests/check.rs).
+/// `unsupported`: on a board with a guest UART but no
+/// `[board.<name>.uart.1]`, as here (no `wasmicon.toml` at all), or on a
+/// board port without one (tests/check.rs).
 #[test]
 fn a_uart_app_without_the_table_is_not_flashed() {
     let dir = tmp("uart-no-table");
     let app = dir.join("uart.wasm");
     std::fs::write(&app, build("uart-loopback-rs")).expect("cannot write");
     let msg = refused(&opts(app, Some("esp32s3")), "a refusal to flash");
-    // One failure: the ESP32-S3 port has no guest UART yet, said once.
+    // One failure: the ESP32-S3 has no uart table, said once.
     assert!(
         msg.contains("check failed (1 failures on esp32s3)"),
         "{msg}"
