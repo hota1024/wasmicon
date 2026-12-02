@@ -14,6 +14,8 @@ import {
   I2cSpeed,
   LogLevel,
   SpiMode,
+  UartParity,
+  UartStopBits,
   assets_blob_drop,
   assets_blob_len,
   assets_blob_open,
@@ -50,6 +52,11 @@ import {
   touch_panel_drop,
   touch_panel_open,
   touch_panel_read,
+  uart_port_drop,
+  uart_port_flush,
+  uart_port_open,
+  uart_port_read,
+  uart_port_write,
 } from "./generated";
 
 export {
@@ -60,6 +67,8 @@ export {
   I2cSpeed as Speed,
   LogLevel,
   SpiMode,
+  UartParity as Parity,
+  UartStopBits as StopBits,
 };
 
 /// Scratch space for out-pointers. The guest is single-threaded, so it can be reused.
@@ -183,6 +192,41 @@ export class SpiBus {
 
   close(): void {
     spi_bus_drop(this.handle);
+  }
+}
+
+/// An open UART. Index 1 is the guest's on every board (docs/abi-spec.md §7).
+export class UartPort {
+  constructor(public handle: u32) {}
+
+  /// Opens the UART at `baud` (1200 to 1000000). Returns null on failure.
+  static open(index: u32, baud: u32, parity: UartParity, stopBits: UartStopBits): UartPort | null {
+    const status = uart_port_open(index, baud, parity as u32, stopBits as u32, out32.dataStart);
+    if (status != 0) return null;
+    return new UartPort(out32[0]);
+  }
+
+  /// Sends data. Returns 0 on success.
+  write(data: Uint8Array): u32 {
+    return uart_port_write(this.handle, data.dataStart, data.length);
+  }
+
+  /// Waits until every byte written so far has left the TX pin. Returns 0 on success.
+  flush(): u32 {
+    return uart_port_flush(this.handle);
+  }
+
+  /// Reads exactly buf.length bytes (1 to 32), waiting at most timeoutMs milliseconds.
+  /// Returns the status: 0 on success, the `timeout` status when fewer bytes arrived
+  /// (none are consumed), the `io` status when received bytes were lost.
+  read(buf: Uint8Array, timeoutMs: u32): u32 {
+    const cap = buf.length as u32;
+    return uart_port_read(this.handle, cap, timeoutMs, buf.dataStart, cap, out32.dataStart);
+  }
+
+  /// Waits for pending TX bytes and releases the UART. Call it explicitly; AssemblyScript has no Drop.
+  close(): void {
+    uart_port_drop(this.handle);
   }
 }
 

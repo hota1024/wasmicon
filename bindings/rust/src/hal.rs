@@ -274,6 +274,93 @@ pub mod spi {
     }
 }
 
+/// UART (asynchronous serial port). Index 1 is the guest's on every board; its pins come
+/// from the board configuration (docs/abi-spec.md §8).
+pub mod uart {
+    use super::{Result, check};
+    use crate::generated::uart as raw;
+
+    pub use crate::generated::uart::{Parity, StopBits};
+
+    /// Most bytes one `read` takes (docs/abi-spec.md §7).
+    pub const MAX_READ: usize = 32;
+
+    /// An open UART. `Drop` waits for pending TX bytes and releases it.
+    pub struct Port(u32);
+
+    impl Port {
+        /// Initializes and opens the UART at `baud` (1200 to 1000000).
+        ///
+        /// # Errors
+        /// `InvalidArgument` if `baud` is out of range, `Busy` for index 0 or an index
+        /// already open, `Unsupported` for an index the board does not give the guest or
+        /// one without pins in the board configuration.
+        pub fn open(index: u32, baud: u32, parity: Parity, stop_bits: StopBits) -> Result<Port> {
+            let mut h: u32 = 0;
+            // SAFETY: `h` is a live `u32` on this stack frame and `&raw mut h` points to it for
+            // the whole call. The host writes at most 4 bytes there, and only on success.
+            check(unsafe {
+                raw::port_open(index, baud, parity as u32, stop_bits as u32, &raw mut h)
+            })?;
+            Ok(Port(h))
+        }
+
+        /// Sends `data`. Returns once every byte is in the transmit FIFO.
+        ///
+        /// # Errors
+        /// `InvalidArgument` if `data` is empty.
+        pub fn write(&self, data: &[u8]) -> Result<()> {
+            // SAFETY: `self.0` is the handle `open` returned and has not been released; the
+            // host validates it. `data.as_ptr()` and `data.len()` describe one live slice that
+            // outlives the call; the host reads at most `len` bytes from it and writes nothing.
+            check(unsafe { raw::port_write(self.0, data.as_ptr(), data.len() as u32) })
+        }
+
+        /// Waits until every byte written so far has left the TX pin.
+        ///
+        /// # Errors
+        /// `InvalidHandle` if the handle is invalid.
+        pub fn flush(&self) -> Result<()> {
+            // SAFETY: `self.0` is the handle `open` returned and has not been released; the
+            // host validates it. There are no pointer arguments.
+            check(unsafe { raw::port_flush(self.0) })
+        }
+
+        /// Reads exactly `buf.len()` bytes (1 to `MAX_READ`), waiting at most `timeout_ms`
+        /// milliseconds for them.
+        ///
+        /// # Errors
+        /// `Timeout` if fewer bytes arrived in time (none are consumed), `Io` if received
+        /// bytes were lost, `InvalidArgument` if `buf` is empty or longer than `MAX_READ`.
+        pub fn read(&self, buf: &mut [u8], timeout_ms: u32) -> Result<()> {
+            let mut len: u32 = 0;
+            let cap = buf.len() as u32;
+            // SAFETY: `self.0` is the handle `open` returned and has not been released; the
+            // host validates it. `buf.as_mut_ptr()` and `cap` describe one live mutable slice
+            // that outlives the call; the host writes at most `cap` bytes into it. `len` is a
+            // live `u32` on this stack frame; the host writes at most 4 bytes there.
+            check(unsafe {
+                raw::port_read(self.0, cap, timeout_ms, buf.as_mut_ptr(), cap, &raw mut len)
+            })?;
+            // The host always returns exactly the requested length (docs/abi-spec.md §7).
+            if len == cap {
+                Ok(())
+            } else {
+                Err(super::ErrorCode::Io)
+            }
+        }
+    }
+
+    impl Drop for Port {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is the handle `open` returned and this is its only release.
+            // The host ignores an invalid handle without an error or a trap
+            // (docs/abi-spec.md §5.2). There are no pointer arguments.
+            unsafe { raw::port_drop(self.0) }
+        }
+    }
+}
+
 /// Monotonic time and blocking delays.
 pub mod time {
     use crate::generated::time as raw;

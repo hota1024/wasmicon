@@ -338,6 +338,88 @@ export declare function assets_blob_read(self: u32, offset: u32, len: u32, buf: 
 @external("wasmicon:hal/assets@0.1.0", "[resource-drop]blob")
 export declare function assets_blob_drop(self: u32): void;
 
+// ---- wasmicon:hal/uart@0.1.0 ----
+
+/**
+ * UART (asynchronous serial port).
+ * Eight data bits, LSB first, no flow control. The host receives in the background
+ * into a buffer of its own, so bytes that arrive between calls are kept. The buffer
+ * holds at least 4096 bytes, or 32 bursts separated by an idle line, whichever fills
+ * first; past that, received bytes are lost and the next `read` returns `io`.
+ */
+
+/**
+ * Parity bit.
+ */
+export enum UartParity {
+  /**
+   * No parity bit.
+   */
+  None = 0,
+  /**
+   * Even parity.
+   */
+  Even = 1,
+  /**
+   * Odd parity.
+   */
+  Odd = 2,
+}
+
+/**
+ * Number of stop bits.
+ */
+export enum UartStopBits {
+  /**
+   * One stop bit.
+   */
+  One = 0,
+  /**
+   * Two stop bits.
+   */
+  Two = 1,
+}
+
+/**
+ * Initializes and opens the UART. `baud` is 1200 to 1000000; outside that range
+ * it is `invalid-argument`. Bytes received before `open` are discarded.
+ */
+@external("wasmicon:hal/uart@0.1.0", "[static]port.open")
+export declare function uart_port_open(index: u32, baud: u32, parity: u32, stopBits: u32, out: usize): u32;
+
+/**
+ * Sends `data`. Returns once every byte is in the transmit FIFO, not when it has
+ * left the pin (see `flush`). Empty `data` is `invalid-argument`.
+ */
+@external("wasmicon:hal/uart@0.1.0", "[method]port.write")
+export declare function uart_port_write(self: u32, dataPtr: usize, dataLen: u32): u32;
+
+/**
+ * Waits until every byte written so far has left the TX pin, stop bits included.
+ * Use it before releasing the line, for example to switch an RS-485 driver.
+ */
+@external("wasmicon:hal/uart@0.1.0", "[method]port.flush")
+export declare function uart_port_flush(self: u32): u32;
+
+/**
+ * Reads exactly `len` bytes (1 to 32), waiting at most `timeout-ms` milliseconds
+ * for them; 0 takes them only if they are already buffered.
+ * When fewer than `len` bytes arrive in time, it returns `timeout` and consumes
+ * nothing, so the bytes stay for the next read.
+ * `io` means received bytes were lost (an overrun, a parity or framing error);
+ * everything buffered up to then is discarded and the error is reported once.
+ * In the Wasmicon ABI the returned `list<u8>` is written into a buffer the
+ * caller provides.
+ */
+@external("wasmicon:hal/uart@0.1.0", "[method]port.read")
+export declare function uart_port_read(self: u32, len: u32, timeoutMs: u32, buf: usize, cap: u32, lenOut: usize): u32;
+
+/**
+ * Releases a `port` handle. Invalid handles are ignored (docs/abi-spec.md §5.2).
+ */
+@external("wasmicon:hal/uart@0.1.0", "[resource-drop]port")
+export declare function uart_port_drop(self: u32): void;
+
 // ---- wasmicon:device/display@0.1.0 ----
 
 /**

@@ -12,6 +12,7 @@ world app {
     import log;
     import board;
     import assets;
+    import uart;
 
     /// Entry point. The host calls it once after instantiation.
     /// When it returns, the host may destroy the instance.

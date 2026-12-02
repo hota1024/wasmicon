@@ -1,0 +1,56 @@
+package wasmicon:hal@0.1.0;
+
+/// UART (asynchronous serial port).
+/// Eight data bits, LSB first, no flow control. The host receives in the background
+/// into a buffer of its own, so bytes that arrive between calls are kept. The buffer
+/// holds at least 4096 bytes, or 32 bursts separated by an idle line, whichever fills
+/// first; past that, received bytes are lost and the next `read` returns `io`.
+interface uart {
+    use types.{error-code};
+
+    /// Parity bit.
+    enum parity {
+        /// No parity bit.
+        none,
+        /// Even parity.
+        even,
+        /// Odd parity.
+        odd,
+    }
+
+    /// Number of stop bits.
+    enum stop-bits {
+        /// One stop bit.
+        one,
+        /// Two stop bits.
+        two,
+    }
+
+    /// A UART.
+    /// `index` is the platform-specific UART number. UART0 belongs to the host and gives
+    /// `busy`; index 1 is the guest's on every board. The TX/RX pin assignment comes from
+    /// the host-side board configuration (docs/abi-spec.md §8).
+    resource port {
+        /// Initializes and opens the UART. `baud` is 1200 to 1000000; outside that range
+        /// it is `invalid-argument`. Bytes received before `open` are discarded.
+        open: static func(index: u32, baud: u32, parity: parity, stop-bits: stop-bits) -> result<port, error-code>;
+
+        /// Sends `data`. Returns once every byte is in the transmit FIFO, not when it has
+        /// left the pin (see `flush`). Empty `data` is `invalid-argument`.
+        write: func(data: list<u8>) -> result<_, error-code>;
+
+        /// Waits until every byte written so far has left the TX pin, stop bits included.
+        /// Use it before releasing the line, for example to switch an RS-485 driver.
+        flush: func() -> result<_, error-code>;
+
+        /// Reads exactly `len` bytes (1 to 32), waiting at most `timeout-ms` milliseconds
+        /// for them; 0 takes them only if they are already buffered.
+        /// When fewer than `len` bytes arrive in time, it returns `timeout` and consumes
+        /// nothing, so the bytes stay for the next read.
+        /// `io` means received bytes were lost (an overrun, a parity or framing error);
+        /// everything buffered up to then is discarded and the error is reported once.
+        /// In the Wasmicon ABI the returned `list<u8>` is written into a buffer the
+        /// caller provides.
+        read: func(len: u32, timeout-ms: u32) -> result<list<u8>, error-code>;
+    }
+}
