@@ -17,7 +17,9 @@
 //!   the DMA running out of descriptors (GDMA raw status) or, on the P4, a
 //!   stalled ring (`StallWatch`). The next `take` discards everything (the
 //!   ring, the partly filled descriptor, UHCI and the RX FIFO), restarts the
-//!   ring and returns `io` once.
+//!   ring and returns `io` once. Should the ring not start again (esp-hal
+//!   refused the transfer), every later `take` tries again and waits as on
+//!   a quiet line until it runs, so that loss stays reported once.
 //! - Received bytes are taken only from the ring, never from the RX FIFO by
 //!   the CPU: on the S3 that path returned stale bytes
 //!   (docs/verification-report.md §72).
@@ -30,7 +32,7 @@ use esp_hal::dma::aligned::DmaAlignedMut;
 use esp_hal::dma::{DmaDescriptor, DmaRxStreamBuf};
 use esp_hal::gpio::AnyPin;
 use esp_hal::peripherals::{DMA_CH0, UART1, UHCI0};
-use esp_hal::uart::uhci::{self, Uhci, UhciDmaRxTransfer, UhciTx};
+use esp_hal::uart::uhci::{self, Uhci, UhciDmaRxTransfer, UhciRx, UhciTx};
 use esp_hal::uart::{
     Config as HalUartConfig, DataBits, Parity as HalParity, StopBits as HalStopBits, Uart,
 };
@@ -125,11 +127,19 @@ struct Running {
     watch: StallWatch,
 }
 
+/// The receive half of an open UART1.
+enum Rx {
+    Running(Running),
+    /// Restarting the ring failed; its memory is back in `Uart1::ring` and
+    /// the next `take` tries again.
+    Stopped(UhciRx<'static, Blocking>),
+}
+
 /// An open UART1.
 struct Open {
     tx: UhciTx<'static, Blocking>,
-    /// `None` only if restarting the ring failed; every `take` is then `io`.
-    rx: Option<Running>,
+    /// `None` only inside `restart`.
+    rx: Option<Rx>,
     pins: UartPins,
 }
 
@@ -257,7 +267,7 @@ impl<C: Chip> Uart1<C> {
         let (rx, tx) = uhci.split();
         C::dma_rx_clear();
         let rx = match rx.read(ring) {
-            Ok(transfer) => Some(Running::new(transfer)),
+            Ok(transfer) => Some(Rx::Running(Running::new(transfer))),
             Err((_, _, ring)) => {
                 self.ring = Some(ring);
                 // The halves drop on return, which releases UART1 and UHCI0
@@ -311,9 +321,18 @@ impl<C: Chip> Uart1<C> {
     /// to then is discarded and the ring starts over, so the loss is reported
     /// once.
     pub fn take(&mut self, buf: &mut [u8], now_us: u64) -> BoardResult<UartTake> {
-        let open = self.open.as_mut().ok_or(ErrorCode::InvalidHandle)?;
-        let Some(run) = open.rx.as_mut() else {
-            return Err(ErrorCode::Io);
+        let Uart1 { open, ring, .. } = self;
+        let open = open.as_mut().ok_or(ErrorCode::InvalidHandle)?;
+        if let Some(Rx::Stopped(_)) = open.rx {
+            // The ring did not start again after a loss, which `io` already
+            // reported. Nothing is received while it is stopped, and the
+            // restart drops what the RX FIFO caught meanwhile, so a stopped
+            // ring reads as a quiet line: `io` on every call instead would
+            // report the one loss again and again.
+            restart::<C>(&mut open.rx, ring);
+        }
+        let Some(Rx::Running(run)) = open.rx.as_mut() else {
+            return Ok(UartTake::Waiting);
         };
         let uart_lost = take_uart_errors();
         // The ring before the DMA status: a descriptor that finishes between
@@ -327,7 +346,7 @@ impl<C: Chip> Uart1<C> {
                 .watch
                 .stalled(now_us, dma_done, run.taken + available as u64);
         if uart_lost || dma_stopped || stalled {
-            self.restart();
+            restart::<C>(&mut open.rx, ring);
             return Err(ErrorCode::Io);
         }
         if available < buf.len() {
@@ -340,7 +359,7 @@ impl<C: Chip> Uart1<C> {
         } else {
             // `available_bytes` counted bytes `pop` did not find: the ring is
             // not what it said, so treat it as a loss.
-            self.restart();
+            restart::<C>(&mut open.rx, ring);
             Err(ErrorCode::Io)
         }
     }
@@ -350,34 +369,44 @@ impl<C: Chip> Uart1<C> {
     pub fn close(&mut self, idle: &mut dyn FnMut()) -> Option<UartPins> {
         let _ = self.flush(idle);
         let open = self.open.take()?;
-        if let Some(run) = open.rx {
+        if let Some(Rx::Running(run)) = open.rx {
             let (_rx, ring) = run.transfer.cancel();
             self.ring = Some(ring);
         }
         // Dropping the halves releases UART1 and UHCI0 and disconnects TX.
         Some(open.pins)
     }
+}
 
-    /// Discards everything received and starts the ring over.
-    fn restart(&mut self) {
-        let Some(open) = self.open.as_mut() else {
-            return;
-        };
-        let Some(run) = open.rx.take() else {
-            return;
-        };
-        let (rx, ring) = run.transfer.cancel();
-        // UHCI may hold bytes of a packet it had not handed to the DMA.
-        let uhci = UHCI0::regs();
-        uhci.conf0().modify(|_, w| w.rx_rst().set_bit());
-        uhci.conf0().modify(|_, w| w.rx_rst().clear_bit());
-        reset_rx::<C>();
-        C::dma_rx_clear();
-        match rx.read(ring) {
-            Ok(transfer) => open.rx = Some(Running::new(transfer)),
-            Err((_, _, ring)) => self.ring = Some(ring),
+/// Discards everything received and starts the ring over: `rx` is the open
+/// UART's receive half, `ring` the ring's memory while no transfer holds it.
+/// Leaves `rx` `Stopped` if esp-hal refuses the transfer.
+fn restart<C: Chip>(rx: &mut Option<Rx>, ring: &mut Option<DmaRxStreamBuf>) {
+    let half = match rx.take() {
+        Some(Rx::Running(run)) => {
+            let (half, buf) = run.transfer.cancel();
+            *ring = Some(buf);
+            half
         }
-    }
+        Some(Rx::Stopped(half)) => half,
+        None => return,
+    };
+    // UHCI may hold bytes of a packet it had not handed to the DMA.
+    let uhci = UHCI0::regs();
+    uhci.conf0().modify(|_, w| w.rx_rst().set_bit());
+    uhci.conf0().modify(|_, w| w.rx_rst().clear_bit());
+    reset_rx::<C>();
+    C::dma_rx_clear();
+    *rx = Some(match ring.take() {
+        None => Rx::Stopped(half),
+        Some(buf) => match half.read(buf) {
+            Ok(transfer) => Rx::Running(Running::new(transfer)),
+            Err((_, half, buf)) => {
+                *ring = Some(buf);
+                Rx::Stopped(half)
+            }
+        },
+    });
 }
 
 /// Why `Uart1::open` failed.
