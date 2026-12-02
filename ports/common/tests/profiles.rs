@@ -320,12 +320,15 @@ fn rp2040_declares_i2c_and_spi_unimplemented() {
 }
 
 #[test]
-fn only_the_host_gives_the_guest_a_uart_so_far() {
-    // A board port turns it on with its receive path (docs/TODO.md §4); until
-    // then `open` is `unsupported` there and `check --board` says so. The
-    // host mock is a loopback or replays a board's reads.
+fn the_host_and_the_esp_boards_give_the_guest_a_uart() {
+    // A board port turns it on with its receive path (docs/TODO.md §4): the
+    // ESP32-S3, C5 and P4 firmwares (and their variants) have one, the
+    // RP2350 not yet, the RP2040 not until it is evaluated. Where it is off
+    // `open` is `unsupported` and `check --board` says so. The host mock is a
+    // loopback or replays a board's reads.
     for p in profile::PROFILES {
-        assert_eq!(p.interfaces.uart, p.name == "host", "{}", p.name);
+        let has = p.name == "host" || p.name.starts_with("esp32");
+        assert_eq!(p.interfaces.uart, has, "{}", p.name);
     }
 }
 

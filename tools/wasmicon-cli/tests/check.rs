@@ -654,13 +654,25 @@ fn a_uart_app_needs_the_uart_table_of_its_board() {
     let blink = facts_of(&build("blink-rs"));
     assert_eq!(check::judge_uart(&profile::ESP32S3, &blink, None), None);
 
-    // The whole verdict: the missing table is a failure of its own.
+    // The whole verdict: the missing table is the only failure on the S3,
+    // which has a receive path.
     let mut v = check::judge(&wasm, &profile::ESP32S3, &f, None, &[], None, None);
-    assert_eq!(v.unimplemented, ["uart"], "no receive path on the S3 yet");
+    assert!(v.unimplemented.is_empty(), "{:?}", v.unimplemented);
     v.uart = check::judge_uart(&profile::ESP32S3, &f, None);
-    assert_eq!(v.fails(), 2);
-    v.uart = check::judge_uart(&profile::ESP32S3, &f, Some(pins));
     assert_eq!(v.fails(), 1);
+    v.uart = check::judge_uart(&profile::ESP32S3, &f, Some(pins));
+    assert!(v.is_ok(), "{} failures", v.fails());
+
+    // A board without a receive path yet also says it does not implement
+    // `uart`, table or not.
+    let mut rp = check::judge(&wasm, &profile::RP2350, &f, None, &[], None, None);
+    assert_eq!(
+        rp.unimplemented,
+        ["uart"],
+        "no receive path on the RP2350 yet"
+    );
+    rp.uart = check::judge_uart(&profile::RP2350, &f, None);
+    assert_eq!(rp.fails(), 2);
 
     let mut host = check::judge(&wasm, &profile::HOST, &f, None, &[], None, None);
     host.uart = check::judge_uart(&profile::HOST, &f, None);

@@ -1,0 +1,359 @@
+//! The guest's UART (`uart.port` index 1) on the ESP32-S3, ESP32-C5 and
+//! ESP32-P4: UART1 on two GPIOs from the config slot, receiving through UHCI0
+//! into a DMA ring that the port polls (docs/guest-uart-proposal.md §5.3).
+//!
+//! Each of the three ports includes this file as its own module (`#[path]`);
+//! what differs per chip goes through `Chip`.
+//!
+//! - Transmit: the CPU fills the UART's TX FIFO. `write` returns when every
+//!   byte is in the FIFO, `flush` when the shifter is idle.
+//! - Receive: UHCI0 moves bytes from the RX FIFO through GDMA channel 0 into
+//!   `Ring` (a `DmaRxStreamBuf` of `RING_DESCS` descriptors of `RING_CHUNK`
+//!   bytes). A descriptor closes when full or when the line goes idle. No
+//!   interrupt: the port looks at the ring and the status bits in `take`,
+//!   which `Hal` calls at every `read` attempt. The GDMA keeps writing while a
+//!   probe halts the core (docs/verification-report.md §72).
+//! - Loss: an RX FIFO overflow, a parity or framing error (UART1 raw status),
+//!   the DMA running out of descriptors (GDMA raw status) or, on the P4, a
+//!   stalled ring (`StallWatch`). The next `take` discards everything (the
+//!   ring, the partly filled descriptor, UHCI and the RX FIFO), restarts the
+//!   ring and returns `io` once.
+//! - Received bytes are taken only from the ring, never from the RX FIFO by
+//!   the CPU: on the S3 that path returned stale bytes
+//!   (docs/verification-report.md §72).
+
+use core::marker::PhantomData;
+use core::mem::MaybeUninit;
+
+use esp_hal::delay::Delay;
+use esp_hal::dma::aligned::DmaAlignedMut;
+use esp_hal::dma::{DmaDescriptor, DmaRxStreamBuf};
+use esp_hal::gpio::AnyPin;
+use esp_hal::peripherals::{DMA_CH0, UART1, UHCI0};
+use esp_hal::uart::uhci::{self, Uhci, UhciDmaRxTransfer, UhciTx};
+use esp_hal::uart::{
+    Config as HalUartConfig, DataBits, Parity as HalParity, StopBits as HalStopBits, Uart,
+};
+use esp_hal::Blocking;
+use wasmicon_core::generated::uart::{Parity, StopBits};
+use wasmicon_core::generated::ErrorCode;
+use wasmicon_port::roles::UartPins;
+use wasmicon_port::uart_rx::{StallWatch, RING_CHUNK, RING_DESCS, RING_LEN};
+use wasmicon_port::{BoardResult, UartConfig, UartTake};
+
+/// What differs per chip: register paths of the PACs and the P4's cache.
+pub trait Chip {
+    /// Whether the ring needs the stall watchdog. Only the ESP32-P4's ring
+    /// stalled (docs/verification-report.md §72).
+    const WATCH_STALL: bool;
+
+    /// Latches UART1's configuration registers, on a chip whose UART takes
+    /// them through `reg_update` (C5, P4).
+    fn sync_uart1();
+
+    /// Reads the raw status of GDMA in-channel 0 and clears its done and EOF
+    /// bits: (the DMA ran out of descriptors or met a bad one, it finished a
+    /// descriptor since the last call).
+    fn dma_rx_status() -> (bool, bool);
+
+    /// Clears every raw status bit of GDMA in-channel 0.
+    fn dma_rx_clear();
+
+    /// Writes the data cache back to memory over `len` bytes at `addr`, on a
+    /// chip whose internal RAM is cached (P4); nothing elsewhere.
+    fn writeback(addr: usize, len: usize);
+}
+
+/// The receive ring's memory: the data buffer, then its descriptors.
+///
+/// 64-byte aligned, with the buffer a multiple of 64 bytes long, so that on
+/// the P4 a cache line holds either data or descriptors of this ring and
+/// nothing else: invalidating it never drops another static's data.
+#[repr(C, align(64))]
+pub struct Ring {
+    buf: [u8; RING_LEN],
+    desc: [DmaDescriptor; RING_DESCS],
+}
+
+const _: () = assert!(RING_LEN & 63 == 0);
+
+type Transfer = UhciDmaRxTransfer<'static, Blocking, DmaRxStreamBuf>;
+
+/// A running receive ring.
+struct Running {
+    transfer: Transfer,
+    /// Bytes taken since the ring started, for `StallWatch`.
+    taken: u64,
+    watch: StallWatch,
+}
+
+/// An open UART1.
+struct Open {
+    tx: UhciTx<'static, Blocking>,
+    /// `None` only if restarting the ring failed; every `take` is then `io`.
+    rx: Option<Running>,
+    pins: UartPins,
+}
+
+/// UART1 and its receive ring.
+pub struct Uart1<C: Chip> {
+    open: Option<Open>,
+    /// The ring while no transfer holds it. `None` while one does, or if the
+    /// memory was refused at boot.
+    ring: Option<DmaRxStreamBuf>,
+    chip: PhantomData<C>,
+}
+
+impl<C: Chip> Uart1<C> {
+    /// Takes the ring's memory and builds the ring. A UART without a ring
+    /// (`DmaRxStreamBuf` refused the memory) fails every `open` with `io`.
+    pub fn new(mem: &'static mut MaybeUninit<Ring>) -> Self {
+        let addr = mem.as_ptr() as usize;
+        // The memory may be uninitialized (`.dram2_uninit`): zero all of it,
+        // in place, not through a 4.6 KiB value on the stack
+        // (docs/decisions.md A-17).
+        // SAFETY: `mem` is valid for writes of one `Ring`. All zeros is a
+        // valid `Ring`: the buffer is bytes, and a descriptor is a `u32` of
+        // flags and two raw pointers, which may be null
+        // (`DmaDescriptor::EMPTY` is all zeros too).
+        let ring = unsafe {
+            core::ptr::write_bytes(mem.as_mut_ptr(), 0, 1);
+            mem.assume_init_mut()
+        };
+        // The zeros above may sit dirty in the P4's cache; written back late
+        // they would overwrite what the DMA received.
+        C::writeback(addr, core::mem::size_of::<Ring>());
+        let buf = DmaAlignedMut::new(&mut ring.buf[..]).ok();
+        // SAFETY: `desc` starts 64-byte aligned (it follows `buf`, whose
+        // length is a multiple of 64, in a 64-byte aligned `repr(C)` struct),
+        // and the cache lines it spans end inside `Ring`, which is padded to
+        // its 64-byte alignment. So no line holds anything but this ring's
+        // descriptors, and a cache invalidation over them corrupts nothing
+        // else. `DmaAlignedMut::new` would refuse it on the P4 only because
+        // 33 descriptors are not a multiple of 64 bytes long.
+        let desc = unsafe { DmaAlignedMut::new_unchecked(&mut ring.desc[..]) };
+        let ring = buf.and_then(|buf| DmaRxStreamBuf::new(desc, buf).ok());
+        Uart1 {
+            open: None,
+            ring,
+            chip: PhantomData,
+        }
+    }
+
+    /// Opens UART1 on `pins` with `config` and starts the receive ring.
+    ///
+    /// # Safety
+    /// The caller must have exclusive use of UART1, UHCI0, GDMA channel 0 and
+    /// the two pins, which must exist on the chip. UART1 must not be open.
+    pub unsafe fn open(&mut self, pins: UartPins, config: UartConfig) -> BoardResult<()> {
+        debug_assert!(self.open.is_none());
+        let ring = self.ring.take().ok_or(ErrorCode::Io)?;
+        let hal_config = HalUartConfig::default()
+            .with_baudrate(config.baud)
+            .with_data_bits(DataBits::_8)
+            .with_parity(match config.parity {
+                Parity::None => HalParity::None,
+                Parity::Even => HalParity::Even,
+                Parity::Odd => HalParity::Odd,
+            })
+            .with_stop_bits(match config.stop_bits {
+                StopBits::One => HalStopBits::_1,
+                StopBits::Two => HalStopBits::_2,
+            });
+        // SAFETY: by this function's contract the caller has exclusive use of
+        // these peripherals and pins, and the pin numbers exist on the chip
+        // (the config slot check keeps them below `gpio_count`, which is at
+        // most 55, so they fit a `u8`).
+        let (uart1, uhci0, channel, tx, rx) = unsafe {
+            (
+                UART1::steal(),
+                UHCI0::steal(),
+                DMA_CH0::steal(),
+                AnyPin::steal(pins.tx as u8),
+                AnyPin::steal(pins.rx as u8),
+            )
+        };
+        let uart = match Uart::new(uart1, hal_config) {
+            Ok(u) => u,
+            Err(_) => {
+                self.ring = Some(ring);
+                return Err(ErrorCode::Unsupported);
+            }
+        };
+        // TX first: `with_tx` drives the pin high before it connects it, so
+        // with a jumper the RX line is idle when RX is connected.
+        let uart = uart.with_tx(tx).with_rx(rx);
+        // A frame that a floating RX line started before it was connected
+        // ends within 12 bit times (start, 8 data, parity, 2 stop bits); let
+        // it end, then drop what it left, so the first `read` sees nothing.
+        Delay::new().delay_micros(2 * 12 * 1_000_000 / config.baud + 1);
+        reset_rx::<C>();
+        let mut uhci = Uhci::new(uart, uhci0, channel);
+        // Both cannot fail: the chunk limit is below 4096, and the second
+        // only sets two bits.
+        let _ =
+            uhci.apply_rx_config(&uhci::RxConfig::default().with_chunk_limit(RING_CHUNK as u16));
+        // In esp-hal this is the configuration of the UHCI receive decoder: a
+        // descriptor closes on an idle line or at the chunk limit.
+        let _ = uhci.apply_tx_config(
+            &uhci::TxConfig::default()
+                .with_idle_eof(true)
+                .with_len_eof(true),
+        );
+        let (rx, tx) = uhci.split();
+        C::dma_rx_clear();
+        let rx = match rx.read(ring) {
+            Ok(transfer) => Some(Running::new(transfer)),
+            Err((_, _, ring)) => {
+                self.ring = Some(ring);
+                return Err(ErrorCode::Io);
+            }
+        };
+        self.open = Some(Open { tx, rx, pins });
+        Ok(())
+    }
+
+    /// Puts every byte of `data` into the TX FIFO. `idle` runs while the FIFO
+    /// is full (the port moves its USB console on there).
+    pub fn write(&mut self, data: &[u8], idle: &mut dyn FnMut()) -> BoardResult<()> {
+        let open = self.open.as_mut().ok_or(ErrorCode::InvalidHandle)?;
+        let mut rest = data;
+        while !rest.is_empty() {
+            let n = open.tx.uart_tx.write(rest).map_err(|_| ErrorCode::Io)?;
+            rest = &rest[n..];
+            if n == 0 {
+                idle();
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits until every byte written so far has left the TX pin. `idle`
+    /// runs while the FIFO drains.
+    pub fn flush(&mut self, idle: &mut dyn FnMut()) -> BoardResult<()> {
+        let open = self.open.as_mut().ok_or(ErrorCode::InvalidHandle)?;
+        // The FIFO takes up to 1.3 s to drain at 1200 baud: keep the console
+        // moving, then let esp-hal wait for the last byte's stop bits.
+        while UART1::regs().status().read().txfifo_cnt().bits() > 0 {
+            idle();
+        }
+        open.tx.uart_tx.flush().map_err(|_| ErrorCode::Io)
+    }
+
+    /// Takes `buf.len()` bytes from the ring if that many are there
+    /// (`Board::uart_take`). `now_us` is the clock, for the P4's watchdog.
+    ///
+    /// # Errors
+    /// `io` when bytes were lost since the last call: everything received up
+    /// to then is discarded and the ring starts over, so the loss is reported
+    /// once.
+    pub fn take(&mut self, buf: &mut [u8], now_us: u64) -> BoardResult<UartTake> {
+        let open = self.open.as_mut().ok_or(ErrorCode::InvalidHandle)?;
+        let Some(run) = open.rx.as_mut() else {
+            return Err(ErrorCode::Io);
+        };
+        let uart_lost = take_uart_errors();
+        // The DMA status before the ring: a descriptor finished after this
+        // read is seen at the next call, never counted as hidden.
+        let (dma_stopped, dma_done) = C::dma_rx_status();
+        let available = run.transfer.available_bytes();
+        let stalled = C::WATCH_STALL
+            && run
+                .watch
+                .stalled(now_us, dma_done, run.taken + available as u64);
+        if uart_lost || dma_stopped || stalled {
+            self.restart();
+            return Err(ErrorCode::Io);
+        }
+        if available < buf.len() {
+            return Ok(UartTake::Waiting(available));
+        }
+        let n = run.transfer.pop(buf);
+        run.taken += n as u64;
+        if n == buf.len() {
+            Ok(UartTake::Taken)
+        } else {
+            // `available_bytes` counted bytes `pop` did not find: the ring is
+            // not what it said, so treat it as a loss.
+            self.restart();
+            Err(ErrorCode::Io)
+        }
+    }
+
+    /// Waits for pending TX bytes, stops the ring and releases UART1.
+    /// Returns the two pins, which the caller returns to input with no pull
+    /// (docs/abi-spec.md §5.2).
+    pub fn close(&mut self, idle: &mut dyn FnMut()) -> Option<UartPins> {
+        let _ = self.flush(idle);
+        let open = self.open.take()?;
+        if let Some(run) = open.rx {
+            let (_rx, ring) = run.transfer.cancel();
+            self.ring = Some(ring);
+        }
+        // Dropping the halves releases UART1 and UHCI0 and disconnects TX.
+        Some(open.pins)
+    }
+
+    /// Discards everything received and starts the ring over.
+    fn restart(&mut self) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let Some(run) = open.rx.take() else {
+            return;
+        };
+        let (rx, ring) = run.transfer.cancel();
+        // UHCI may hold bytes of a packet it had not handed to the DMA.
+        let uhci = UHCI0::regs();
+        uhci.conf0().modify(|_, w| w.rx_rst().set_bit());
+        uhci.conf0().modify(|_, w| w.rx_rst().clear_bit());
+        reset_rx::<C>();
+        C::dma_rx_clear();
+        match rx.read(ring) {
+            Ok(transfer) => open.rx = Some(Running::new(transfer)),
+            Err((_, _, ring)) => self.ring = Some(ring),
+        }
+    }
+}
+
+impl Running {
+    fn new(transfer: Transfer) -> Self {
+        Running {
+            transfer,
+            taken: 0,
+            watch: StallWatch::new(),
+        }
+    }
+}
+
+/// Empties UART1's RX FIFO and clears its receive error status.
+fn reset_rx<C: Chip>() {
+    let r = UART1::regs();
+    r.conf0().modify(|_, w| w.rxfifo_rst().set_bit());
+    C::sync_uart1();
+    r.conf0().modify(|_, w| w.rxfifo_rst().clear_bit());
+    C::sync_uart1();
+    r.int_clr().write(|w| {
+        w.rxfifo_ovf().clear_bit_by_one();
+        w.parity_err().clear_bit_by_one();
+        w.frm_err().clear_bit_by_one()
+    });
+}
+
+/// Reads and clears UART1's raw RX FIFO overflow, parity and framing error
+/// status. No interrupt is enabled; the raw bits are set regardless.
+fn take_uart_errors() -> bool {
+    let r = UART1::regs();
+    let raw = r.int_raw().read();
+    let lost = raw.rxfifo_ovf().bit_is_set()
+        || raw.parity_err().bit_is_set()
+        || raw.frm_err().bit_is_set();
+    if lost {
+        r.int_clr().write(|w| {
+            w.rxfifo_ovf().clear_bit_by_one();
+            w.parity_err().clear_bit_by_one();
+            w.frm_err().clear_bit_by_one()
+        });
+    }
+    lost
+}

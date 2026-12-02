@@ -814,11 +814,16 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     reserved on the ESP32-S3, and `apps/uart-loopback-rs` with its host trace test. Not
     verified on hardware
   - [ ] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
-    §5.7): implement `uart_open` / `uart_write` / `uart_flush` / `uart_take` / `uart_close`
-    and, where the port has more to do while a read waits, `poll`; turn on
-    `Interfaces::uart` in the board's profile, and check that the identity line still fits
-    `identity::LINE_LEN` with `,uart` in it (the `esp32s3-psram` line has 4 bytes to spare).
-    The loopback trace on each board must match the host's (`trace diff`)
+    §5.7). Implemented 2026-12-02 on branch `feat/guest-uart-esp` (`ports/esp-common/uart1.rs`:
+    UART1 through UHCI0 and GDMA channel 0 into a ring of 33 descriptors of 128 bytes, in
+    `dram2` on the S3 and C5 and in `.bss` on the P4; loss on an RX FIFO overflow, a parity or
+    framing error, the DMA out of descriptors, and on the P4 the stall watchdog of
+    `uart_rx::StallWatch`), `Interfaces::uart` on in every ESP profile; the identity line
+    still fits `identity::LINE_LEN` (276 B for `esp32p4-psram`). Builds only. To do on each
+    board with a TX-RX jumper: the loopback trace must match the host's (`trace diff`), then
+    the probe-stop and external-sender runs of docs/guest-uart-proposal.md §7. Known limit
+    of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
+    `io`, until more bytes arrive, if a descriptor before it became visible at the same poll
   - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
   - [ ] **UART pins on the ESP32-P4 (M5Stack Tab5)**: pick two pins the Tab5 brings out
     unused and add `[board.esp32p4.uart.1]` to `apps/uart-loopback-rs/wasmicon.toml`

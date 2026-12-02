@@ -413,9 +413,11 @@ pub const ESP32S3: Profile = Profile {
     config: MCU,
     // The ILI9341, and the XPT2046 that shares its bus (`ports/common`; only
     // this board has run it).
+    // The guest's UART: UART1 through UHCI DMA (`ports/esp-common/uart1.rs`).
     interfaces: Interfaces {
         touch: true,
         touch_drivers: &["xpt2046"],
+        uart: true,
         ..Interfaces::WITH_DISPLAY
     },
     roles: &[],
@@ -506,8 +508,12 @@ pub const ESP32S3_PSRAM: Profile = Profile {
 pub const ESP32S3_LCD2: Profile = Profile {
     name: "esp32s3-lcd2",
     wiring: "esp32s3-lcd2",
-    // The touch controller (CST816D) has no backend yet.
-    interfaces: Interfaces::WITH_DISPLAY,
+    // The touch controller (CST816D) has no backend yet. The guest's UART
+    // is the ESP32-S3's.
+    interfaces: Interfaces {
+        uart: true,
+        ..Interfaces::WITH_DISPLAY
+    },
     reserved: ESP32S3_LCD2_RESERVED,
     buses: ESP32S3_LCD2_BUSES,
     fixed_bus_pins: &[],
@@ -519,7 +525,11 @@ pub const ESP32C5: Profile = Profile {
     name: "esp32c5",
     wiring: "esp32c5",
     config: MCU,
-    interfaces: Interfaces::WITH_DISPLAY,
+    // The guest's UART: UART1 through UHCI DMA (`ports/esp-common/uart1.rs`).
+    interfaces: Interfaces {
+        uart: true,
+        ..Interfaces::WITH_DISPLAY
+    },
     roles: &[],
     gpio_count: 29,
     reserved: ESP32C5_RESERVED,
@@ -561,6 +571,9 @@ pub const ESP32P4: Profile = Profile {
         touch: true,
         // Not `xpt2046` yet: it has run only on the ESP32-S3.
         touch_drivers: &["tab5"],
+        // The guest's UART: UART1 through UHCI DMA, with the stall watchdog
+        // (`ports/esp-common/uart1.rs`).
+        uart: true,
         ..Interfaces::WITH_DISPLAY
     },
     roles: &[],

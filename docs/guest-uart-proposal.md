@@ -3,8 +3,9 @@
 **Status: approved by the owner on 2026-12-02, every recommendation of §6 as written (docs/decisions.md A-19).**
 
 Created: 2026-12-02
-Status: stages 1 and 2 of §7 are implemented (docs/TODO.md §4); the board ports' receive
-paths (stages 3 and 4) are not. It adds an interface to the HAL, so it changed the ABI
+Status: stages 1 and 2 of §7 are implemented (docs/TODO.md §4); stage 3 (the ESP32-S3, C5
+and P4 receive paths) is implemented and builds, not yet verified on hardware; stage 4 (the
+RP2350) is not. It adds an interface to the HAL, so it changed the ABI
 (`AGENTS.md`, "Ask the owner before"); the questions the owner settled are in §6.
 Related: docs/decisions.md A-13, A-16, A-17, D-10, docs/abi-spec.md §2, §3, §4, §5, §7, §8, §9,
 docs/verification-report.md §66, docs/TODO.md §4

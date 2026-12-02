@@ -770,7 +770,7 @@ fn a_uart_app_without_the_table_is_not_flashed() {
     std::fs::write(&app, build("uart-loopback-rs")).expect("cannot write");
     let msg = refused(&opts(app, Some("esp32s3")), "a refusal to flash");
     assert!(
-        msg.contains("check failed (2 failures on esp32s3)"),
+        msg.contains("check failed (1 failures on esp32s3)"),
         "{msg}"
     );
 }
