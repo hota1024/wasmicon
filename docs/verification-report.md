@@ -3415,7 +3415,7 @@ Further findings:
 
 ## 73. The guest UART loopback on the ESP32-S3, C5 and P4 (2026-12-02)
 
-Question: with stages 3 of docs/guest-uart-proposal.md §7 in place (docs/decisions.md A-19), does
+Question: with stage 3 of docs/guest-uart-proposal.md §7 in place (docs/decisions.md A-19), does
 `apps/uart-loopback-rs` on each ESP board give the same trace as the host's loopback mock, at every
 baud rate of the "Loopback trace" plan, while probe-rs polls RTT for the whole run?
 
