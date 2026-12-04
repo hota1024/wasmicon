@@ -92,24 +92,37 @@ fn entries(text: &str) -> impl Iterator<Item = (usize, &str)> {
         .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
 }
 
-/// One line of bytes as `wasmicon trace replay` writes them: two hex digits
-/// each, separated by whitespace. `None` if a token is anything else.
-fn hex_bytes(line: &str) -> Option<Vec<u8>> {
+/// How `hex_bytes` reads one token.
+#[derive(Clone, Copy)]
+enum HexToken {
+    /// Exactly two hex digits, as `wasmicon trace replay` writes them (the
+    /// UART replay, which never had another form).
+    TwoDigits,
+    /// Whatever `u8::from_str_radix(_, 16)` takes: one or more hex digits
+    /// with a value below 256 and an optional leading `+` (`0`, `a`, `+a`,
+    /// `00ff`). The I2C replay has always read this, and hand-written
+    /// replays may rely on it.
+    Radix,
+}
+
+/// One line of bytes separated by whitespace, each token read as `form`
+/// says. `None` if a token is not a byte.
+fn hex_bytes(line: &str, form: HexToken) -> Option<Vec<u8>> {
     line.split_whitespace()
-        .map(|t| {
-            if t.len() == 2 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
-                u8::from_str_radix(t, 16).ok()
-            } else {
+        .map(|t| match form {
+            HexToken::TwoDigits if t.len() != 2 || !t.bytes().all(|b| b.is_ascii_hexdigit()) => {
                 None
             }
+            _ => u8::from_str_radix(t, 16).ok(),
         })
         .collect()
 }
 
 /// Loads recorded I2C responses (`wasmicon trace replay`).
 ///
-/// One response per line, as hex bytes of two digits separated by spaces.
-/// Lines starting with `#` and empty lines are ignored.
+/// One response per line, as hex bytes separated by spaces (`wasmicon trace
+/// replay` writes two digits each; `HexToken::Radix` says what else is
+/// read). Lines starting with `#` and empty lines are ignored.
 ///
 /// # Errors
 /// The file cannot be read, or a line is not hex bytes (the message names
@@ -118,7 +131,7 @@ pub fn load_i2c_replay(path: &std::path::Path) -> std::io::Result<Vec<Vec<u8>>> 
     let text = std::fs::read_to_string(path)?;
     entries(&text)
         .map(|(n, line)| {
-            hex_bytes(line).ok_or_else(|| {
+            hex_bytes(line, HexToken::Radix).ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     format!("line {n}: not hex bytes"),
@@ -131,7 +144,8 @@ pub fn load_i2c_replay(path: &std::path::Path) -> std::io::Result<Vec<Vec<u8>>> 
 /// Parses a UART replay (`wasmicon trace replay --uart`).
 ///
 /// One line per `uart.port.read` that reached the board, in order: the bytes
-/// it returned as in an I2C replay (`load_i2c_replay`), or `timeout` or `io`.
+/// it returned as hex bytes of exactly two digits separated by spaces, or
+/// `timeout` or `io`.
 /// Lines starting with `#` and empty lines are ignored.
 ///
 /// # Errors
@@ -143,7 +157,8 @@ pub fn parse_uart_replay(text: &str) -> Result<Vec<hal::UartReply>, (usize, &'st
             "timeout" => hal::UartReply::Timeout,
             "io" => hal::UartReply::Io,
             _ => {
-                let bytes = hex_bytes(line).ok_or((n, "not hex bytes, `timeout` or `io`"))?;
+                let bytes = hex_bytes(line, HexToken::TwoDigits)
+                    .ok_or((n, "not hex bytes, `timeout` or `io`"))?;
                 if bytes.len() > wasmicon_port::UART_MAX_READ {
                     return Err((n, "more than 32 bytes"));
                 }
@@ -467,15 +482,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replay_bytes_are_two_hex_digits_each() {
-        assert_eq!(hex_bytes("67 54 C0"), Some(vec![0x67, 0x54, 0xc0]));
-        for bad in ["7", "+a", "0x12", "123", "zz"] {
-            assert_eq!(hex_bytes(bad), None, "{bad}");
+    fn uart_replay_bytes_are_two_hex_digits_each() {
+        let two = HexToken::TwoDigits;
+        assert_eq!(hex_bytes("67 54 C0", two), Some(vec![0x67, 0x54, 0xc0]));
+        for bad in ["7", "a", "+a", "0x12", "123", "00a", "zz"] {
+            assert_eq!(hex_bytes(bad, two), None, "{bad}");
         }
     }
 
     #[test]
-    fn i2c_and_uart_replays_read_the_same_lines() {
+    fn i2c_replay_bytes_are_what_from_str_radix_reads() {
+        let radix = HexToken::Radix;
+        assert_eq!(
+            hex_bytes("0 a +a 7F 00ff 67", radix),
+            Some(vec![0, 0x0a, 0x0a, 0x7f, 0xff, 0x67])
+        );
+        for bad in ["-1", "100", "0x12", "zz", "+", "a,b"] {
+            assert_eq!(hex_bytes(bad, radix), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn i2c_and_uart_replays_read_two_digit_lines_alike() {
         let text = "# comment\n\n  67 54 c0  \n";
         let path = std::env::temp_dir().join(format!("wasmicon-replay-{}.txt", std::process::id()));
         std::fs::write(&path, text).expect("writes the replay");
@@ -487,5 +515,12 @@ mod tests {
             [hal::UartReply::Bytes(b)] if b == &[0x67, 0x54, 0xc0]
         ));
         assert_eq!(parse_uart_replay("# x\n+a\n").err().map(|e| e.0), Some(2));
+        // The I2C replay reads one-digit and `+` bytes as it always did.
+        let path =
+            std::env::temp_dir().join(format!("wasmicon-replay-short-{}.txt", std::process::id()));
+        std::fs::write(&path, "0 a +a\n").expect("writes the replay");
+        let i2c = load_i2c_replay(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(i2c.expect("parses"), [vec![0, 0x0a, 0x0a]]);
     }
 }
