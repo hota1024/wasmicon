@@ -2287,6 +2287,21 @@ this manager (the owner, 2026-11-30; §4).
           `picotool info` reads them from the rp2040 and rp2350 ELFs, and they sit in
           the app descriptor of the esp32s3 and esp32c5 images. Not run on a board
           (the rp2040 `.boot_info` section is new there)
+    - [x] **The default variant is `notrace`** (the owner, 2026-12-04: Wasmicon puts
+          speed first; docs/decisions.md A-20). Every port's `default = []`; `fw install`
+          without `--variant` takes `notrace` (`notrace+jit` with `[runtime] jit`) and
+          names `--variant trace`; `deploy --monitor` and `monitor --board` refuse a
+          `notrace` build ID and an `--elf` without `_SEGGER_RTT` before flashing, and
+          stop at a `trace=off` identity line, each naming `fw install --variant trace` /
+          `fw flash` or `--features trace`. CI lints and builds the default and
+          `--features trace` on every port job. The default build's native stack: S3
+          25,120 -> 25,144 B, C5 19,676 -> 19,680 B (the RTT buffers were in `dram2`),
+          above the 17,000 B floor. Tested with the CLI's tests only; **not run on a
+          board**
+    - [ ] Hardware: on each board, `deploy --monitor` against a `notrace` firmware (the
+          refusal before flashing on an ESP board, the stop at the identity line on a
+          Pico), and `deploy` without `--monitor` plus `monitor --console` showing the
+          guest `log` on a `notrace` build
 - [ ] (4) `check` / `deploy` read the axes and `Config` from the manifest (docs/firmware-manager.md
       §7); the `[firmware]` pin (§8-2, §8-5); the warning on flashing an older build over a
       newer config slot; `deploy` stops before writing a `[runtime] jit` app to a build

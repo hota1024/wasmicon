@@ -1,7 +1,9 @@
 #!/bin/sh
 # Reads how deep the native stack of a running ESP firmware has gone.
 #
-# The firmware must be built with `stack-stats`: it fills the unused stack
+# The firmware must be built with `stack-stats`, and with `trace` for the
+# deeper peak of the RTT trace (`--features trace,stack-stats`; the default
+# build has no trace, docs/decisions.md A-20). It fills the unused stack
 # with 0xA5A5A5A5 at boot (`ports/common/src/stack.rs`). This reads the stack
 # through the debug probe and reports the bytes from the lowest word that no
 # longer holds the pattern up to the top. Run it while the app runs (an app

@@ -52,5 +52,5 @@ With the trace on, the board writes out every call (to UART0 on the Pico, over
 RTT on the ESP32 boards), and the gray ramp alone is 2,048 `write-rect` calls:
 with the trace on UART0 at the earlier 115200 baud the picture took about 18 s
 to appear. UART0 runs at 921600 since 2026-11-23, which is about
-eight times faster to print. A firmware built without the trace (`--no-default-features`) draws it
+eight times faster to print. A firmware built without the trace (the default build, docs/decisions.md A-20) draws it
 faster; how long it takes was not measured (docs/verification-report.md §29).
