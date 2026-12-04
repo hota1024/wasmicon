@@ -64,6 +64,18 @@ pub const UART_GUEST_INDEX: u32 = 1;
 /// `invalid-argument` (wit/uart.wit).
 pub const UART_BAUD: core::ops::RangeInclusive<u32> = 1200..=1_000_000;
 
+/// The longest pause between two attempts of a waiting `uart.port.read`, in
+/// microseconds: a byte that arrives during it waits that much longer.
+pub const UART_MAX_PAUSE_US: u32 = 100;
+
+/// Returns the pause between two attempts of a `uart.port.read` waiting at
+/// `baud`: one 10-bit frame, the soonest the next byte can arrive, at most
+/// `UART_MAX_PAUSE_US`.
+#[must_use]
+pub fn uart_pause_us(baud: u32) -> u32 {
+    (10_000_000 / baud.max(1)).min(UART_MAX_PAUSE_US)
+}
+
 /// Most bytes one `uart.port.read` takes, so the trace carries every byte
 /// (docs/abi-spec.md §9) and a hardware trace replays on the host.
 pub const UART_MAX_READ: usize = 32;
@@ -285,7 +297,8 @@ pub trait Board {
     /// Takes exactly `buf.len()` bytes (1 to `UART_MAX_READ`) from the
     /// receive buffer if that many are there, without waiting
     /// (`UartTake`). The timeout loop is `Hal`'s: it calls this, then
-    /// `poll`, until the bytes are there or the deadline passes, so a port
+    /// `poll` and `sleep_us` for up to a frame (`uart_pause_us`), until the
+    /// bytes are there or the deadline passes, so a port
     /// only moves its receive path on here (returns DMA descriptors, reads
     /// the FIFO).
     ///
@@ -481,9 +494,10 @@ pub struct Hal<B: Board> {
     blobs: [BlobSlot; MAX_BLOBS],
     screens: [ScreenSlot; MAX_SCREENS],
     panels: [BusSlot; MAX_PANELS],
-    /// Whether the one `uart.port` (handle `UART_HANDLE`, always UART
-    /// `UART_GUEST_INDEX`) is open.
-    uart_open: bool,
+    /// The baud rate of the one `uart.port` (handle `UART_HANDLE`, always
+    /// UART `UART_GUEST_INDEX`) while it is open, for the pause between the
+    /// tries of a `read`; `None` while it is closed.
+    uart_baud: Option<u32>,
     /// The pins of the guest's UART from the config slot (`with_uart`).
     uart1: Option<UartPins>,
     /// The display entry of the config slot (docs/device-layer.md §5.2). Its
@@ -524,7 +538,7 @@ impl<B: Board> Hal<B> {
             blobs: [BlobSlot::default(); MAX_BLOBS],
             screens: [ScreenSlot::default(); MAX_SCREENS],
             panels: [BusSlot::default(); MAX_PANELS],
-            uart_open: false,
+            uart_baud: None,
             uart1: None,
             display: None,
             ili9341: None,
@@ -721,9 +735,8 @@ impl<B: Board> Hal<B> {
                 *slot = BusSlot::default();
             }
         }
-        if self.uart_open {
+        if self.uart_baud.take().is_some() {
             board.uart_close(UART_GUEST_INDEX);
-            self.uart_open = false;
         }
     }
 
@@ -731,7 +744,7 @@ impl<B: Board> Hal<B> {
     fn uart(&self, handle: u64) -> core::result::Result<u32, u32> {
         // The only valid handle is `UART_HANDLE`, the one slot.
         slot_of(handle, UART_HANDLE as usize)?;
-        if self.uart_open {
+        if self.uart_baud.is_some() {
             Ok(UART_GUEST_INDEX)
         } else {
             Err(ErrorCode::InvalidHandle.status())
@@ -745,7 +758,18 @@ impl<B: Board> Hal<B> {
     /// made once it has passed, so `timeout_ms = 0` takes bytes that are
     /// already buffered, and a read never gives up on bytes that arrived
     /// just before its deadline.
-    fn uart_read(&mut self, index: u32, len: usize, timeout_ms: u32) -> BoardResult<()> {
+    ///
+    /// Between two attempts the board moves its background work on (`poll`)
+    /// and sleeps `pause_us`, no further than the deadline: an attempt costs
+    /// the ESP32-P4 a cache invalidation over the whole descriptor list, and
+    /// no byte can arrive sooner than one frame after the last one.
+    fn uart_read(
+        &mut self,
+        index: u32,
+        len: usize,
+        timeout_ms: u32,
+        pause_us: u32,
+    ) -> BoardResult<()> {
         let deadline = self
             .board
             .now_us()
@@ -756,7 +780,15 @@ impl<B: Board> Hal<B> {
                 UartTake::Taken => return Ok(()),
                 UartTake::Never => return Err(ErrorCode::Timeout),
                 UartTake::Waiting if expired => return Err(ErrorCode::Timeout),
-                UartTake::Waiting => self.board.poll(),
+                UartTake::Waiting => {
+                    self.board.poll();
+                    let left = deadline.saturating_sub(self.board.now_us());
+                    let pause = u64::from(pause_us).min(left);
+                    if pause > 0 {
+                        // `pause` is at most `pause_us`, so it fits.
+                        self.board.sleep_us(pause as u32);
+                    }
+                }
             }
         }
     }
@@ -1771,7 +1803,7 @@ impl<B: Board> Resolver for Hal<B> {
                             || (self.uart1.is_none() && self.board.uart_needs_pins())
                         {
                             ErrorCode::Unsupported.status()
-                        } else if self.uart_open {
+                        } else if self.uart_baud.is_some() {
                             ErrorCode::Busy.status()
                         } else {
                             let config = UartConfig {
@@ -1781,7 +1813,7 @@ impl<B: Board> Resolver for Hal<B> {
                             };
                             match self.board.uart_open(index, self.uart1, config) {
                                 Ok(()) => {
-                                    self.uart_open = true;
+                                    self.uart_baud = Some(baud);
                                     put_u32(mem, args[4], UART_HANDLE)?;
                                     o.u32(UART_HANDLE);
                                     0
@@ -1843,7 +1875,8 @@ impl<B: Board> Resolver for Hal<B> {
                         // receive buffer, on a board as on the host replay.
                         guest_slice(mem, args[3], u64::from(cap))?;
                         guest_slice(mem, args[5], 4)?;
-                        match self.uart_read(index, n, timeout_ms) {
+                        let pause = uart_pause_us(self.uart_baud.unwrap_or(1));
+                        match self.uart_read(index, n, timeout_ms, pause) {
                             Ok(()) => {
                                 let dst = args[3] as u32 as usize;
                                 mem[dst..dst + n].copy_from_slice(&self.scratch[..n]);
@@ -1863,7 +1896,7 @@ impl<B: Board> Resolver for Hal<B> {
                 a.u64(args[0]);
                 if let Ok(index) = self.uart(args[0]) {
                     self.board.uart_close(index);
-                    self.uart_open = false;
+                    self.uart_baud = None;
                 }
             }
 

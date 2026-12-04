@@ -27,7 +27,8 @@ const IO: u64 = 6;
 const UNSUPPORTED: u64 = 7;
 
 /// A board whose UART receives what the test puts in `rx`, `arrive_after`
-/// polls after it is asked for. Its clock moves 1 ms per `poll`.
+/// polls after it is asked for. Its clock moves `poll_us` (1 ms if 0) per
+/// `poll`, and by the time slept if `sleep_moves_clock`.
 #[derive(Default)]
 struct UartBoard {
     trace: Vec<String>,
@@ -40,6 +41,10 @@ struct UartBoard {
     now: u64,
     polls: u32,
     takes: u32,
+    poll_us: u64,
+    sleep_moves_clock: bool,
+    /// Every `sleep_us` the board was asked for.
+    sleeps: Vec<u32>,
 }
 
 impl Board for UartBoard {
@@ -89,7 +94,12 @@ impl Board for UartBoard {
         self.now
     }
     fn sleep_ms(&mut self, _ms: u32) {}
-    fn sleep_us(&mut self, _us: u32) {}
+    fn sleep_us(&mut self, us: u32) {
+        self.sleeps.push(us);
+        if self.sleep_moves_clock {
+            self.now += u64::from(us);
+        }
+    }
     fn log(&mut self, _level: generated::log::Level, _message: &[u8]) {}
     fn trace(&mut self, line: &[u8]) {
         self.trace.push(String::from_utf8_lossy(line).into_owned());
@@ -141,7 +151,11 @@ impl Board for UartBoard {
 
     fn poll(&mut self) {
         self.polls += 1;
-        self.now += 1000;
+        self.now += if self.poll_us == 0 {
+            1000
+        } else {
+            self.poll_us
+        };
         if self.polls == self.arrive_at {
             self.rx.extend(self.pending.drain(..));
         }
@@ -385,9 +399,12 @@ fn read_waits_until_its_deadline_and_consumes_nothing_on_timeout() {
     assert_eq!((hal.board_mut().takes, hal.board_mut().polls), (1, 0));
 
     // 5 ms: polled until the clock passes the deadline, then one last try.
+    // Between tries it sleeps one frame (86 us at 115200 baud), except
+    // after the poll that reached the deadline.
     assert_eq!(read(&mut hal, &mut mem, 1, 4, 5, 4), TIMEOUT);
     assert_eq!(hal.board_mut().polls, 5);
     assert_eq!(hal.board_mut().takes, 1 + 6);
+    assert_eq!(hal.board_mut().sleeps, [86; 4]);
 
     // Nothing was consumed: the three bytes are still there.
     assert_eq!(read(&mut hal, &mut mem, 1, 3, 0, 3), 0);
@@ -399,6 +416,40 @@ fn read_waits_until_its_deadline_and_consumes_nothing_on_timeout() {
     b.arrive_at = b.polls + 3;
     assert_eq!(read(&mut hal, &mut mem, 1, 4, 100, 4), 0);
     assert_eq!(&mem[64..68], b"late");
+}
+
+#[test]
+fn read_sleeps_between_tries_but_not_past_its_deadline() {
+    use wasmicon_port::{UART_MAX_PAUSE_US, uart_pause_us};
+    // One 10-bit frame, at most 100 us.
+    assert_eq!(uart_pause_us(1200), UART_MAX_PAUSE_US);
+    assert_eq!(uart_pause_us(115_200), 86);
+    assert_eq!(uart_pause_us(1_000_000), 10);
+
+    let mut mem = [0u8; 256];
+    let mut hal = wired();
+    assert_eq!(open(&mut hal, &mut mem, [1, 1200, 0, 0]), 0);
+    let b = hal.board_mut();
+    b.poll_us = 30;
+    b.sleep_moves_clock = true;
+    // 1 ms: each round is a 30 us poll and a 100 us sleep; the eighth
+    // sleep stops at the deadline (60 us), and the try after it, at the
+    // deadline, is the last.
+    assert_eq!(read(&mut hal, &mut mem, 1, 1, 1, 1), TIMEOUT);
+    let b = hal.board_mut();
+    assert_eq!(b.sleeps, [100, 100, 100, 100, 100, 100, 100, 60]);
+    assert_eq!(b.now, 1000);
+    assert_eq!(b.takes, 9);
+
+    // A byte that arrives in the last round is taken by the try at the
+    // deadline.
+    let b = hal.board_mut();
+    b.now = 0;
+    b.sleeps.clear();
+    b.pending = b"x".to_vec();
+    b.arrive_at = b.polls + 8;
+    assert_eq!(read(&mut hal, &mut mem, 1, 1, 1, 1), 0);
+    assert_eq!(mem[64], b'x');
 }
 
 #[test]
