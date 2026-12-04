@@ -361,17 +361,10 @@ pub fn describe_buses(w: &Wiring) -> Option<String> {
 /// (`uart1=tx=17 rx=18`).
 #[must_use]
 pub fn describe_uart(u: roles::UartPins) -> String {
-    let only = Wiring {
-        uart1: Some(u),
-        ..Wiring::EMPTY
-    };
-    let mut line = [0u8; 256];
+    let mut line = [0u8; 32];
     let mut out = wasmicon_port::fmt::Buf::new(&mut line);
-    roles::describe(&Ok(only), &mut out);
-    let text = String::from_utf8_lossy(out.as_bytes()).into_owned();
-    text.strip_prefix("wasmicon: roles none ")
-        .unwrap_or(&text)
-        .to_string()
+    u.encode(&mut out);
+    format!("uart1={}", String::from_utf8_lossy(out.as_bytes()))
 }
 
 /// Describes the touch entry as the boot banner does (`tab5`,

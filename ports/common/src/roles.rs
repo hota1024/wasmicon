@@ -439,8 +439,9 @@ impl UartPins {
         [(UartSignal::Tx, self.tx), (UartSignal::Rx, self.rx)]
     }
 
-    /// Writes what follows `@uart1=`.
-    fn encode(&self, out: &mut Buf<'_>) {
+    /// Writes what follows `@uart1=` (`tx=17 rx=18`), which is also how the
+    /// boot banner and the CLI show the pins.
+    pub fn encode(&self, out: &mut Buf<'_>) {
         out.str("tx=");
         out.u32(self.tx);
         out.str(" rx=");
