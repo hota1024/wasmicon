@@ -3457,3 +3457,42 @@ What this does not say:
   provoked; the watchdog's recovery is untested on hardware.
 - The RP2350 (no debug probe here); its port builds only.
 
+## 74. The guest UART loopback on the RP2350 (2026-12-04)
+
+Question: does `apps/uart-loopback-rs` on the Pico 2 W give the same trace as the host's loopback
+mock, as on the ESP boards (§73)?
+
+Setup:
+
+- Board: the Pico 2 W, with a jumper from GP8 (UART1 TX, header pin 11) to GP9 (UART1 RX, pin 12).
+  A Raspberry Pi Debug Probe's UART reads UART0 (its TX to GP1, its RX to GP0, GND), where the
+  RP2350 port writes the trace. Its SWD side was not used: probe-rs 0.32 refuses the probe's
+  firmware (older than 2.2.0), so no core was halted during these runs.
+- Firmware: `ports/rp2350` default build (trace on UART0) at `7c11eca` (the stage-4 code is
+  unchanged since `aa11b54`), written with `picotool load -u -v -x -t elf`.
+- App: `apps/uart-loopback-rs` at `624a87e`, the same wasm as §73.
+- Run: `wasmicon deploy <app.wasm> --board rp2350 --port <Debug Probe UART> --monitor`, then
+  `wasmicon trace diff` against `wasmicon run --trace`.
+
+Results:
+
+| Board | Runs | `trace diff` against the host | `! dropped` |
+|---|---|---|---|
+| RP2350 (Pico 2 W) | 3 | match: 418 lines, every run | none |
+
+Every run logged `<baud> baud: match` at 9600, 115200, 921600 and 1000000. The 8 KiB overrun gave
+`io` once, the 1,024-byte transfers read back whole, and the read after the overrun was empty. So the
+DMA channel, paced by UART1's RX DREQ, writes every byte into the ring, the lap count of
+`Rx::observe` reports the overrun, and the restart leaves the ring empty.
+
+The first run gave `timeout` for every read and no overrun: a throwaway GPIO app driving GP8 and
+reading GP9 (and the reverse) read low throughout, while each pin with only its pull-up read high,
+so the jumper was not on GP8-GP9. After it was moved, the GPIO app read the driven levels and the
+three runs above followed.
+
+What this does not say:
+
+- Probe stops: no core halt while receiving (needs the Debug Probe firmware update), so whether the
+  RP2350's DMA keeps writing while the core is halted is not measured.
+- The external sender, as in §73.
+

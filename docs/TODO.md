@@ -829,9 +829,11 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
   - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
     - Implemented 2026-12-02 (`ports/rp2350/src/uart.rs`): UART1, DMA
       channel 11 into a 4 KiB ring in TRANS_COUNT mode `TRIGGER_SELF`, line errors from
-      `UARTRIS`. Builds; not verified on hardware. Left: the loopback trace with a GP8-GP9
-      jumper against the host's, the probe stops and the external sender of
-      docs/guest-uart-proposal.md §7, and whether UART1's RX DREQ asks for every byte
+      `UARTRIS`. The loopback trace with a GP8-GP9 jumper matches the host's at 9600 to
+      1000000 baud, so UART1's RX DREQ paces the ring byte by byte
+      (docs/verification-report.md §74). Left: the probe stops (the Debug Probe's firmware
+      must be 2.2.0 or later for probe-rs) and the external sender of
+      docs/guest-uart-proposal.md §7
   - [x] **UART pins on the ESP32-P4 (M5Stack Tab5)** (2026-12-02): GPIO6 / GPIO7, M5-Bus pins
     16 / 15 (`PC_TX` / `PC_RX`), in `apps/uart-loopback-rs/wasmicon.toml` (docs/abi-spec.md §8)
 
