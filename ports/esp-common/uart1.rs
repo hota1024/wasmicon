@@ -19,7 +19,9 @@
 //!   ring, the partly filled descriptor, UHCI and the RX FIFO), restarts the
 //!   ring and returns `io` once. Should the ring not start again (esp-hal
 //!   refused the transfer), every later `take` tries again and waits as on
-//!   a quiet line until it runs, so that loss stays reported once.
+//!   a quiet line until it runs; the `take` at which it runs again returns
+//!   `io` once more, since what arrived while it was stopped is lost and its
+//!   amount unknown.
 //! - Received bytes are taken only from the ring, never from the RX FIFO by
 //!   the CPU, the path docs/verification-report.md §72 rules out.
 
@@ -313,17 +315,25 @@ impl<C: Chip> Uart1<C> {
     /// # Errors
     /// `io` when bytes were lost since the last call: everything received up
     /// to then is discarded and the ring starts over, so the loss is reported
-    /// once.
+    /// once. A ring that did not start over reports `io` once more when it
+    /// finally does, for what it missed while stopped.
     pub fn take(&mut self, buf: &mut [u8], now_us: u64) -> BoardResult<UartTake> {
         let Uart1 { open, ring, .. } = self;
         let open = open.as_mut().ok_or(ErrorCode::InvalidHandle)?;
         if let Some(Rx::Stopped(_)) = open.rx {
             // The ring did not start again after a loss, which `io` already
-            // reported. Nothing is received while it is stopped, and the
-            // restart drops what the RX FIFO caught meanwhile, so a stopped
-            // ring reads as a quiet line: `io` on every call instead would
-            // report the one loss again and again.
+            // reported. Nothing reaches the ring while it is stopped: the
+            // restart drops whatever arrived meanwhile with UHCI and the RX
+            // FIFO, and clears the overflow it may have raised. So once the
+            // ring runs again, the gap is reported as one `io`, whether or
+            // not a byte came. While
+            // it stays stopped it reads as a quiet line: `io` at every try
+            // would report the one gap again and again.
             restart::<C>(&mut open.rx, ring);
+            return match open.rx {
+                Some(Rx::Running(_)) => Err(ErrorCode::Io),
+                _ => Ok(UartTake::Waiting),
+            };
         }
         let Some(Rx::Running(run)) = open.rx.as_mut() else {
             return Ok(UartTake::Waiting);
