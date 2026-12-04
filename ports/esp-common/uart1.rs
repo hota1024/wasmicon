@@ -36,7 +36,6 @@ use esp_hal::uart::{
     Config as HalUartConfig, DataBits, Parity as HalParity, StopBits as HalStopBits, Uart,
 };
 use esp_hal::Blocking;
-use wasmicon_core::generated::gpio::PinMode;
 use wasmicon_core::generated::uart::{Parity, StopBits};
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_port::roles::UartPins;
@@ -421,12 +420,13 @@ impl From<ErrorCode> for OpenError {
     }
 }
 
-/// Returns the UART's pins to input with no pull (docs/abi-spec.md §5.2).
-/// Dropping the driver only disconnects the signals.
+/// Returns the UART's pins to input with no pull (docs/abi-spec.md §5.2)
+/// through `Board::gpio_release`, as any released pin. Dropping the driver
+/// only disconnects the signals.
 pub fn release<B: Board + ?Sized>(board: &mut B, pins: Option<UartPins>) {
     if let Some(pins) = pins {
-        let _ = board.gpio_configure(pins.tx, PinMode::Input);
-        let _ = board.gpio_configure(pins.rx, PinMode::Input);
+        board.gpio_release(pins.tx);
+        board.gpio_release(pins.rx);
     }
 }
 

@@ -1049,12 +1049,11 @@ impl<S: Serial> Board for Pico2Board<S> {
             return;
         }
         if let Some(u) = self.uart.take() {
-            // Back to input with no pulls, as in gpio_release (FUNCSEL
-            // returns to SIO as well; docs/abi-spec.md §5.2).
+            // Back to input with no pulls, FUNCSEL to SIO
+            // (docs/abi-spec.md §5.2).
             let pins = u.close();
-            for n in [pins.tx, pins.rx] {
-                let _ = self.gpio_configure(n, PinMode::Input);
-            }
+            self.gpio_release(pins.tx);
+            self.gpio_release(pins.rx);
         }
     }
 
