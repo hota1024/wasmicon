@@ -7,7 +7,7 @@
 //!   wit/uart.wit promises: 4096 bytes, or 32 bursts separated by an idle line.
 //! - `StallWatch` decides when the ESP32-P4's ring has stalled: the DMA says it
 //!   finished a descriptor, and no new byte becomes visible to the port within
-//!   `STALL_US` (docs/verification-report.md §72).
+//!   `STALL_US`. Only the P4 needs it (docs/verification-report.md §72).
 
 /// Bytes per DMA descriptor. UHCI closes a descriptor at this length
 /// (`chunk_limit`) or when the line goes idle.
@@ -31,13 +31,12 @@ const _: () = assert!(RING_CHUNK <= 4095);
 ///
 /// The DMA writes a descriptor back before it raises its done status, so in a
 /// working ring the bytes are visible at the first poll after the status, and
-/// any bound well above a poll interval works. 30 ms is the bound the stage-0
-/// spike used to find the stalls (docs/verification-report.md §72). It stays
-/// below the 44 ms a 4 KiB ring lasts at 921600 baud, so the watchdog fires
-/// before the bytes behind the stalled descriptor overrun the ring, and above
-/// the longest probe-rs polling stop measured on the P4 (13.6 ms): a halt
-/// between two polls only delays the check, since the clock starts at a poll
-/// that saw the mismatch, not at the last byte.
+/// any bound well above a poll interval works. 30 ms stays below the 44 ms a
+/// 4 KiB ring lasts at 921600 baud, so the watchdog fires before the bytes
+/// behind the stalled descriptor overrun the ring, and above the probe-rs
+/// polling stops on the P4 (docs/verification-report.md §72): a halt between
+/// two polls only delays the check, since the clock starts at a poll that saw
+/// the mismatch, not at the last byte.
 pub const STALL_US: u64 = 30_000;
 
 /// Watches the ESP32-P4's receive ring for a stall: a descriptor the DMA has

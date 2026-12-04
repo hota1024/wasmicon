@@ -220,7 +220,7 @@ impl<S: Serial> EspBoard<S> {
 pub struct UartChip;
 
 impl crate::uart1::Chip for UartChip {
-    // No stall was seen here (docs/verification-report.md §72).
+    // The watchdog is for the P4 (docs/verification-report.md §72).
     const WATCH_STALL: bool = false;
 
     fn sync_uart1() {

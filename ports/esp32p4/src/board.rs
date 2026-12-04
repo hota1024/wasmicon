@@ -292,7 +292,7 @@ impl<S: Serial> EspBoard<S> {
 pub struct UartChip;
 
 impl crate::uart1::Chip for UartChip {
-    // The ring stalled here under probe polling (docs/verification-report.md §72).
+    // `StallWatch` covers the ring stall of docs/verification-report.md §72.
     const WATCH_STALL: bool = true;
 
     fn sync_uart1() {

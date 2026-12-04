@@ -11,8 +11,8 @@
 //!   `Ring` (a `DmaRxStreamBuf` of `RING_DESCS` descriptors of `RING_CHUNK`
 //!   bytes). A descriptor closes when full or when the line goes idle. No
 //!   interrupt: the port looks at the ring and the status bits in `take`,
-//!   which `Hal` calls at every `read` attempt. The GDMA keeps writing while a
-//!   probe halts the core (docs/verification-report.md §72).
+//!   which `Hal` calls at every `read` attempt. The ring relies on the GDMA
+//!   writing on while a probe halts the core (docs/verification-report.md §72).
 //! - Loss: an RX FIFO overflow, a parity or framing error (UART1 raw status),
 //!   the DMA running out of descriptors (GDMA raw status) or, on the P4, a
 //!   stalled ring (`StallWatch`). The next `take` discards everything (the
@@ -21,8 +21,7 @@
 //!   refused the transfer), every later `take` tries again and waits as on
 //!   a quiet line until it runs, so that loss stays reported once.
 //! - Received bytes are taken only from the ring, never from the RX FIFO by
-//!   the CPU: on the S3 that path returned stale bytes
-//!   (docs/verification-report.md §72).
+//!   the CPU, the path docs/verification-report.md §72 rules out.
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -46,8 +45,8 @@ use wasmicon_port::{Board, BoardResult, UartConfig, UartTake, UART_GUEST_INDEX};
 
 /// What differs per chip: register paths of the PACs and the P4's cache.
 pub trait Chip {
-    /// Whether the ring needs the stall watchdog. Only the ESP32-P4's ring
-    /// stalled (docs/verification-report.md §72).
+    /// Whether the ring needs the stall watchdog (`StallWatch`, on the P4
+    /// only; docs/verification-report.md §72).
     const WATCH_STALL: bool;
 
     /// Latches UART1's configuration registers, on a chip whose UART takes
