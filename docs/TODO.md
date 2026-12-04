@@ -829,7 +829,18 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     descriptors and the shorter idle threshold: the loopback app again on the three boards (a
     threshold that fired between back-to-back bytes would run the 1,024-byte transfer out of
     descriptors, `io`), and the visibility bound on hardware (a 1-byte reply to `read(1, 100)`
-    at 1200 and 9600 baud must not be `timeout`). Known limit
+    at 1200 and 9600 baud must not be `timeout`). Next to test on the P4 (unverified hypothesis,
+    docs/verification-report.md §72): the stall is false sharing of descriptors. esp-hal's
+    `DmaRxStreamBufView::consume` invalidates the whole descriptor array, edits the descriptor it
+    returns to the DMA and writes the whole array back. Descriptors are 12 bytes, so five share a
+    64-byte cache line; a descriptor the DMA closes between that invalidate and write-back (a
+    probe halt there stretches the window) gets its owner bit and length overwritten with the
+    stale "DMA owns it" copy, so its bytes never become visible and the ring stalls. Fits that
+    only the P4 (cached internal RAM) stalls and only under probe polling. Test: count stalls with
+    a continuous stream at 921600 under polling, as in §72, then again with the write-back
+    limited to the edited descriptor's line or with one descriptor per cache line. The 32-byte
+    descriptors close four times as often as the 128-byte ones did, so if the hypothesis holds
+    the stall rate may rise; the ring layout stays as it is until this is measured. Known limit
     of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
     `io`, until more bytes arrive, if a descriptor before it became visible at the same poll
   - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
