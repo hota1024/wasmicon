@@ -9,7 +9,10 @@
 //!   byte is in the FIFO, `flush` when the shifter is idle.
 //! - Receive: UHCI0 moves bytes from the RX FIFO through GDMA channel 0 into
 //!   `Ring` (a `DmaRxStreamBuf` of `RING_DESCS` descriptors of `RING_CHUNK`
-//!   bytes). A descriptor closes when full or when the line goes idle. No
+//!   bytes). A descriptor closes when full or when the line has been idle
+//!   for `uart_rx::rx_idle_bits`; only then are its bytes visible, which
+//!   bounds how late `read` sees a byte (both bounds are derived in
+//!   `uart_rx`; they are the same on the three chips). No
 //!   interrupt: the port looks at the ring and the status bits in `take`,
 //!   which `Hal` calls at every `read` attempt. The ring relies on the GDMA
 //!   writing on while a probe halts the core (docs/verification-report.md §72).
@@ -41,7 +44,7 @@ use esp_hal::Blocking;
 use wasmicon_core::generated::uart::{Parity, StopBits};
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_port::roles::UartPins;
-use wasmicon_port::uart_rx::{StallWatch, RING_CHUNK, RING_DESCS, RING_LEN};
+use wasmicon_port::uart_rx::{rx_idle_bits, StallWatch, RING_CHUNK, RING_DESCS, RING_LEN};
 use wasmicon_port::{Board, BoardResult, UartConfig, UartTake};
 
 /// What differs per chip: register paths of the PACs and the P4's cache.
@@ -158,7 +161,7 @@ impl<C: Chip> Uart1<C> {
     pub fn new(mem: &'static mut MaybeUninit<Ring>) -> Self {
         let addr = mem.as_ptr() as usize;
         // The memory may be uninitialized (`.dram2_uninit`): zero all of it,
-        // in place, not through a 4.6 KiB value on the stack
+        // in place, not through a 5.6 KiB value on the stack
         // (docs/decisions.md A-17).
         // SAFETY: `mem` is valid for writes of one `Ring`. All zeros is a
         // valid `Ring`: the buffer is bytes, and a descriptor is a `u32` of
@@ -178,7 +181,7 @@ impl<C: Chip> Uart1<C> {
         // its 64-byte alignment. So no line holds anything but this ring's
         // descriptors, and a cache invalidation over them corrupts nothing
         // else. `DmaAlignedMut::new` would refuse it on the P4 only because
-        // 33 descriptors are not a multiple of 64 bytes long.
+        // `RING_DESCS` descriptors are not a multiple of 64 bytes long.
         let desc = unsafe { DmaAlignedMut::new_unchecked(&mut ring.desc[..]) };
         let ring = buf.and_then(|buf| DmaRxStreamBuf::new(desc, buf).ok());
         Uart1 {
@@ -248,13 +251,24 @@ impl<C: Chip> Uart1<C> {
         // it end, then drop what it left, so the first `read` sees nothing.
         Delay::new().delay_micros(2 * 12 * 1_000_000 / config.baud + 1);
         reset_rx::<C>();
+        // The idle time after which UHCI closes a descriptor, so that a
+        // reply shorter than a descriptor becomes visible within a few ms
+        // rather than the reset value's 256 bit times (213 ms at 1200 baud).
+        let idle = rx_idle_bits(config.baud);
+        // SAFETY: `rx_idle_bits` returns at most 256, which fits the 10-bit
+        // `RX_IDLE_THRHD` field.
+        UART1::regs()
+            .idle_conf()
+            .modify(|_, w| unsafe { w.rx_idle_thrhd().bits(idle) });
+        C::sync_uart1();
         let mut uhci = Uhci::new(uart, uhci0, channel);
         // Both cannot fail: the chunk limit is below 4096, and the second
         // only sets two bits.
         let _ =
             uhci.apply_rx_config(&uhci::RxConfig::default().with_chunk_limit(RING_CHUNK as u16));
         // In esp-hal this is the configuration of the UHCI receive decoder: a
-        // descriptor closes on an idle line or at the chunk limit.
+        // descriptor closes on an idle line (`RX_IDLE_THRHD` above) or at the
+        // chunk limit.
         let _ = uhci.apply_tx_config(
             &uhci::TxConfig::default()
                 .with_idle_eof(true)

@@ -4,8 +4,35 @@
 //! starts it over. A watchdog that tripped on an idle line would turn every
 //! honest `timeout` of `uart.port.read` into `io`
 //! (docs/guest-uart-proposal.md §5.7).
+//!
+//! Also locks in the ESP ring's idle threshold (`rx_idle_bits`): a threshold
+//! at or below one frame would close a descriptor between back-to-back
+//! bytes, and a long one would hide a short reply from a `read` that waits
+//! less than it (docs/decisions.md D-10).
 
-use wasmicon_port::uart_rx::{STALL_US, StallWatch};
+use wasmicon_port::uart_rx::{
+    RX_IDLE_MAX_BITS, RX_IDLE_MIN_BITS, STALL_US, StallWatch, rx_idle_bits,
+};
+
+#[test]
+fn the_idle_threshold_is_about_2_ms_within_its_bounds() {
+    assert_eq!(rx_idle_bits(1200), 24);
+    assert_eq!(rx_idle_bits(9600), 24);
+    assert_eq!(rx_idle_bits(115_200), 230);
+    assert_eq!(rx_idle_bits(921_600), 256);
+    assert_eq!(rx_idle_bits(1_000_000), 256);
+    for baud in [
+        1200, 2400, 4800, 9600, 19_200, 57_600, 115_200, 230_400, 1_000_000,
+    ] {
+        let bits = rx_idle_bits(baud);
+        // More than one 12-bit frame, inside the 10-bit field.
+        assert!((RX_IDLE_MIN_BITS..=RX_IDLE_MAX_BITS).contains(&bits));
+        // The last byte of a burst is visible within max(24 bit times, 2 ms)
+        // after its stop bit.
+        let us = u64::from(bits) * 1_000_000 / u64::from(baud);
+        assert!(us <= 2_000 || bits == RX_IDLE_MIN_BITS, "{baud}: {us} us");
+    }
+}
 
 #[test]
 fn an_idle_line_never_trips_it() {

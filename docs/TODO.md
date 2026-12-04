@@ -815,7 +815,9 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     verified on hardware
   - [ ] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
     §5.7). Implemented 2026-12-02 (`ports/esp-common/uart1.rs`:
-    UART1 through UHCI0 and GDMA channel 0 into a ring of 33 descriptors of 128 bytes, in
+    UART1 through UHCI0 and GDMA channel 0 into a ring of 130 descriptors of 32 bytes (33 of
+    128 until the review of PR #37, which also lowered the UHCI idle threshold to about 2 ms so
+    that a short reply is readable within 20 ms at 1200 baud; docs/abi-spec.md §7), in
     `dram2` on the S3 and C5 and in `.bss` on the P4; loss on an RX FIFO overflow, a parity or
     framing error, the DMA out of descriptors, and on the P4 the stall watchdog of
     `uart_rx::StallWatch`), `Interfaces::uart` on in every ESP profile; the identity line
@@ -823,7 +825,11 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     host's on the S3, C5 and P4 at 9600 to 1000000 baud with probe-rs polling RTT
     (docs/verification-report.md §73). Left: the probe-stop runs (a) with UART0 and (c) with an
     attach mid-transfer, and the external sender of docs/guest-uart-proposal.md §7, which is also
-    the only way to provoke the P4 ring stall the watchdog handles. Known limit
+    the only way to provoke the P4 ring stall the watchdog handles. Also left after the 32-byte
+    descriptors and the shorter idle threshold: the loopback app again on the three boards (a
+    threshold that fired between back-to-back bytes would run the 1,024-byte transfer out of
+    descriptors, `io`), and the visibility bound on hardware (a 1-byte reply to `read(1, 100)`
+    at 1200 and 9600 baud must not be `timeout`). Known limit
     of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
     `io`, until more bytes arrive, if a descriptor before it became visible at the same poll
   - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`

@@ -365,7 +365,7 @@ fn paint_stack() {
     unsafe { wasmicon_port::stack::paint_unused(core::ptr::addr_of!(__stack_chk_guard)) };
 }
 
-/// The guest UART's receive ring (`uart1::Ring`, 4.6 KiB), in internal RAM
+/// The guest UART's receive ring (`uart1::Ring`, 5.6 KiB), in internal RAM
 /// like the other statics: this chip has no `dram2` (docs/decisions.md A-17
 /// is about the S3 and C5). The internal RAM is cached, so the ring is
 /// 64-byte aligned and `uart1::Uart1::new` writes it back once.

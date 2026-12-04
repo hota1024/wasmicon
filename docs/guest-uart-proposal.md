@@ -329,6 +329,12 @@ One path for every board, with no interrupt handler:
   `uart` call and while a `read` waits; `pop` returns consumed descriptors to the DMA. No
   interrupt is needed, which is the only option on the P4 and matches the S3 / C5 ports, which
   have none either.
+  The port as built uses 130 descriptors of 32 bytes, and sets UART1's `RX_IDLE_THRHD` (the
+  idle time that ends a UHCI frame, 256 bit times at reset) to about 2 ms, at least 24 bit times
+  (`uart_rx::rx_idle_bits`). A byte is readable only once its descriptor closes, so with 128-byte
+  descriptors and the reset threshold a 1-byte reply at 1200 baud became readable 213 ms after
+  its stop bit and a stream byte up to 127 frames late; now 20 ms and 31 frames
+  (docs/abi-spec.md §7).
 - **RP2350**: one DMA channel from UART1's data register into a 4 KiB ring aligned to 4 KiB
   (`RING_SIZE` = 12 on the write address), `TRANS_COUNT` in mode 0 with the 28-bit count, re-armed
   by the port before it runs out (about 48 minutes at 921600 baud). The bytes written so far are
