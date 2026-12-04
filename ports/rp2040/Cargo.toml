@@ -10,8 +10,9 @@ edition = "2024"
 rust-version = "1.85"
 
 [features]
-# Build that writes the trace. On by default.
-default = ["trace"]
+# Build that writes the trace to UART0. Off by default: the default build runs
+# faster and is the release's `notrace` variant (docs/decisions.md A-20).
+default = []
 trace = []
 # The JIT tier (docs/decisions.md A-14). Off by default: without it the
 # compiler and executor are left out, and an app that asks for the JIT runs

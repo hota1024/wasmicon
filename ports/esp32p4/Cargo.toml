@@ -16,11 +16,12 @@ edition = "2021"
 rust-version = "1.95"
 
 [features]
-# Build that writes the trace. On by default. The trace goes to RTT through
-# the chip's USB-Serial-JTAG, read with probe-rs (`wasmicon monitor --board`,
-# `deploy --monitor`); the log stays on UART0 and the firmware's own lines go
-# to both (docs/decisions.md A-16).
-default = ["trace"]
+# Build that writes the trace. Off by default: the default build runs faster
+# and is the release's `notrace` variant (docs/decisions.md A-20). The trace
+# goes to RTT through the chip's USB-Serial-JTAG, read with probe-rs
+# (`wasmicon monitor --board`, `deploy --monitor`); the log stays on UART0
+# and the firmware's own lines go to both (docs/decisions.md A-16).
+default = []
 trace = ["dep:rtt-target"]
 # With `trace`: the trace goes to UART0 instead of RTT, as before
 # docs/decisions.md A-16, for a board read through a USB-serial adapter
