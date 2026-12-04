@@ -328,13 +328,23 @@ impl<C: Chip> Uart1<C> {
         let Some(Rx::Running(run)) = open.rx.as_mut() else {
             return Ok(UartTake::Waiting);
         };
-        let uart_lost = take_uart_errors();
-        // The ring before the DMA status: a descriptor that finishes between
-        // the two reads raises the status now and shows in the ring at the
-        // next call, which stops the watchdog's clock. The other order would
-        // count it as visible now and as hidden at the next call.
+        // In this order: the ring, the DMA status, the UART's errors.
+        // - The ring before the DMA status: a descriptor that finishes
+        //   between the two reads raises the status now and shows in the
+        //   ring at the next call, which stops the watchdog's clock. The
+        //   other order would count it as visible now and as hidden at the
+        //   next call.
+        // - The ring before the UART's errors: a byte counted in `available`
+        //   went through the RX FIFO, and raised its parity, framing or
+        //   overflow error there, before the DMA closed its descriptor, so
+        //   the error of any byte handed out below is in the status by the
+        //   time it is read. The other order would hand out the bytes of a
+        //   descriptor that closed between the two reads as good data, and
+        //   report their error one `take` late (the RP2350 port reads its
+        //   count before `UARTRIS` for the same reason).
         let available = run.transfer.available_bytes();
         let (dma_stopped, dma_done) = C::dma_rx_status();
+        let uart_lost = take_uart_errors();
         let stalled = C::WATCH_STALL
             && run
                 .watch
