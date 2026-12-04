@@ -48,6 +48,15 @@ impl Variant {
         },
     ];
 
+    /// The variant `fw install` takes when none is named: no trace, which
+    /// runs faster (docs/decisions.md A-20), with the JIT for a project
+    /// that asks for it (`[runtime] jit`, docs/TODO.md §8-11). The same as
+    /// a port built with its default features.
+    #[must_use]
+    pub fn default_for(jit: bool) -> Variant {
+        Variant { trace: false, jit }
+    }
+
     /// `trace`, `trace+jit`, `notrace` or `notrace+jit`: the form in build
     /// IDs and in the firmware's `WASMICON_ID`.
     #[must_use]
@@ -95,6 +104,47 @@ pub fn port_of(p: &Profile) -> (&'static str, Option<&'static str>) {
         "esp32p4-psram" => ("esp32p4", Some("psram")),
         name => (name, None),
     }
+}
+
+/// The command that builds `board`'s firmware with the port features
+/// `features`, from the repository root. A profile that is a firmware
+/// variant adds the port's feature for it after them (`esp32s3-psram` is
+/// `ports/esp32s3` with `psram`). The ESP32-S3 builds through its wrapper
+/// (docs/decisions.md P-10).
+#[must_use]
+pub fn build_command(board: &Profile, features: &[&str]) -> String {
+    let (dir, variant) = port_of(board);
+    let mut all: Vec<&str> = features.to_vec();
+    all.extend(variant);
+    let features = if all.is_empty() {
+        String::new()
+    } else {
+        format!(" --features {}", all.join(","))
+    };
+    if dir == "esp32s3" {
+        format!("sh ports/esp32s3/build.sh build --release{features}")
+    } else {
+        format!("cd ports/{dir} && cargo build --release{features}")
+    }
+}
+
+/// What to do about a firmware that sends no trace, for a command that
+/// needs one (`deploy --monitor`, `monitor --board`): install and flash the
+/// release's `trace` variant, or build the port with `trace`. The default
+/// build has no trace (docs/decisions.md A-20). `version` is the release to
+/// name, when known; `jit` keeps the JIT tier the firmware had.
+#[must_use]
+pub fn trace_fix(board: &Profile, version: Option<&str>, jit: bool) -> String {
+    let v = Variant { trace: true, jit }.name();
+    let version = version.unwrap_or("<version>");
+    let features: &[&str] = if jit { &["trace", "jit"] } else { &["trace"] };
+    format!(
+        "install and flash a trace build: `wasmicon fw install {version} --board {b} --variant {v}`,\n  \
+         then `wasmicon fw flash {version}/{b}/{v}`; or build the port with `trace`:\n  \
+         `{cmd}`",
+        b = board.name,
+        cmd = build_command(board, features)
+    )
 }
 
 /// The profiles that have a firmware (every one but the host mock).
@@ -396,11 +446,14 @@ pub struct Installed {
 /// When `id` is not a build ID, the build is not installed, or its file
 /// differs from the manifest.
 pub fn installed_build(id: &str) -> Result<Installed> {
-    let (version, p, _) = parse_id(id)?;
+    let (version, p, variant) = parse_id(id)?;
+    // `--variant` always: without it `fw install` takes the default
+    // variant, which may not be this one.
     let not_installed = || {
         format!(
-            "{id} is not installed; run `wasmicon fw install {version} --board {}`",
-            p.name
+            "{id} is not installed; run `wasmicon fw install {version} --board {} --variant {}`",
+            p.name,
+            variant.name()
         )
     };
     let m = store::manifest(&version)?.with_context(not_installed)?;
