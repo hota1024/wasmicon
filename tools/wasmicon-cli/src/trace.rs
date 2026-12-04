@@ -327,6 +327,25 @@ fn read(path: &Path) -> Result<Trace> {
     Ok(t)
 }
 
+/// The result line that follows each call line `is_call` picks, in trace
+/// order (docs/abi-spec.md §9: a call line, then its result). The line
+/// after a call is its result whatever it holds, so it is never itself
+/// taken as a call; a call on the last line has no result and ends the list.
+fn call_results<'a>(
+    t: &'a Trace,
+    is_call: impl Fn(&[u8]) -> bool + 'a,
+) -> impl Iterator<Item = &'a [u8]> + 'a {
+    let mut lines = t.lines.iter();
+    core::iter::from_fn(move || {
+        loop {
+            let line = lines.next()?;
+            if is_call(line) {
+                return lines.next().map(Vec::as_slice);
+            }
+        }
+    })
+}
+
 /// Extracts the bytes received by each I2C read, in trace order.
 ///
 /// Picks the `data=0x...` of the result line that follows each `i2c.read` /
@@ -340,15 +359,12 @@ fn read(path: &Path) -> Result<Trace> {
 /// bytes are not in the trace).
 pub fn i2c_reads(t: &Trace) -> Result<Vec<Vec<u8>>> {
     let mut out = Vec::new();
-    let mut lines = t.lines.iter();
-    while let Some(line) = lines.next() {
-        let is_read = line.starts_with(b"> wasmicon:hal/i2c@")
+    let is_read = |line: &[u8]| {
+        line.starts_with(b"> wasmicon:hal/i2c@")
             && (contains(line, b"/[method]bus.read(")
-                || contains(line, b"/[method]bus.write-read("));
-        if !is_read {
-            continue;
-        }
-        let Some(result) = lines.next() else { break };
+                || contains(line, b"/[method]bus.write-read("))
+    };
+    for result in call_results(t, is_read) {
         if !result.starts_with(b"< 0 ") {
             continue;
         }
@@ -382,14 +398,10 @@ pub fn i2c_reads(t: &Trace) -> Result<Vec<Vec<u8>>> {
 /// points, 32 bytes, so a CRC-folded result means the trace is broken.
 pub fn touch_reads(t: &Trace) -> Result<Vec<Vec<(u16, u16)>>> {
     let mut out = Vec::new();
-    let mut lines = t.lines.iter();
-    while let Some(line) = lines.next() {
-        let is_read = line.starts_with(b"> wasmicon:device/touch@")
-            && contains(line, b"/[method]panel.read(");
-        if !is_read {
-            continue;
-        }
-        let Some(result) = lines.next() else { break };
+    let is_read = |line: &[u8]| {
+        line.starts_with(b"> wasmicon:device/touch@") && contains(line, b"/[method]panel.read(")
+    };
+    for result in call_results(t, is_read) {
         if !result.starts_with(b"< 0 ") {
             continue;
         }
@@ -432,14 +444,10 @@ pub fn uart_reads(t: &Trace) -> Result<Vec<UartReply>> {
     );
     let io = format!("< {}", wasmicon_core::generated::ErrorCode::Io.status());
     let mut out = Vec::new();
-    let mut lines = t.lines.iter();
-    while let Some(line) = lines.next() {
-        let is_read =
-            line.starts_with(b"> wasmicon:hal/uart@") && contains(line, b"/[method]port.read(");
-        if !is_read {
-            continue;
-        }
-        let Some(result) = lines.next() else { break };
+    let is_read = |line: &[u8]| {
+        line.starts_with(b"> wasmicon:hal/uart@") && contains(line, b"/[method]port.read(")
+    };
+    for result in call_results(t, is_read) {
         if result == timeout.as_bytes() {
             out.push(UartReply::Timeout);
             continue;
