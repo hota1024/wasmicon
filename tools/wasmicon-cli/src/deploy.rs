@@ -368,7 +368,14 @@ pub fn run(opts: &Options) -> Result<bool> {
                 "deploy --monitor checks the boot log for it"
             }
         );
-        println!("       build one: {}", jit_build_command(plan.board));
+        println!(
+            "       build one: {}",
+            if opts.monitor && !opts.no_run {
+                jit_trace_build_command(plan.board)
+            } else {
+                jit_build_command(plan.board)
+            }
+        );
     }
 
     let mode = Mode::of(opts, plan.slot.flasher);
@@ -445,6 +452,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                 out: opts.out.clone(),
                 idle: opts.idle,
                 timeout: opts.timeout,
+                stop_without_trace: true,
             },
         );
         if taken.is_err() {
@@ -475,6 +483,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                 out: opts.out.clone(),
                 idle: opts.idle,
                 timeout: opts.timeout,
+                stop_without_trace: true,
             },
         );
         if taken.is_err() {
@@ -504,6 +513,11 @@ pub fn run(opts: &Options) -> Result<bool> {
             println!("    wasmicon monitor -o app.log   # then reset the board");
         }
         println!("  next time, deploy --monitor does both in one step");
+        // The default build has no trace (docs/decisions.md A-20); the app
+        // runs on it all the same, so this is only said.
+        println!(
+            "  both need a firmware built with the trace (`wasmicon fw install` with `--variant trace`)"
+        );
         return Ok(true);
     };
 
@@ -516,6 +530,7 @@ pub fn run(opts: &Options) -> Result<bool> {
             out: opts.out.clone(),
             idle: opts.idle,
             timeout: opts.timeout,
+            stop_without_trace: true,
         },
     )?;
     // Only a Pico board gets here: an ESP32 board shares its port (RTT or
@@ -538,7 +553,7 @@ pub fn judge_capture(plan: &Plan, stats: &monitor::Stats, source: monitor::Sourc
             "  the app asks for the JIT, but the firmware on {} has none, so it ran interpreted.\n  \
              Build and flash a firmware with the tier, then deploy again:\n    {}",
             plan.board.name,
-            jit_build_command(plan.board)
+            jit_trace_build_command(plan.board)
         );
         return Ok(false);
     }
@@ -546,21 +561,17 @@ pub fn judge_capture(plan: &Plan, stats: &monitor::Stats, source: monitor::Sourc
 }
 
 /// The command that builds a firmware with the JIT tier for `board`, from
-/// the repository root. A profile that is a firmware variant names the
-/// port's feature for it (`esp32s3-psram` is `ports/esp32s3` with `psram`).
+/// the repository root (`fw::build_command`).
 #[must_use]
 pub fn jit_build_command(board: &Profile) -> String {
-    let (dir, variant) = crate::fw::port_of(board);
-    let features = match variant {
-        Some(v) => format!("jit,{v}"),
-        None => "jit".to_string(),
-    };
-    // The ESP32-S3 builds through its wrapper (docs/decisions.md P-10).
-    if dir == "esp32s3" {
-        format!("sh ports/esp32s3/build.sh build --release --features {features}")
-    } else {
-        format!("cd ports/{dir} && cargo build --release --features {features}")
-    }
+    crate::fw::build_command(board, &["jit"])
+}
+
+/// `jit_build_command` with the trace too, for what `deploy --monitor`
+/// prints: the default build has none (docs/decisions.md A-20).
+#[must_use]
+pub fn jit_trace_build_command(board: &Profile) -> String {
+    crate::fw::build_command(board, &["trace", "jit"])
 }
 
 /// Prints what is about to be written. The byte counts are what reaches
