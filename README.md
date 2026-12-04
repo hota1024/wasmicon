@@ -124,13 +124,17 @@ sh bindings/c/build.sh apps/blink-c/build/blink_c.wasm apps/blink-c/src/main.c
 (cd apps && cargo test --target "$(rustc -vV | sed -n 's/^host: //p')")
 
 # Firmware for the boards. It contains no app (no need to build apps/ first).
-# Apps are flashed separately; see "Flash an app to the slot" below
+# Apps are flashed separately; see "Flash an app to the slot" below.
+# The default build sends no trace, which makes it faster (docs/decisions.md A-20).
+# To capture and compare traces (deploy --monitor, trace diff), add --features trace
 (cd ports/rp2040 && cargo build --release)
 (cd ports/rp2350 && cargo build --release)
+(cd ports/rp2350 && cargo build --release --features trace)   # the trace on UART0
 sh ports/esp32s3/build.sh build --release   # sources ~/export-esp.sh, then calls cargo
-# The ESP32 builds send the trace over RTT through the chip's USB-Serial-JTAG
+sh ports/esp32s3/build.sh build --release --features trace
+# The ESP32 trace builds send the trace over RTT through the chip's USB-Serial-JTAG
 # (docs/decisions.md A-16). For the old UART0 trace, read through a USB-serial
-# adapter, add the feature trace-uart: --features trace-uart
+# adapter, use the feature trace-uart instead: --features trace-uart
 # The same board with its PSRAM as the arena (--board esp32s3-psram, 112 pages;
 # needs a module with 8 MiB of PSRAM, docs/app-workflow.md §4.7)
 sh ports/esp32s3/build.sh build --release --features psram
@@ -146,7 +150,8 @@ sh ports/esp32s3/build.sh build --release --features lcd2
 # Differential test against wasmtime (interpreter correctness)
 (cd verify/differential && cargo test)
 
-# Cross-check hardware traces (two boards)
+# Cross-check hardware traces (two boards, each running a firmware built with
+# --features trace or the release's trace variant)
 sh verify/diff-traces.sh pico.log esp32s3.log
 ```
 
@@ -187,7 +192,12 @@ $w doctor                            # are the tools installed, and which boards
 (cd apps && cargo build --release -p lcd-demo-rs)
 $w check "$app" --board rp2350
 
-# Flash and capture the trace in one go (nothing is flashed if the check fails)
+# Flash and capture the trace in one go (nothing is flashed if the check fails).
+# The board must run a firmware with the trace: the release's trace variant
+# (wasmicon fw install <version> --board rp2350 --variant trace, then wasmicon fw
+# flash) or a port built with --features trace. The default one has none
+# (docs/decisions.md A-20); on it --monitor stops at its `trace=off` line and
+# names that fix, while deploy without --monitor runs the app as usual
 $w deploy "$app" --board rp2350 --monitor -o pico.log
 
 # Cross-check against a host run
@@ -210,8 +220,11 @@ $w trace diff host.log pico.log
   ID on the board (`wasmicon fw current`) and takes that build as installed by
   `wasmicon fw install` (docs/firmware-manager.md §6); for a firmware you built yourself,
   pass `--elf <file>`. `wasmicon monitor --board esp32s3` resets the board and captures the
-  same way. The `log` stays on UART0 only; the firmware's own lines (identity, slot, JIT,
-  trap) go to both UART0 and RTT
+  same way. Both need a build with the trace: a `notrace` build ID (the default variant) or
+  an ELF without the RTT control block is refused before anything is flashed or reset. The
+  `log` goes to UART0 and the USB console (docs/decisions.md A-18), with or without the
+  trace; the firmware's own lines (identity, slot, JIT, trap) go to RTT as well in a trace
+  build
 - **The ESP32 trace on UART0** needs a firmware built with `trace-uart`. Then
   `deploy --monitor --uart` and `monitor` (without `--board`, or with `--uart`) read UART0
   through the USB-serial bridge or adapter (the Freenove board's `USB-UART` port), as before

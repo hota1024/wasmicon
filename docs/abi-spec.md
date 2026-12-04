@@ -530,7 +530,7 @@ From the determinism point of view, (b) is preferable (the binaries become fully
 
 ## 9. Determinism and traces
 
-When the port layer is built with `WASMICON_TRACE` enabled, it writes every host call to the serial port in this format:
+When the port is built with its `trace` feature (off by default since 2026-12-04, docs/decisions.md A-20), it writes every host call to its trace output (UART0, or RTT on the ESP32 boards, docs/decisions.md A-16) in this format:
 
 ```
 > <module>/<name>(<args...>)
