@@ -3496,3 +3496,50 @@ What this does not say:
   RP2350's DMA keeps writing while the core is halted is not measured.
 - The external sender, as in §73.
 
+## 75. The RP2350 guest UART receives while the core is halted (2026-12-04)
+
+Question: does the RP2350 port's receive DMA (docs/guest-uart-proposal.md §5.3) keep writing the ring
+while a debug probe holds the core halted, and does the ring's 4 KiB bound hold: every byte kept up
+to 4,096 unread bytes, `io` once beyond (docs/decisions.md A-19)?
+
+Setup:
+
+- Board: the Pico 2 W with no GP8-GP9 jumper. A Raspberry Pi Debug Probe, updated to debugprobe
+  v2.3.1 (probe-rs 0.32 refuses firmware older than 2.2.0), on the SWD header; its UART TX on GP9
+  (UART1 RX), its UART RX on GP0 (the trace on UART0), GND. Its UART runs at 921600, so it reads the
+  trace and is the external sender at the same rate.
+- Firmware: `ports/rp2350` default build (trace on UART0) at `9489b5b`, written with picotool.
+- App: a throwaway measurement guest, not in the tree. It opens UART1 at 921600, then six rounds: log
+  `ready <k>`, `time.sleep-ms(12000)`, then 32-byte reads with a 200 ms timeout until one times out,
+  counting the bytes, the bytes equal to `i % 251`, and each `io`; it logs one line per round.
+- Driver on the Mac: on each `ready <k>`, `probe-rs debug --chip RP235x` (under a pty), `break` to halt
+  the core, wait until the REPL reports `Core halted`, write the round's bytes (`i % 251`) to the
+  Debug Probe's UART and drain it, `c` to resume 300 ms after the write began, `quit`. The longest
+  round's line time is 67 ms, so every byte arrived while the core was halted.
+
+Results:
+
+| Round | Bytes sent during the halt | Guest read | Pattern | `io` |
+|---|---|---|---|---|
+| 0 | 1,024 | 1,024 | all good | 0 |
+| 1 | 2,048 | 2,048 | all good | 0 |
+| 2 | 3,072 | 3,072 | all good | 0 |
+| 3 | 4,096 | 4,096 | all good | 0 |
+| 4 | 4,608 | 0 | - | 1 |
+| 5 | 6,144 | 0 | - | 1 |
+
+The DMA channel kept writing the ring through every 300 ms halt: up to exactly the ring's 4,096 bytes
+every byte was kept in order. Past it, `Rx::observe`'s lap count reported `io` once, the ring
+restarted empty, and the next read timed out, which matches the host mock's 4096-byte bound. An
+earlier run of the same rounds without waiting for the halt confirmation gave the same counts.
+
+An attempt in between lost the capture's first lines: a `wasmicon deploy --monitor` left over from an
+earlier attempt still had the same serial port open and took part of the bytes. The table is from a
+run with no other process on the port.
+
+What this does not say:
+
+- A continuous stream through halts and guest reads (the guest slept through each transfer here), and
+  rates other than 921600, where the Debug Probe's UART must also carry the trace.
+- How long the probe's own attach halts the RP2350; here the halt length was chosen.
+

@@ -831,9 +831,9 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
       channel 11 into a 4 KiB ring in TRANS_COUNT mode `TRIGGER_SELF`, line errors from
       `UARTRIS`. The loopback trace with a GP8-GP9 jumper matches the host's at 9600 to
       1000000 baud, so UART1's RX DREQ paces the ring byte by byte
-      (docs/verification-report.md §74). Left: the probe stops (the Debug Probe's firmware
-      must be 2.2.0 or later for probe-rs) and the external sender of
-      docs/guest-uart-proposal.md §7
+      (docs/verification-report.md §74), and the DMA keeps writing the ring while the core
+      is halted, every byte kept up to 4,096 and `io` once beyond (§75). Left: a continuous
+      external stream through halts and guest reads (docs/guest-uart-proposal.md §7)
   - [x] **UART pins on the ESP32-P4 (M5Stack Tab5)** (2026-12-02): GPIO6 / GPIO7, M5-Bus pins
     16 / 15 (`PC_TX` / `PC_RX`), in `apps/uart-loopback-rs/wasmicon.toml` (docs/abi-spec.md §8)
 
