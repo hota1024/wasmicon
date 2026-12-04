@@ -877,7 +877,7 @@ impl<S: Serial> Board for EspBoard<S> {
 
     fn uart_open(
         &mut self,
-        index: u32,
+        _index: u32,
         pins: Option<UartPins>,
         config: UartConfig,
     ) -> BoardResult<()> {
@@ -886,7 +886,7 @@ impl<S: Serial> Board for EspBoard<S> {
         // it is closed. The pins passed `roles::Limits::with_uart`: they exist
         // on the chip, are not reserved, and no bus, role, display or touch
         // entry takes them.
-        let opened = unsafe { self.uart.open(index, pins, config) };
+        let opened = unsafe { self.uart.open(pins, config) };
         opened.map_err(|e| {
             crate::uart1::release(self, e.pins);
             e.code

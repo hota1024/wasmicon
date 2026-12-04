@@ -40,7 +40,7 @@ use wasmicon_core::generated::uart::{Parity, StopBits};
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_port::roles::UartPins;
 use wasmicon_port::uart_rx::{StallWatch, RING_CHUNK, RING_DESCS, RING_LEN};
-use wasmicon_port::{Board, BoardResult, UartConfig, UartTake, UART_GUEST_INDEX};
+use wasmicon_port::{Board, BoardResult, UartConfig, UartTake};
 
 /// What differs per chip: register paths of the PACs and the P4's cache.
 pub trait Chip {
@@ -187,11 +187,11 @@ impl<C: Chip> Uart1<C> {
     }
 
     /// Opens UART1 on `pins` with `config` and starts the receive ring
-    /// (`Board::uart_open`). Only index 1 has a UART, and only with pins.
+    /// (`Board::uart_open`, which `Hal` calls only for `UART_GUEST_INDEX`).
     ///
     /// # Errors
-    /// `unsupported` for another index or without pins, `io` when the ring
-    /// cannot start. `OpenError::pins` names the pins it had connected by
+    /// `unsupported` without pins or a configuration esp-hal refuses, `io`
+    /// when the ring cannot start. `OpenError::pins` names the pins it had connected by
     /// then, for the caller to `release`: `Hal` never closes a UART whose
     /// open failed.
     ///
@@ -200,14 +200,10 @@ impl<C: Chip> Uart1<C> {
     /// the two pins, which must exist on the chip. UART1 must not be open.
     pub unsafe fn open(
         &mut self,
-        index: u32,
         pins: Option<UartPins>,
         config: UartConfig,
     ) -> Result<(), OpenError> {
         debug_assert!(self.open.is_none());
-        if index != UART_GUEST_INDEX {
-            return Err(ErrorCode::Unsupported.into());
-        }
         let pins = pins.ok_or(ErrorCode::Unsupported)?;
         let ring = self.ring.take().ok_or(ErrorCode::Io)?;
         let hal_config = HalUartConfig::default()

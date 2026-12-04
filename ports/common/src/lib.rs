@@ -481,8 +481,9 @@ pub struct Hal<B: Board> {
     blobs: [BlobSlot; MAX_BLOBS],
     screens: [ScreenSlot; MAX_SCREENS],
     panels: [BusSlot; MAX_PANELS],
-    /// The one `uart.port` (handle `UART_HANDLE`).
-    uart_slot: BusSlot,
+    /// Whether the one `uart.port` (handle `UART_HANDLE`, always UART
+    /// `UART_GUEST_INDEX`) is open.
+    uart_open: bool,
     /// The pins of the guest's UART from the config slot (`with_uart`).
     uart1: Option<UartPins>,
     /// The display entry of the config slot (docs/device-layer.md §5.2). Its
@@ -523,7 +524,7 @@ impl<B: Board> Hal<B> {
             blobs: [BlobSlot::default(); MAX_BLOBS],
             screens: [ScreenSlot::default(); MAX_SCREENS],
             panels: [BusSlot::default(); MAX_PANELS],
-            uart_slot: BusSlot::default(),
+            uart_open: false,
             uart1: None,
             display: None,
             ili9341: None,
@@ -720,9 +721,9 @@ impl<B: Board> Hal<B> {
                 *slot = BusSlot::default();
             }
         }
-        if self.uart_slot.open {
-            board.uart_close(self.uart_slot.index);
-            self.uart_slot = BusSlot::default();
+        if self.uart_open {
+            board.uart_close(UART_GUEST_INDEX);
+            self.uart_open = false;
         }
     }
 
@@ -730,8 +731,8 @@ impl<B: Board> Hal<B> {
     fn uart(&self, handle: u64) -> core::result::Result<u32, u32> {
         // The only valid handle is `UART_HANDLE`, the one slot.
         slot_of(handle, UART_HANDLE as usize)?;
-        if self.uart_slot.open {
-            Ok(self.uart_slot.index)
+        if self.uart_open {
+            Ok(UART_GUEST_INDEX)
         } else {
             Err(ErrorCode::InvalidHandle.status())
         }
@@ -1770,7 +1771,7 @@ impl<B: Board> Resolver for Hal<B> {
                             || (self.uart1.is_none() && self.board.uart_needs_pins())
                         {
                             ErrorCode::Unsupported.status()
-                        } else if self.uart_slot.open {
+                        } else if self.uart_open {
                             ErrorCode::Busy.status()
                         } else {
                             let config = UartConfig {
@@ -1780,7 +1781,7 @@ impl<B: Board> Resolver for Hal<B> {
                             };
                             match self.board.uart_open(index, self.uart1, config) {
                                 Ok(()) => {
-                                    self.uart_slot = BusSlot { open: true, index };
+                                    self.uart_open = true;
                                     put_u32(mem, args[4], UART_HANDLE)?;
                                     o.u32(UART_HANDLE);
                                     0
@@ -1862,7 +1863,7 @@ impl<B: Board> Resolver for Hal<B> {
                 a.u64(args[0]);
                 if let Ok(index) = self.uart(args[0]) {
                     self.board.uart_close(index);
-                    self.uart_slot = BusSlot::default();
+                    self.uart_open = false;
                 }
             }
 

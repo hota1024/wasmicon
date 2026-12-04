@@ -32,7 +32,7 @@ use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_port::roles::{BusPins, UartPins};
 use wasmicon_port::serial::{LineKind, Serial};
-use wasmicon_port::{Board, BoardResult, UART_GUEST_INDEX, UartConfig, UartTake};
+use wasmicon_port::{Board, BoardResult, UartConfig, UartTake};
 
 use crate::uart;
 
@@ -994,16 +994,13 @@ impl<S: Serial> Board for Pico2Board<S> {
 
     fn uart_open(
         &mut self,
-        index: u32,
+        _index: u32,
         pins: Option<UartPins>,
         config: UartConfig,
     ) -> BoardResult<()> {
-        // `Hal` has checked the index, the rate, that the port is not open
-        // and that the config slot gave pins; this only keeps the board
-        // consistent if it did not.
-        if index != UART_GUEST_INDEX {
-            return Err(ErrorCode::Unsupported);
-        }
+        // `Hal` has checked the index (always `UART_GUEST_INDEX`), the rate,
+        // that the port is not open and that the config slot gave pins; this
+        // only keeps the board consistent if it did not.
         let pins = pins.ok_or(ErrorCode::Unsupported)?;
         if self.uart.is_some() {
             return Err(ErrorCode::Busy);
@@ -1017,9 +1014,9 @@ impl<S: Serial> Board for Pico2Board<S> {
         Ok(())
     }
 
-    fn uart_write(&mut self, index: u32, data: &[u8]) -> BoardResult<()> {
+    fn uart_write(&mut self, _index: u32, data: &[u8]) -> BoardResult<()> {
         match &mut self.uart {
-            Some(u) if index == UART_GUEST_INDEX => {
+            Some(u) => {
                 u.write(data);
                 Ok(())
             }
@@ -1027,9 +1024,9 @@ impl<S: Serial> Board for Pico2Board<S> {
         }
     }
 
-    fn uart_flush(&mut self, index: u32) -> BoardResult<()> {
+    fn uart_flush(&mut self, _index: u32) -> BoardResult<()> {
         match &mut self.uart {
-            Some(u) if index == UART_GUEST_INDEX => {
+            Some(u) => {
                 u.flush();
                 Ok(())
             }
@@ -1037,17 +1034,14 @@ impl<S: Serial> Board for Pico2Board<S> {
         }
     }
 
-    fn uart_take(&mut self, index: u32, buf: &mut [u8]) -> BoardResult<UartTake> {
+    fn uart_take(&mut self, _index: u32, buf: &mut [u8]) -> BoardResult<UartTake> {
         match &mut self.uart {
-            Some(u) if index == UART_GUEST_INDEX => u.take(buf, Self::micros),
-            _ => Err(ErrorCode::Unsupported),
+            Some(u) => u.take(buf, Self::micros),
+            None => Err(ErrorCode::Unsupported),
         }
     }
 
-    fn uart_close(&mut self, index: u32) {
-        if index != UART_GUEST_INDEX {
-            return;
-        }
+    fn uart_close(&mut self, _index: u32) {
         if let Some(u) = self.uart.take() {
             // Back to input with no pulls, FUNCSEL to SIO
             // (docs/abi-spec.md §5.2).
