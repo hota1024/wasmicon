@@ -435,8 +435,8 @@ pub mod uart {
         /// for them; 0 takes them only if they are already buffered.
         /// When fewer than `len` bytes arrive in time, it returns `timeout` and consumes
         /// nothing, so the bytes stay for the next read. A byte arrives when the host's
-        /// receiver has buffered it, which on some boards lags the line by a few
-        /// milliseconds, or by up to 31 bytes in a stream with no pause (docs/abi-spec.md §7).
+        /// receiver has buffered it, which on some boards lags the line: by up to 20 ms
+        /// after a reply ends, and by up to 31 bytes in a stream (docs/abi-spec.md §7).
         /// `io` means received bytes were lost (an overrun, a parity or framing error);
         /// everything buffered up to then is discarded and the error is reported once.
         /// In the Wasmicon ABI the returned `list<u8>` is written into a buffer the

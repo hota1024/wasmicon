@@ -375,7 +375,9 @@ Rejected:
 | RP2350 / RP2040 | 4 KiB, aligned to 4 KiB | none | a static in SRAM |
 
 About 4.4 KiB per firmware. On the S3 `dram2_seg` is about 72 KiB (docs/TODO.md §5-3) and
-already holds the RTT buffers (docs/verification-report.md §59).
+already holds the RTT buffers (docs/verification-report.md §59). The ESP ports as built use
+130 descriptors of 32 bytes (4160 B of data and 1560 B of descriptors, 5.6 KiB with padding;
+§5.3).
 
 ### 5.5 What is lost, and when
 
