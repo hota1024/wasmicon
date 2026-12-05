@@ -838,7 +838,6 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     - the S3 and C5 with an external sender (the RP2350 read the Debug Probe's 86.5 KB/s with no
       break, through core halts too, §77)
     - the P4 with the new loopback app
-    - the RP2350 with the new loopback app (its host trace grew to 1,544 lines)
     - moving to an esp-hal release with the `peek` fix, which would let the stage go. Next to test on the P4 (unverified hypothesis,
     docs/verification-report.md §72): the stall is false sharing of descriptors. esp-hal's
     `DmaRxStreamBufView::consume` invalidates the whole descriptor array, edits the descriptor it
