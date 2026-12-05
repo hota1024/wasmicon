@@ -938,7 +938,8 @@ pub fn rtt_target(
 /// (`fw install`, docs/decisions.md A-15). The ESP release file is the ELF.
 ///
 /// The read leaves the chip in its bootloader (`halt`): `deploy` writes the
-/// new app next, and `run_rtt` resets the board itself.
+/// new app next, and `run_rtt` resets the board itself. When no ELF comes
+/// of it, nothing follows, so this resets the board.
 ///
 /// # Errors
 /// When the build ID cannot be read, the build sends no trace or is for
@@ -960,9 +961,19 @@ fn board_elf(board: &'static Profile, port: &Path) -> Result<PathBuf> {
         crate::fw::installed_elf(&id).context(hint)
     });
     if found.is_err() {
-        // Nothing was flashed or reset, but a read that reached the chip
-        // left it halted.
-        eprintln!("  the board may be left in its bootloader by the read; press RST to run it");
+        // Nothing was flashed, but a read that reached the chip left it
+        // halted in its bootloader: start the firmware again, so the board
+        // runs what it ran before. `espflash reset` returns on a
+        // USB-Serial-JTAG port, which `rtt_target` checked; it hung on a
+        // CH343 (docs/verification-report.md §10). Without it the board
+        // stayed in its bootloader (docs/verification-report.md §78).
+        if let Some(chip) = rtt_chip(board) {
+            if !espflash_reset(chip, port) {
+                eprintln!(
+                    "  the board may be left in its bootloader by the read; press RST to run it"
+                );
+            }
+        }
     }
     let elf = found?;
     // A build of the source tree names the same build ID as the release
@@ -987,11 +998,7 @@ fn board_elf(board: &'static Profile, port: &Path) -> Result<PathBuf> {
 /// # Errors
 /// When the reset fails, probe-rs cannot start, or writing fails.
 pub fn run_rtt(target: &RttTarget, opts: &Options) -> Result<Stats> {
-    let status = Command::new("espflash")
-        .args(["reset", "--chip", target.chip])
-        .arg("--port")
-        .arg(&target.port)
-        .status()
+    let status = espflash_reset_status(target.chip, &target.port)
         .context("cannot start espflash (run `wasmicon doctor` to see what is installed)")?;
     if !status.success() {
         bail!("espflash reset failed (see the output above)");
@@ -1000,6 +1007,21 @@ pub fn run_rtt(target: &RttTarget, opts: &Options) -> Result<Stats> {
     let args = probe_rs_attach_args(target.chip, &target.elf, Some(&target.probe));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     capture_cmd_stats("probe-rs", &args, opts)
+}
+
+/// Runs `espflash reset` on a USB-Serial-JTAG port, which starts the
+/// firmware.
+fn espflash_reset_status(chip: &str, port: &Path) -> std::io::Result<std::process::ExitStatus> {
+    Command::new("espflash")
+        .args(["reset", "--chip", chip])
+        .arg("--port")
+        .arg(port)
+        .status()
+}
+
+/// `espflash_reset_status`, reduced to whether the board was reset.
+fn espflash_reset(chip: &str, port: &Path) -> bool {
+    espflash_reset_status(chip, port).is_ok_and(|s| s.success())
 }
 
 /// Where a capture came from, for what `report` suspects when it is empty.

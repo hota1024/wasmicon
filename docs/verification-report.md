@@ -3753,3 +3753,38 @@ What this does not say:
 - The S3 and the C5 with an external sender, and under polling.
 - Why the uncached-write build of `consume` read stale bytes early in some runs, and so how best to
   remove the descriptor race on the P4 (descriptors on their own cache lines, or uncached ones).
+
+## 78. The notrace firmware default on hardware (2026-12-05)
+
+Question: with the firmware built without the trace by default (docs/decisions.md A-20), does an app
+run and log on the USB console, and does `wasmicon deploy --monitor` stop before it writes anything
+when the firmware sends no trace?
+
+Setup:
+
+- Boards: the Freenove ESP32-S3 and the Tab5's ESP32-P4, each on its own USB-Serial-JTAG, with the
+  UART jumpers of §76. The ESP32-C5 and the Pico 2 W were not tried.
+- Firmware: each port's default build at `63be7d8` (the identity line's `git=`; the same code as
+  after the rebase onto §76), flashed with `espflash flash`. Neither ELF has `_SEGGER_RTT`.
+- App: `apps/uart-loopback-rs`, written with `wasmicon deploy` (no `--monitor`), read with
+  `wasmicon monitor --console`.
+
+Results:
+
+| Check | ESP32-S3 | ESP32-P4 |
+|---|---|---|
+| Identity line on the USB console | `trace=off` | `trace=off` |
+| `uart-loopback-rs`, log on the USB console | all eleven lines, `match` at the four rates | the same |
+| `deploy --monitor --elf <notrace ELF>` | refused in 0.02 s, before espflash runs: no RTT control block, with the `fw install --variant trace` and `--features trace` fixes | not run (same code path) |
+| `deploy --monitor` with no `--elf` | the build ID read names `0.1.0/esp32s3/notrace`; refused with the same fixes; nothing written | the same, `0.1.0/esp32p4/notrace` |
+
+The build ID read stops the chip in its bootloader (`espflash read-flash --after no-reset`). Before
+this test, a refusal then only printed "press RST to run it", and the S3 stayed in its bootloader.
+`board_elf` in `tools/wasmicon-cli/src/monitor.rs` now runs `espflash reset` when no ELF comes of the
+read; after that change both boards ran their app again right after the refusal (seen on the USB
+console: the identity line and the app's log).
+
+What this does not say:
+
+- The Pico 2 W's refusal on the identity line's `trace=off`, and the C5.
+- A speed comparison of the trace and notrace builds.
