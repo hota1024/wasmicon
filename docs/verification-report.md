@@ -3677,7 +3677,8 @@ Results:
      - The RP2350, which has its own ring and never had this bug, matches too: 1,544 lines in
        three runs. This was its default build at `2104cc2`, with the GP8-GP9 jumper back and the
        trace on UART0 through the Debug Probe.
-     - The P4 was not run (its jumper was off).
+     - The P4, with its jumper back, matches as well: 1,544 lines in three runs, no `! dropped`.
+       This was its default build of this branch with the fix (`1b78ce5`).
 4. **The P4's stall watchdog fired without a probe**, unlike in §72, where it fired only while the
    probe polled. Counts by run with 32-byte descriptors:
    - 6 and 11 times in two 60 s runs of the throwaway notrace build, before the fix
@@ -3715,4 +3716,3 @@ What this does not say:
 
 - The S3 and the C5 with an external sender, and under polling.
 - Why the stall watchdog fires, and why polling starves the DMA on the P4.
-- The P4 running the new loopback app (no jumper).
