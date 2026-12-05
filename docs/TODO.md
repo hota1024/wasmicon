@@ -830,9 +830,9 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     (docs/verification-report.md §76, where a 213 ms read on the S3 turned out to be the probe's
     attach stop); left there: why the C5 and P4 hand a single byte over at once at 1200 baud.
     An attach mid-transfer kept every verdict of the loopback app on the three boards (§76).
-    The external stream (docs/verification-report.md §78) found that esp-hal 1.2.2's `peek`
+    The external stream (docs/verification-report.md §77) found that esp-hal 1.2.2's `peek`
     ignores the read offset in the ring's last descriptor. The port now consumes whole
-    descriptors into a stage, and the loopback app reads across the ring's end. Left from §78:
+    descriptors into a stage, and the loopback app reads across the ring's end. Left from §77:
     - on the P4, why probe-rs polling starves the DMA (9-10 KB/s of a 92 KB/s stream)
     - the stall watchdog firing without a probe (up to 11 times a minute with 32-byte descriptors)
     - the S3 and C5 with an external sender

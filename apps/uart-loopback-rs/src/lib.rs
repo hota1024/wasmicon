@@ -33,7 +33,7 @@
 //! go round its ring of 130 descriptors more than once and the second byte
 //! of one message is read from the middle of the ring's last descriptor,
 //! where esp-hal 1.2.2 handed out the first byte again
-//! (docs/verification-report.md §78).
+//! (docs/verification-report.md §77).
 //!
 //! Each rate logs one verdict line. No log carries a time reading, so the
 //! trace is the same on every run.

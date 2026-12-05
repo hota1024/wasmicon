@@ -32,7 +32,7 @@
 //!   `DmaRxStreamBufView::peek` ignores the read offset inside the ring's last
 //!   descriptor, so a partial `pop` there returns the descriptor's first bytes
 //!   again; with the offset always 0 that path is never taken
-//!   (docs/verification-report.md §78).
+//!   (docs/verification-report.md §77).
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;

@@ -3619,7 +3619,7 @@ What this does not say:
 
 - The continuous external stream, and the P4 stall hypothesis of docs/TODO.md §4.
 
-## 78. A continuous external stream into the ESP32-P4's guest UART (2026-12-05)
+## 77. A continuous external stream into the ESP32-P4's guest UART (2026-12-05)
 
 Question (the external sender of docs/guest-uart-proposal.md §7): with another device sending without
 a pause, does the guest read every byte, and are the losses it cannot avoid reported as `io`, with
