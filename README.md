@@ -84,6 +84,8 @@ apps/                 Guests (separate workspace). Rust and AS versions of blink
                       rgb-led-rs drives the on-board RGB LED (esp32c5 GPIO27, esp32s3 GPIO48)
                       assets-rs reads two assets from the assets slot and checks every byte
                       assets-as and assets-c are its AssemblyScript and C versions (same trace)
+                      uart-loopback-rs writes to wasmicon:hal/uart index 1 and reads it back (TX-RX jumper;
+                      the host mock loops it back)
 verify/               Verification tools: differential test against wasmtime, trace diff
 docs/                 Spec, design, verification report, remaining work
 ```
@@ -168,7 +170,10 @@ slot together with the app. The boot banner shows `wasmicon: roles lcd-cs=17 ...
 ([`docs/app-workflow.md`](docs/app-workflow.md) §3.9). Every app under `apps/` has one.
 The pins of `spi.bus` 0 and `i2c.bus` 0 have defaults in the firmware, and
 `[board.<name>.spi.0]` / `[board.<name>.i2c.0]` move them the same way
-([`docs/abi-spec.md`](docs/abi-spec.md) §8).
+([`docs/abi-spec.md`](docs/abi-spec.md) §8). The guest's UART (`uart.port` index 1) has no
+default pins: `[board.<name>.uart.1]` (`tx`, `rx`) gives them, and without it `open` is
+`unsupported`. On the host `wasmicon run` loops the UART's writes back, or replays a board's
+reads with `--uart-replay` (from `wasmicon trace replay --uart`).
 
 ```bash
 # Build the CLI. To put it on PATH: cargo install --path tools/wasmicon-cli
@@ -248,6 +253,7 @@ sh tools/measure-size.sh                                   # core code size
 | [`docs/style-guide.md`](docs/style-guide.md) | Language, comment, file-header, citation, error-string and commit conventions |
 | [`docs/app-workflow.md`](docs/app-workflow.md) | Design of the app workflow: firmware that loads apps over USB / HTTP, and the `wasmicon` CLI |
 | [`docs/firmware-manager.md`](docs/firmware-manager.md) | The `wasmicon fw` firmware manager (install, flash, pin, local builds with chosen backends and the JIT). Adopted, not implemented |
+| [`docs/guest-uart-proposal.md`](docs/guest-uart-proposal.md) | A `uart` resource for the guest (`wasmicon:hal/uart`): WIT draft, traces and replay, pins, the receive path per chip. Approved (docs/decisions.md A-19); implemented on the ESP32-S3 / C5 / P4 and the RP2350, not yet verified on hardware |
 | [`tools/wasmicon-cli`](tools/wasmicon-cli) | The `wasmicon` CLI: `new` / `check` / `run` / `pack` / `deploy` / `monitor` / `trace diff` / `doctor`. Also the source of truth for the guest build flags (`src/flags.rs`) |
 | [`docs/verification-report.md`](docs/verification-report.md) | What has been verified, how far, and what has not |
 | [`docs/design-notes.md`](docs/design-notes.md) | Background, direction and the reasons behind the technical choices |

@@ -1,7 +1,8 @@
 //! Locks in that our interpreter and wasmtime produce the same trace.
 //!
 //! The guests are the four apps the trace-equality tests use: blink and sensor-display,
-//! Rust and AS versions, plus assets-rs for `wasmicon:hal/assets@0.1.0` and
+//! Rust and AS versions, plus assets-rs for `wasmicon:hal/assets@0.1.0`,
+//! uart-loopback-rs for `wasmicon:hal/uart@0.1.0` and
 //! display-demo-rs for `wasmicon:device/display@0.1.0`. This verifies
 //! the interpreter against an external reference implementation, independently of any
 //! hardware (docs/verification-report.md §2).
@@ -123,6 +124,16 @@ fn assert_agrees(wasm: &[u8], replay: Vec<Vec<u8>>, label: &str) {
 #[test]
 fn blink_rs_agrees_with_wasmtime() {
     assert_agrees(&build_rust_app("blink-rs"), Vec::new(), "blink-rs");
+}
+
+/// `wasmicon:hal/uart@0.1.0` on the host loopback.
+#[test]
+fn uart_loopback_rs_agrees_with_wasmtime() {
+    assert_agrees(
+        &build_rust_app("uart-loopback-rs"),
+        Vec::new(),
+        "uart-loopback-rs",
+    );
 }
 
 #[test]

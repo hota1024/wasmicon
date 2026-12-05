@@ -3296,3 +3296,460 @@ starts the firmware.
 
 - OUT data: nothing typed into the console
 - A reset with the console's cable in landing in the download mode on other boards (docs/TODO.md §1.3)
+
+## 72. A UART receive path while probe-rs halts the core: FIFO and UHCI DMA (2026-12-02)
+
+Question (docs/guest-uart-proposal.md §5.6, and stage 0 of its §7): while probe-rs halts the core to read
+RTT (§66), does a UART receive path keep every byte (a) with the RX FIFO only, read by the CPU, and (b)
+with UHCI0 writing into a `DmaRxStreamBuf` ring that the CPU drains? Also: does UHCI close a descriptor
+when the line goes idle, does UHCI work on the Tab5's ESP32-P4 v1.0, can the DMA use `dram2` on the S3
+and C5, and what baud rates come out.
+
+Boards: the ESP32-C5, the Freenove ESP32-S3 and the Tab5, each on its own USB-Serial-JTAG only.
+Firmware: each port with `--features uart-spike` at `d0a3751`, a throwaway spike on the branch
+`spike/uart-stage0` (`ports/esp-uart-spike/spike.rs`, not for merging), one build per baud rate. After
+the boot lines it runs the experiment instead of the guest:
+
+- **Sender.** UART1 loops back on itself: the UART's CONF0 `loopback` bit, no pins, on the C5 and P4;
+  on the S3 that bit delivered nothing (the TX FIFO emptied, the RX FIFO stayed at 0, also with RX tied
+  high), so there TX and RX share GPIO21 through the GPIO matrix. UHCI0 sends a 3,840-byte `DmaLoopBuf`
+  (one self-linked descriptor) of a byte counter forever, so the line stays busy whatever the core does.
+- **Receiver.** It alternates every 15 s between the CPU reading the 128-byte RX FIFO (esp-hal
+  `read_buffered`) and UHCI0 writing into a 4 KiB `DmaRxStreamBuf` of 32 descriptors of 128 bytes
+  (`chunk_limit` 128, idle and length EOF on) that the CPU drains with `peek` / `consume`. When the
+  ring shows nothing for 30 ms the spike cancels and restarts the transfer (a "stall").
+- **Report.** One firmware line a second: bytes received, breaks in the counter, RX FIFO overflows,
+  stalls, and, as in §66, how many poll-loop intervals passed 200 us and the longest.
+- **Memory.** The descriptors and both buffers are one block in `.dram2_uninit` on the S3 (0x3FCDB900)
+  and the C5 (0x4084E7C0), and a plain static on the P4 (0x4FF41C40). On the P4 the spike writes the
+  cache back over the block before the TX DMA starts: esp-hal 1.2.2's `DmaLoopBuf` writes back neither
+  its descriptor nor its data, and without that the DMA sent stale memory (garbage, then nothing).
+- **Run.** Started with `espflash reset`, the USB console read for the whole run (`wasmicon monitor
+  --console`). After 60 s (two phases of each mode, no probe) `probe-rs attach` (0.32.0) was started at
+  the third second of a FIFO phase (run "attach in FIFO") or of a DMA phase (run "attach in DMA"), read
+  RTT for 60 windows, and was stopped with SIGINT. The three boards ran at once. Bytes lost are the line
+  rate times the window lengths minus the bytes received; the line rate is the median of the FIFO
+  windows without a probe (DMA windows count whole descriptors, so a window is off by up to 128 bytes).
+  The first window of each phase (the switch) is left out.
+
+The line rate itself: 11,532 B/s at 115200 (+0.10 %) and 92,285-92,309 B/s at 921600 (+0.14 to +0.16 %)
+on every chip, the same with and without a probe in every DMA run, so the DMA sender never paused.
+
+Bytes lost per state, both runs of each baud rate together (windows: 72 FIFO and 58 DMA without a
+probe, 55 and 55 with probe-rs polling, one attach window of each mode):
+
+| Chip | Baud | Mode | No probe | Probe polling (stops per window, longest) | Attach (core stop) |
+|---|---|---|---|---|---|
+| S3 | 115200 | FIFO | 0 | 0 (11-12, 1.5-7.9 ms) | 2,990 B (209 ms) |
+| S3 | 115200 | DMA | 0 | 0 (11-12, 1.3-2.4 ms) | **0** (210 ms) |
+| S3 | 921600 | FIFO | 0 | **10,670 B**, an overflow in all 55 windows (11-12, 1.5-2.7 ms) | 24,858 B (209 ms) |
+| S3 | 921600 | DMA | 0 | **0** (11-12, 1.5-2.8 ms) | 21,653 B, 2 stalls (210 ms; 19.4 KB > 4 KiB ring) |
+| C5 | 115200 | FIFO | 0 | 0 (no stops) | 751 B (39 ms) |
+| C5 | 115200 | DMA | 0 | 0 (no stops) | **0** (30 ms) |
+| C5 | 921600 | FIFO | 0 | 0 (no stops) | 4,641 B (25 ms) |
+| C5 | 921600 | DMA | 0 | 0 (no stops) | **0** (31 ms) |
+| P4 | 115200 | FIFO | 0 | 0 (11-12, 5.6-10.0 ms) | 1,172 B (89 ms) |
+| P4 | 115200 | DMA | 0 | 0 (11-12, 6.2-10.0 ms) | **0** (107 ms) |
+| P4 | 921600 | FIFO | 0 | **261,466 B** (5.2 %), overflows in all 55 windows (11-12, 6.3-13.6 ms) | 12,518 B (80 ms) |
+| P4 | 921600 | DMA | 0 | **9,167 B: 3 stalls**, nothing else (11-12, 4.7-10.4 ms) | 8,980 B, 1 stall (113 ms; 10.4 KB > 4 KiB ring) |
+
+So **the GDMA keeps writing while the core is halted**, on all three chips: the S3's 210 ms attach stop
+at 115200 (2.4 KB) and the P4's 107 ms one lost nothing in DMA mode and lost 2,990 B and 1,172 B in FIFO
+mode, and at 921600 the S3's polling stops (up to 2.8 ms, past the FIFO's 1.39 ms) cost the FIFO an
+overflow every second and the DMA ring nothing. Losses in DMA mode came only where a stop outlasted the
+4 KiB ring (S3 and P4 attach at 921600, as docs/guest-uart-proposal.md §5.5 predicts) and from the P4
+stalls below. probe-rs's detach stopped the S3 for 209-215 ms and the C5 for 20-35 ms as well.
+
+Answers to docs/guest-uart-proposal.md §5.6:
+
+- **Idle EOF: yes.** Five bytes written by the CPU on an idle line into a running UHCI receive were
+  visible (`available_bytes` 5, `peek_until_eof` EOF set) 2.67 ms after the write at 115200, 31.8 ms at
+  9600, 0.35 ms at 921600 and 0.33 ms at 1,000,000, on all three chips. At 1200 the 50 ms the spike
+  waited was shorter than the five bytes take (42 ms) plus the idle time, so 1200 was not checked.
+- **UHCI on the P4 v1.0: works**, with two catches. The `DmaLoopBuf` cache write-back above. And **the
+  receive ring stalled 3 times in 55 windows at 921600 while probe-rs polled** (and 3 more times in
+  earlier runs of the same setup), never without a probe, never at 115200 and never on the S3 or C5:
+  no descriptor came back for 30 ms although the sender ran, and the restart cost about 3 KB each. The
+  cause was not found. One explanation that fits: `DmaRxStreamBufView::consume` invalidates the
+  descriptor array, edits a descriptor and writes the whole array back; 12-byte descriptors share
+  64-byte cache lines, so a halt between the invalidate and the write-back lets the DMA finish a
+  neighbour descriptor whose status the write-back then overwrites with the stale one. Unverified.
+- **`dram2` and DMA on the S3 and C5: yes**, the whole run (`DmaAlignedMut::new` accepted the
+  addresses and the DMA read and wrote there).
+- **Baud rates** (FIFO windows, no probe, 14 s each): 1200 gives 120.00 B/s, 9600 gives 960.86 B/s
+  (+0.09 %), 115200 +0.10 %, 921600 +0.14 to +0.16 %, 1,000,000 gives 100,095-100,099 B/s (+0.10 %),
+  on all three chips, all far inside 2 %. esp-hal refused none of them. As the TX and RX share one
+  divider in a loopback, this is the rate the UART sends at, not proof that it reads another device's
+  rate.
+
+Further findings:
+
+- **The S3's RX FIFO, read by the CPU, sometimes returns a stale byte**: one byte 128 places old
+  (expected n, received n - 128, then n + 1 correct), so the byte count stays right and no overflow is
+  flagged. It came right after the loop had paused (the report line, or a probe stop): about once a
+  second without a probe, 12 times a second in one 115200 phase with probe-rs polling. Never on the C5
+  or P4, never through UHCI. Cause not found (esp-hal 1.2.1 reads the count, then the FIFO register
+  byte by byte).
+- The FIFO path also loses to the firmware's own output: a 110-byte report line on UART0 at 921600
+  (flushed, about 1.2 ms) overflowed the 1.39 ms FIFO every second until the line was shortened.
+- In an earlier run, a `cargo build` on the Mac during the probe-polling windows made probe-rs's stops
+  much longer: up to 304 ms on the P4 and 57 ms on the S3 (those runs are not in the table). Stop
+  lengths depend on the host's load.
+
+### What this measurement does not say
+
+- A sender outside the chip. Both ends were UART1 on the same chip, so a baud mismatch, line noise or
+  another device's timing were not tested. That needs a USB-serial adapter streaming into the RX pin
+  (docs/guest-uart-proposal.md §7, "External sender"): for example a CP2102N's TX to GPIO18 of the S3, to
+  a free pin of the C5, or to a pin on the Tab5's M5-Bus, plus GND. On the Freenove S3 the CH343
+  (`USB-UART` port) reaches UART0 RX on GPIO44 only, which is the firmware's UART.
+- The receive path inside the port, with the guest's `read` and the trace: the spike only counted
+  bytes in a tight loop.
+- The cause of the P4 stalls and of the S3 stale FIFO byte; whether a P4 descriptor array with one
+  descriptor per cache line stops the stalls.
+- Bursts shorter than 128 bytes with gaps longer than the idle time while the CPU is halted (each would
+  close its own descriptor, so 32 such bursts fill the ring); only the continuous stream and one
+  5-byte burst were run.
+- 1200 baud idle EOF, and any rate below 1200 or above 1,000,000.
+- RP2350 / RP2040 (the proposal's ring DMA): not part of this run.
+
+## 73. The guest UART loopback on the ESP32-S3, C5 and P4 (2026-12-02)
+
+Question: with stage 3 of docs/guest-uart-proposal.md §7 in place (docs/decisions.md A-19), does
+`apps/uart-loopback-rs` on each ESP board give the same trace as the host's loopback mock, at every
+baud rate of the "Loopback trace" plan, while probe-rs polls RTT for the whole run?
+
+Setup:
+
+- Boards: the Freenove ESP32-S3 (jumper GPIO17 to GPIO18), the ESP32-C5 (GPIO1 to GPIO0) and the
+  Tab5's ESP32-P4 (M5-Bus pins 16 / 15, GPIO6 to GPIO7), each on its own USB-Serial-JTAG only.
+- Firmware: each port's default build (`trace` = RTT, docs/decisions.md A-16) at `aa11b54` (the P4,
+  S3 and C5 were rebuilt there after the review fixes), flashed with `espflash flash`, started with
+  `espflash reset`.
+- App: `apps/uart-loopback-rs` at `624a87e` (3,286 B): at 115200 the empty read after `open`
+  (`timeout`), a short read that keeps its bytes, an 8 KiB overrun (`io` once, then empty); then for
+  9600, 115200, 921600 and 1000000 baud: 1-, 7- and 32-byte messages written, flushed and read back,
+  1,024 bytes written in one call and read back as 32 reads of 32 bytes without a flush in between,
+  and a final `read(1, 0)` that must be `timeout`.
+- Run: `wasmicon deploy <app.wasm> --board <b> --monitor --elf <firmware ELF>` (probe-rs polls RTT from
+  the reset to the end), then `wasmicon trace diff` against `wasmicon run --trace` of the same wasm.
+
+Results:
+
+| Board | Runs | `trace diff` against the host | `! dropped` |
+|---|---|---|---|
+| ESP32-S3 | 2 | match: 418 lines, both | none |
+| ESP32-C5 | 2 | match: 418 lines, both | none |
+| ESP32-P4 | 4 | match: 418 lines, every run | none |
+
+An earlier app at `aa11b54` (115200 only, 74 lines) also matched on the three boards, before and after
+the review fixes. Every board logged `<baud> baud: match` for the four rates, so the 1,024-byte write
+at 9600 (about 1.07 s blocked in `write`) never overran the ring, and the P4 stall watchdog
+(`uart_rx::StallWatch`) never gave a false `io`, including the idle reads and 9600 baud.
+
+What this does not say:
+
+- (a) of the "Probe stops" plan, a `trace-uart` build with no probe: no UART0 bridge was connected.
+- (c), probe-rs attaching in the middle of the 1,024-byte transfer: not run. Stage 0 (§72) measured
+  attach stops of 107-210 ms, which the ring covers at 115200 and not at 921600.
+- The external sender: no USB-serial adapter on UART1 RX. So no continuous stream during a probe stop,
+  and the P4 ring stall of §72 (seen at 921600 with a continuous stream under polling) was not
+  provoked; the watchdog's recovery is untested on hardware.
+- The RP2350 (no debug probe here); its port builds only.
+
+## 74. The guest UART loopback on the RP2350 (2026-12-04)
+
+Question: does `apps/uart-loopback-rs` on the Pico 2 W give the same trace as the host's loopback
+mock, as on the ESP boards (§73)?
+
+Setup:
+
+- Board: the Pico 2 W, with a jumper from GP8 (UART1 TX, header pin 11) to GP9 (UART1 RX, pin 12).
+  A Raspberry Pi Debug Probe's UART reads UART0 (its TX to GP1, its RX to GP0, GND), where the
+  RP2350 port writes the trace. Its SWD side was not used: probe-rs 0.32 refuses the probe's
+  firmware (older than 2.2.0), so no core was halted during these runs.
+- Firmware: `ports/rp2350` default build (trace on UART0) at `7c11eca` (the stage-4 code is
+  unchanged since `aa11b54`), written with `picotool load -u -v -x -t elf`.
+- App: `apps/uart-loopback-rs` at `624a87e`, the same wasm as §73.
+- Run: `wasmicon deploy <app.wasm> --board rp2350 --port <Debug Probe UART> --monitor`, then
+  `wasmicon trace diff` against `wasmicon run --trace`.
+
+Results:
+
+| Board | Runs | `trace diff` against the host | `! dropped` |
+|---|---|---|---|
+| RP2350 (Pico 2 W) | 3 | match: 418 lines, every run | none |
+
+Every run logged `<baud> baud: match` at 9600, 115200, 921600 and 1000000. The 8 KiB overrun gave
+`io` once, the 1,024-byte transfers read back whole, and the read after the overrun was empty. So the
+DMA channel, paced by UART1's RX DREQ, writes every byte into the ring, the lap count of
+`Rx::observe` reports the overrun, and the restart leaves the ring empty.
+
+The first run gave `timeout` for every read and no overrun: a throwaway GPIO app driving GP8 and
+reading GP9 (and the reverse) read low throughout, while each pin with only its pull-up read high,
+so the jumper was not on GP8-GP9. After it was moved, the GPIO app read the driven levels and the
+three runs above followed.
+
+What this does not say:
+
+- Probe stops: no core halt while receiving (needs the Debug Probe firmware update), so whether the
+  RP2350's DMA keeps writing while the core is halted is not measured.
+- The external sender, as in §73.
+
+## 75. The RP2350 guest UART receives while the core is halted (2026-12-04)
+
+Question: does the RP2350 port's receive DMA (docs/guest-uart-proposal.md §5.3) keep writing the ring
+while a debug probe holds the core halted, and does the ring's 4 KiB bound hold: every byte kept up
+to 4,096 unread bytes, `io` once beyond (docs/decisions.md A-19)?
+
+Setup:
+
+- Board: the Pico 2 W with no GP8-GP9 jumper. A Raspberry Pi Debug Probe, updated to debugprobe
+  v2.3.1 (probe-rs 0.32 refuses firmware older than 2.2.0), on the SWD header; its UART TX on GP9
+  (UART1 RX), its UART RX on GP0 (the trace on UART0), GND. Its UART runs at 921600, so it reads the
+  trace and is the external sender at the same rate.
+- Firmware: `ports/rp2350` default build (trace on UART0) at `9489b5b`, written with picotool.
+- App: a throwaway measurement guest, not in the tree. It opens UART1 at 921600, then six rounds: log
+  `ready <k>`, `time.sleep-ms(12000)`, then 32-byte reads with a 200 ms timeout until one times out,
+  counting the bytes, the bytes equal to `i % 251`, and each `io`; it logs one line per round.
+- Driver on the Mac: on each `ready <k>`, `probe-rs debug --chip RP235x` (under a pty), `break` to halt
+  the core, wait until the REPL reports `Core halted`, write the round's bytes (`i % 251`) to the
+  Debug Probe's UART and drain it, `c` to resume 300 ms after the write began, `quit`. The longest
+  round's line time is 67 ms, so every byte arrived while the core was halted.
+
+Results:
+
+| Round | Bytes sent during the halt | Guest read | Pattern | `io` |
+|---|---|---|---|---|
+| 0 | 1,024 | 1,024 | all good | 0 |
+| 1 | 2,048 | 2,048 | all good | 0 |
+| 2 | 3,072 | 3,072 | all good | 0 |
+| 3 | 4,096 | 4,096 | all good | 0 |
+| 4 | 4,608 | 0 | - | 1 |
+| 5 | 6,144 | 0 | - | 1 |
+
+The DMA channel kept writing the ring through every 300 ms halt: up to exactly the ring's 4,096 bytes
+every byte was kept in order. Past it, `Rx::observe`'s lap count reported `io` once, the ring
+restarted empty, and the next read timed out, which matches the host mock's 4096-byte bound. An
+earlier run of the same rounds without waiting for the halt confirmation gave the same counts.
+
+An attempt in between lost the capture's first lines: a `wasmicon deploy --monitor` left over from an
+earlier attempt still had the same serial port open and took part of the bytes. The table is from a
+run with no other process on the port.
+
+What this does not say:
+
+- A continuous stream through halts and guest reads (the guest slept through each transfer here), and
+  rates other than 921600, where the Debug Probe's UART must also carry the trace.
+- How long the probe's own attach halts the RP2350; here the halt length was chosen.
+
+
+## 76. The ESP guest UART after the third review of PR #37 (2026-12-05)
+
+Question: with the ring of 130 descriptors of 32 bytes and the UHCI idle threshold of about 2 ms
+(`uart_rx::rx_idle_bits`, docs/abi-spec.md §7), does `apps/uart-loopback-rs` still match the host,
+and does a short reply become readable within the bound of docs/abi-spec.md §7 at 1200 and 9600 baud?
+
+Setup:
+
+- Boards: the Freenove ESP32-S3 (jumper GPIO17 to GPIO18), the ESP32-C5 (GPIO1 to GPIO0) and the
+  Tab5's ESP32-P4 (GPIO6 to GPIO7), each on its own USB-Serial-JTAG.
+- Firmware: each port built with `--features trace` on feat/notrace-default, whose UART code is
+  that of `1533b9f` (there `trace` is the default build): the S3 and P4 at `63be7d8`, the C5 at
+  `6af5c30`. Flashed with `espflash flash`, started with `espflash reset`.
+- Loopback: `apps/uart-loopback-rs` (3,286 B) with `wasmicon deploy --monitor --elf`, then
+  `wasmicon trace diff` against `wasmicon run --trace` of the same wasm.
+- Visibility: a throwaway guest, not in the tree. At 1200, 9600 and 115200 baud, five times each for
+  1 and 8 bytes: write distinct bytes, `flush`, then `read(len, 1000)`, timing the read with
+  `time.now-us`; each read is checked against what was written, and a `read(1, 0)` after it must
+  time out (no extra byte). Run under probe-rs RTT polling, and on the P4 once with no probe.
+
+Loopback results:
+
+| Board | Runs | `trace diff` against the host | `! dropped` |
+|---|---|---|---|
+| ESP32-S3 | 2 | match: 418 lines, both | none |
+| ESP32-C5 | 2 | match: 418 lines, both | none |
+| ESP32-P4 | 3 | match: 418 lines, every run | none |
+
+So the 2 ms threshold never closed a descriptor between back-to-back bytes often enough to run the
+1,024-byte transfer out of descriptors, at any of the four rates.
+
+Visibility results (time from the end of `flush` to the read's return, typical value):
+
+| Baud | Bound of docs/abi-spec.md §7 (24 bits) | ESP32-S3 | ESP32-C5 | ESP32-P4 |
+|---|---|---|---|---|
+| 1200 | 20 ms | 19.5-20.0 ms | 19.7-19.9 ms (see below) | 19.7 ms (see below) |
+| 9600 | 2.5 ms | 2.4-2.5 ms | 2.5-2.7 ms | 2.5 ms |
+| 115200 | 2 ms (the 2 ms floor) | 2.0-2.1 ms | 2.1-2.2 ms | 2.0 ms |
+
+The C5's reads end up to 0.2 ms past the bound, the time between the byte becoming visible and the
+read returning: the `Hal` loop sleeps up to 100 us between tries, and `time.now-us` is read after the
+call returns.
+
+Every read returned the bytes written, in order, and no read found an extra byte. Two departures:
+
+- On the S3, one read of 60 at 1200 baud in the first run took 213 ms, close to the old 256-bit
+  threshold at 1200 baud. It was the probe's attach stop instead. The guest was changed to log
+  `time.now-us` on each line and to end with 200 more 1-byte reads at 1200 baud. Under
+  `deploy --monitor`, two runs of four had one read of 215 and 222 ms, both at 308 ms after the app
+  started, where probe-rs attaches after the reset (§72 measured attach stops of 107-210 ms). The
+  other slow reads under polling were at most 26 ms. On the notrace build with no probe, three runs
+  (690 reads at 1200 baud) never took longer than 19.7 ms.
+- On the P4 and the C5 at 1200 baud, after the first 1-byte read of a run, the next four 1-byte
+  reads returned within 0.2 ms of the `flush`, with the right byte, in every run; never on the S3.
+  On the P4 the same happened with no probe attached. The
+  8-byte reads after them took the usual 19.7 ms. A read sooner than the bound breaks nothing; why
+  the P4 hands the byte over early is not known.
+
+Reads slower than the bound under polling (up to 7.6 ms at 9600 and 115200, 28 ms at 1200 on the
+P4) came with a `flush` that also took longer than its line time, so the core was stopped; with no
+probe the P4's reads were steady.
+
+Attach mid-transfer, (c) of the "Probe stops" plan of docs/guest-uart-proposal.md §7: the trace
+build ran `apps/uart-loopback-rs` from `espflash reset` with no probe, the USB console read the
+log, and `probe-rs attach` started 0.6, 1.0, 1.4, 1.8 and 2.2 s after the reset, one run each. By
+the line times, these spread the attach stop over the edge cases and the 9600 baud part, whose
+1,024-byte transfer takes from about 1.1 to 2.2 s. On the S3, C5 and P4 every run logged all nine
+verdicts as they should be (`match` at the four rates). A loopback is a weak form of this test:
+the core sends the bytes too, so an attach stop also stops the sender once its 128-byte TX FIFO
+is empty.
+
+What this does not say:
+
+- The continuous external stream, and the P4 stall hypothesis of docs/TODO.md §4.
+
+## 77. A continuous external stream into the ESP32-P4's guest UART (2026-12-05)
+
+Question (the external sender of docs/guest-uart-proposal.md §7): with another device sending without
+a pause, does the guest read every byte, and are the losses it cannot avoid reported as `io`, with
+and without probe-rs polling RTT? And how often does the P4's stall watchdog fire?
+
+Setup:
+
+- Board: the Tab5's ESP32-P4, the GPIO6-GPIO7 jumper removed. A CP2102N (3.3 V logic) on the Mac:
+  its TX on M5-Bus pin 15 (GPIO7, UART1 RX), GND on M5-Bus GND.
+- Sender: a Python script (pyserial) writing `i % 251` at 921600 baud without a pause: 7.39 MB in
+  80 s, about 92.4 KB/s, the line rate.
+- Guest: a throwaway app, not in the tree. It opens UART1 at 921600, reads 32 bytes at a time with
+  a 100 ms timeout for 60 s, checks the counter, and logs one line every 5 s.
+- Firmware: the P4 port at `8f96d0a` (feat/notrace-default), and throwaway builds of it on the branch
+  `spike/uart-stream` (not for merging). These log the cause of each `io` and the time spent in and
+  between `uart_take`. Their trace builds also leave the call lines of `uart` and `time` out of the
+  trace, but not the lines that report what each call returned (result 5).
+- Run: the sender started, then `espflash reset` with the USB console read (no probe), or
+  `wasmicon monitor --board esp32p4 --elf` (probe-rs polls RTT for the whole run).
+
+Results:
+
+1. **A guest that checks every byte reads about 35 KB/s**, so the ring overflows about every 73 ms.
+   Each loss came back as one `io` (cause: the RX FIFO overflow), with no gap in the bytes
+   delivered.
+   - The time is the guest's, not the receive path's. `uart_take` took 15 us a call, and 720 us
+     passed between two calls.
+   - A loop of 200,000 additions took 1.85 s on the P4 (1.12 s on the S3, 1.54 s on the C5), the
+     interpreter's known speed: §54 measured 7.0 s for 1,000,000 iterations of `bench-rs`'s
+     `loop` on the S3.
+   - One host call cost 16.5 us on the P4 (`time.now-us`), and a `read` that does not wait 30.3 us.
+   - `--jit` changed nothing: these builds have no `jit` feature.
+   - 128-byte descriptors gave the same rate.
+2. **A guest that checks only the first and last byte of each read reads at the line rate, 91.7
+   KB/s, and found duplicated bytes no `io` reported.** The cause is a bug in esp-hal 1.2.2.
+   - **What happened:** once per lap of the ring (21.8 times a second), four reads returned the
+     same 32 bytes, then the counter jumped 96. Seen with 128-byte descriptors.
+   - **Cause:** `DmaRxStreamBufView::peek` in esp-hal 1.2.2 ignores the read offset inside the
+     ring's last descriptor. A `pop` that ends in the middle of that descriptor gives its first
+     bytes again at the next `pop`. esp-hal's main branch computes that slice with the offset
+     (`offset_in_buffer`); 1.2.2 does not.
+   - **Counts:** 2,636 breaks in 60 s with 32-byte descriptors, 6,550 with 128-byte ones.
+   - **Why §73 and §76 missed it:** the loopback app's reads never stopped in the middle of the
+     last descriptor.
+3. **The fix:** `ports/esp-common/uart1.rs` now consumes the ring a whole descriptor at a time, into
+   a 63-byte stage that `take` hands bytes out from, so the read offset stays 0 and that path of
+   `peek` is never taken.
+   - **Results:** the P4's default build of `feat/guest-uart` with the fix read the stream for 60 s
+     with no break. The one `io` came at 1 ms, from the stream that was already running when the
+     port opened.
+   - **New part of the loopback app:** 140 two-byte messages, each read back one byte at a time,
+     so that one is read from the middle of the last descriptor.
+     - Without the fix it fails on the S3 and the C5 (`wrap: wrong byte`).
+     - With the fix both match the host: 1,544 lines, two runs each, no `! dropped`.
+     - The RP2350, which has its own ring and never had this bug, matches too: 1,544 lines in
+       three runs. This was its default build at `2104cc2`, with the GP8-GP9 jumper back and the
+       trace on UART0 through the Debug Probe.
+     - The P4, with its jumper back, matches as well: 1,544 lines in three runs, no `! dropped`.
+       This was its default build of this branch with the fix (`1b78ce5`).
+4. **The P4's stall watchdog fired without a probe**, unlike in §72, where it fired only while the
+   probe polled. Counts by run with 32-byte descriptors:
+   - 6 and 11 times in two 60 s runs of the throwaway notrace build, before the fix
+   - 6 times after the fix
+   - 0 times in the default build with the fix
+   - With 128-byte descriptors: 0 and 1 times.
+
+   Each stall came back as one `io`, and its bytes were lost. More stalls with 32-byte descriptors,
+   which close four times as often, fit the false-sharing hypothesis of docs/TODO.md §4.
+
+   Follow-up, with throwaway builds of esp-hal 1.2.2's `DmaRxStreamBufView::consume`:
+   - **The race happens.** One build checked, before each write-back, every descriptor `consume`
+     had not edited: did its cached copy differ from memory (read through the uncached alias,
+     address + 0x4000_0000)? A difference is a descriptor the DMA closed after the invalidate,
+     which the write-back would undo. The check also widens that window. Three 60 s runs gave 90,
+     91 and 88 stalls, and the check found the difference about 60 times in each run.
+   - **Writing only the edited fields, uncached, ends the stalls.** Another build wrote the
+     descriptor it returns, and its predecessor's `next`, through the uncached alias, and
+     invalidated instead of writing back. It gave 0 stalls in eight 60 s runs.
+   - **But that build is not a fix as written.** In four of the eight runs, the guest read wrong
+     bytes early, with no `io` (in its first 0.4 s, and in one run within its first 10 s): from some point inside a read, older bytes of the
+     stream (the same values in different runs, so likely left in RAM from an earlier run). After
+     that the runs were clean for the rest of the minute. Why is not known.
+   - **The default builds hardly see it.** The P4's default build of this branch (trace on, no
+     probe) and the notrace build of `feat/notrace-default` (`ee9b713`) read five 60 s runs each
+     with no break and no `io` past the start. One notrace run had two `io` at 0 and 1 ms, from
+     the stream that was already running when the port opened. The throwaway builds stalled more
+     because their instrumentation lengthens `consume`.
+   - **Moving to esp-hal's main branch would not fix it.** As of 2026-12-05, its `consume` still
+     invalidates the whole array, edits it and writes the whole array back. Its fix for receive
+     buffers that share a cache line (esp-hal #6728) is about the data buffers of one-shot
+     transfers, not about these descriptors.
+5. **With probe-rs polling RTT, the guest read only 9-10 KB/s**, with about 16 `io` a second, all of
+   them RX FIFO overflows. The same held with 32- and 128-byte descriptors. No byte was lost
+   without an `io`.
+
+   **Cause: the trace, not the DMA.** The throwaway trace builds left the call lines of `uart` out
+   of the trace, but every `read` still wrote the line of its result, with its 32 bytes in hex
+   (`< 0 [len=32 data=0x...]`, about 90 bytes). While a debugger is attached, a trace line waits
+   for room in the RTT buffer (docs/abi-spec.md §9), so the guest ran at the rate probe-rs drained
+   RTT. A 72 s capture held 1.4 MB, about 17,000 of those lines.
+   - At each `io`, the ring held 3,989 bytes on average (of 4,160), and a `take` after a pause of
+     more than 2 ms found it almost full 1,006 and 747 times in the two 60 s runs, about once per
+     `io`. The guest paused more than 5 ms
+     3,586 times in 60 s, and 1 to 2.7 ms passed between two `take`s on average. So the ring was
+     full, not empty: the guest stopped draining it.
+   - The earlier reading of 18 us between `take`s came from calls that found no data.
+   - A trace build that writes no trace line at all, under the same polling: 2 and 3 `io` in two
+     60 s runs, and 52 us between `take`s.
+   - At 115200 baud the same build still lost bytes (21 and 27 `io` a minute). A slow stream does
+     not avoid it: what matters is how much trace each read writes.
+   - So it is the cost of a lossless trace, not a fault of the receive path. With trace off by
+     default (`feat/notrace-default`), a normal build does not pay it.
+
+The RP2350, the same guest on the Pico 2 W:
+- **Setup:** the GP8-GP9 jumper removed, and the Raspberry Pi Debug Probe's UART TX on GP9 sent the
+  same counter at 921600 baud. The probe sends 86.5 KB/s (7.35 MB in 85 s).
+- **Firmware:** the default (notrace) build of `ports/rp2350` at `7a55132`, which has the same UART
+  code as this branch. The log was read on the USB console.
+- **Without stops:** 5.19 MB in 60 s, all the probe sent, with no break. Two `io` at 0 and 1 ms
+  came from the stream that was already running when the port opened.
+- **With stops:** in a second run, `probe-rs debug` halted the core eight times: five `break`s with
+  `c` sent 30 ms later, then three with `c` 300 ms later.
+  - Every 300 ms halt (about 26 KB arriving, over the 4 KiB ring) gave one `io`.
+  - Two of the five short halts gave one `io` each. The REPL's own latency makes those halts longer
+    than 30 ms; how much longer was not measured.
+  - Attaching and detaching probe-rs gave one `io` each.
+  - No break in the counter: every loss was reported.
+
+What this does not say:
+
+- The S3 and the C5 with an external sender, and under polling.
+- Why the uncached-write build of `consume` read stale bytes early in some runs, and so how best to
+  remove the descriptor race on the P4 (descriptors on their own cache lines, or uncached ones).

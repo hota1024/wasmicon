@@ -94,6 +94,10 @@ pub struct Plan {
     /// The bus pins written alongside (`spi0=sck=1 ...`), if the table
     /// moves any (docs/abi-spec.md §8).
     pub buses: Option<String>,
+    /// The pins of the guest's UART written alongside (`uart1=tx=17 rx=18`),
+    /// if the table gives them and the app imports `uart`
+    /// (docs/abi-spec.md §8).
+    pub uart: Option<String>,
 }
 
 /// One file handed to the flasher.
@@ -186,9 +190,8 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
             opts.path.display()
         );
     }
-    let display = opts.manifest.as_ref().and_then(|m| m.display(board));
-    let touch = opts.manifest.as_ref().and_then(|m| m.touch(board));
-    let verdict = check::judge(&wasm, board, &facts, declared, &provided, display, touch);
+    let tables = check::Tables::of(opts.manifest.as_ref(), board);
+    let verdict = check::judge(&wasm, board, &facts, declared, &provided, tables);
     if !verdict.is_ok() {
         bail!(
             "check failed ({} failures on {}); see `wasmicon check {} --board {}`",
@@ -218,9 +221,11 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
     check_flash_baud(opts.flash_baud, slot.flasher)?;
     check_ser(opts.ser.as_deref(), slot.flasher)?;
     // The wiring table (docs/app-workflow.md §3.9). The firmware has no
-    // default table, so it is written every time.
+    // default table, so it is written every time. The UART line only for an
+    // app that imports `uart`: it needs format version 7, which an older
+    // firmware refuses whole, roles and all.
     let wiring = match &opts.manifest {
-        Some(m) => m.wiring(board)?,
+        Some(m) => m.wiring(board, facts.per_iface.contains_key("uart"))?,
         None => Wiring::EMPTY,
     };
     let regions = pack::regions(&app, board, &wiring)?;
@@ -239,6 +244,7 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         display: pack::describe_display(&wiring),
         touch: pack::describe_touch(&wiring),
         buses: pack::describe_buses(&wiring),
+        uart: wiring.uart1.map(pack::describe_uart),
     })
 }
 
@@ -314,6 +320,12 @@ pub const BUS_FIRMWARE_NOTE: &str = "  note: bus lines need a firmware whose `wa
      `roles=v6` or later;\n        an older one boots with no roles. Flash the firmware first \
      if it predates them";
 
+/// Printed under `uart:`. A firmware built before the UART line refuses the
+/// whole table (`roles format version not supported`) and runs with no roles.
+pub const UART_FIRMWARE_NOTE: &str = "  note: the uart line needs a firmware whose `wasmicon id` line \
+     says `roles=v7` or later;\n        an older one boots with no roles. Flash the firmware first \
+     if it predates it";
+
 pub fn run(opts: &Options) -> Result<bool> {
     let plan = prepare(opts)?;
 
@@ -331,6 +343,10 @@ pub fn run(opts: &Options) -> Result<bool> {
     if let Some(b) = &plan.buses {
         println!("  buses: {b}");
         println!("{}", BUS_FIRMWARE_NOTE);
+    }
+    if let Some(u) = &plan.uart {
+        println!("  uart: {u}");
+        println!("{}", UART_FIRMWARE_NOTE);
     }
     if let Some(d) = &plan.display {
         println!("  display: {d}");
