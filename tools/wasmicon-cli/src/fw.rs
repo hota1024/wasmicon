@@ -107,25 +107,21 @@ pub fn port_of(p: &Profile) -> (&'static str, Option<&'static str>) {
 }
 
 /// The command that builds `board`'s firmware with the port features
-/// `features`, from the repository root. A profile that is a firmware
-/// variant adds the port's feature for it after them (`esp32s3-psram` is
-/// `ports/esp32s3` with `psram`). The ESP32-S3 builds through its wrapper
-/// (docs/decisions.md P-10).
+/// `features`, from the repository root, to print (`cargo_argv`).
 #[must_use]
 pub fn build_command(board: &Profile, features: &[&str]) -> String {
-    let (dir, variant) = port_of(board);
-    let mut all: Vec<&str> = features.to_vec();
-    all.extend(variant);
-    let features = if all.is_empty() {
-        String::new()
+    let (cmd, args) = cargo_argv(board, features, false);
+    if cmd == "sh" {
+        format!("sh {}", args.join(" "))
     } else {
-        format!(" --features {}", all.join(","))
-    };
-    if dir == "esp32s3" {
-        format!("sh ports/esp32s3/build.sh build --release{features}")
-    } else {
-        format!("cd ports/{dir} && cargo build --release{features}")
+        format!("cd ports/{} && cargo {}", port_of(board).0, args.join(" "))
     }
+}
+
+/// `build_command` for variant `v`.
+#[must_use]
+pub fn variant_build_command(board: &Profile, v: Variant) -> String {
+    build_command(board, &v.features())
 }
 
 /// What to do about a firmware that sends no trace, for a command that
@@ -135,15 +131,15 @@ pub fn build_command(board: &Profile, features: &[&str]) -> String {
 /// name, when known; `jit` keeps the JIT tier the firmware had.
 #[must_use]
 pub fn trace_fix(board: &Profile, version: Option<&str>, jit: bool) -> String {
-    let v = Variant { trace: true, jit }.name();
+    let v = Variant { trace: true, jit };
     let version = version.unwrap_or("<version>");
-    let features: &[&str] = if jit { &["trace", "jit"] } else { &["trace"] };
     format!(
-        "install and flash a trace build: `wasmicon fw install {version} --board {b} --variant {v}`,\n  \
-         then `wasmicon fw flash {version}/{b}/{v}`; or build the port with `trace`:\n  \
+        "install and flash a trace build: `wasmicon fw install {version} --board {b} --variant {n}`,\n  \
+         then `wasmicon fw flash {version}/{b}/{n}`; or build the port with `trace`:\n  \
          `{cmd}`",
         b = board.name,
-        cmd = build_command(board, features)
+        n = v.name(),
+        cmd = variant_build_command(board, v)
     )
 }
 
@@ -173,18 +169,26 @@ pub fn file_name(version: &str, p: &Profile, v: Variant) -> String {
 }
 
 /// The cargo invocation that builds `p` in variant `v` from the source tree
-/// `source`, as an argv (the ESP32-S3 goes through its wrapper,
-/// docs/decisions.md P-10).
+/// `source`, as an argv (`cargo_argv`, without the port's default
+/// features).
 #[must_use]
 pub fn build_argv(p: &Profile, v: Variant) -> (String, Vec<String>) {
+    cargo_argv(p, &v.features(), true)
+}
+
+/// The cargo invocation that builds `p` with the port features `features`,
+/// as an argv: `cargo` in the port's directory, or the ESP32-S3's wrapper
+/// from the repository root (docs/decisions.md P-10). A profile that is a
+/// firmware variant adds the port's feature for it after them
+/// (`esp32s3-psram` is `ports/esp32s3` with `psram`).
+fn cargo_argv(p: &Profile, features: &[&str], no_default: bool) -> (String, Vec<String>) {
     let (dir, feature) = port_of(p);
-    let mut features: Vec<&str> = v.features();
+    let mut features: Vec<&str> = features.to_vec();
     features.extend(feature);
-    let mut args = vec![
-        "build".to_string(),
-        "--release".to_string(),
-        "--no-default-features".to_string(),
-    ];
+    let mut args = vec!["build".to_string(), "--release".to_string()];
+    if no_default {
+        args.push("--no-default-features".to_string());
+    }
     if !features.is_empty() {
         args.push("--features".to_string());
         args.push(features.join(","));

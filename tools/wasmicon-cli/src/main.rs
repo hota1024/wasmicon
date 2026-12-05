@@ -189,11 +189,11 @@ fn dispatch() -> Result<bool> {
         "pack" => pack::run(&parse_pack(args)?),
         "deploy" => deploy::run(&parse_deploy(args)?),
         "monitor" => match parse_monitor(args)? {
-            Monitor::Uart(o, source) => monitor::run(&o, source),
+            Monitor::Uart(o) => monitor::run(&o),
             Monitor::Console(o) => console::run(&o),
             Monitor::Rtt { board, elf, opts } => {
                 let target = monitor::rtt_target(board, elf.as_deref(), opts.port.as_deref())?;
-                monitor::report(&monitor::run_rtt(&target, &opts)?, monitor::Source::Rtt)
+                monitor::report(&monitor::run_rtt(&target, &opts)?, opts.source)
             }
         },
         "trace" => match parse_trace(args)? {
@@ -585,8 +585,9 @@ fn parse_pack(args: impl Iterator<Item = String>) -> Result<pack::Options> {
 }
 
 enum Monitor {
-    /// UART0, and what `report` suspects when nothing comes.
-    Uart(monitor::Options, monitor::Source),
+    /// UART0; `Options::source` says what `report` suspects when nothing
+    /// comes.
+    Uart(monitor::Options),
     Console(console::Options),
     Rtt {
         board: &'static Profile,
@@ -688,7 +689,7 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
                 out,
                 idle,
                 timeout,
-                stop_without_trace: true,
+                source: monitor::Source::Rtt,
             },
         });
     }
@@ -710,19 +711,14 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
     } else {
         monitor::Source::Uart
     };
-    Ok(Monitor::Uart(
-        monitor::Options {
-            port,
-            baud: baud.unwrap_or(monitor::DEFAULT_BAUD),
-            out,
-            idle,
-            timeout,
-            // `--board` asks for the trace; plain `monitor` may be reading
-            // the log on UART0.
-            stop_without_trace: esp_board.is_some(),
-        },
+    Ok(Monitor::Uart(monitor::Options {
+        port,
+        baud: baud.unwrap_or(monitor::DEFAULT_BAUD),
+        out,
+        idle,
+        timeout,
         source,
-    ))
+    }))
 }
 
 enum TraceCmd {

@@ -52,11 +52,10 @@ pub struct Options {
     pub idle: Option<Duration>,
     /// Overall limit. `None` = none.
     pub timeout: Option<Duration>,
-    /// End the capture at the firmware's identity line when it says
-    /// `trace=off`: for a capture that exists for the trace (`deploy
-    /// --monitor`, `monitor --board`). Plain `monitor` reads on, since UART0
-    /// still carries the log there.
-    pub stop_without_trace: bool,
+    /// Where the capture comes from: what `report` suspects when it is
+    /// empty, and whether a `trace=off` identity line ends it
+    /// (`Source::stops_without_trace`).
+    pub source: Source,
 }
 
 /// Result of a capture.
@@ -85,7 +84,7 @@ pub enum Stopped {
     Timeout,
     /// The other end closed (USB unplugged).
     Closed,
-    /// The firmware said `trace=off` (`Options::stop_without_trace`).
+    /// The firmware said `trace=off` (`Source::stops_without_trace`).
     NoTrace,
 }
 
@@ -382,7 +381,7 @@ pub fn stream<R: Read + Send + 'static>(
 }
 
 /// `stream`, which with `stop_without_trace` ends as soon as the firmware's
-/// identity line says `trace=off` (`Options::stop_without_trace`).
+/// identity line says `trace=off` (`Source::stops_without_trace`).
 ///
 /// # Errors
 /// When writing fails.
@@ -492,8 +491,10 @@ pub fn stream_with<R: Read + Send + 'static>(
 /// Whether `line` is the firmware's identity line of a build without the
 /// trace (` trace=off`, `identity::describe`).
 fn says_trace_off(line: &[u8]) -> bool {
-    line.starts_with(wasmicon_port::identity::PREFIX.as_bytes())
-        && line.split(|b| *b == b' ').any(|w| w == b"trace=off")
+    std::str::from_utf8(line)
+        .ok()
+        .and_then(crate::trace::IdLine::parse)
+        .is_some_and(|id| id.trace_off)
 }
 
 /// What `report` says about a capture whose firmware said `trace=off` in its
@@ -502,22 +503,13 @@ fn says_trace_off(line: &[u8]) -> bool {
 /// release) and the JIT come from the line.
 #[must_use]
 pub fn no_trace_hint(line: &str) -> String {
-    let mut words = line
-        .strip_prefix(wasmicon_port::identity::PREFIX)
-        .unwrap_or(line)
-        .split(' ');
-    let profile = words
-        .next()
-        .and_then(|n| crate::pack::resolve_board(n).ok());
-    let mut version = None;
-    let mut jit = false;
-    for w in words {
-        if let Some(v) = w.strip_prefix("fw=") {
-            // A local build's name (`+local.<hash>`) is not a release.
-            version = (!v.contains('+') && crate::fw::store::check_version(v).is_ok()).then_some(v);
-        }
-        jit |= w == "jit";
-    }
+    let id = crate::trace::IdLine::parse(line);
+    let profile = id.and_then(|i| crate::pack::resolve_board(i.profile).ok());
+    // A local build's name (`+local.<hash>`) is not a release.
+    let version = id
+        .and_then(|i| i.fw)
+        .filter(|v| !v.contains('+') && crate::fw::store::check_version(v).is_ok());
+    let jit = id.is_some_and(|i| i.jit);
     let fix = match profile {
         Some(p) => crate::fw::trace_fix(p, version, jit),
         None => "flash a firmware built with the trace (`--variant trace` of \
@@ -563,11 +555,12 @@ fn count_trace_lines(chunk: &[u8], partial: &mut Vec<u8>) -> usize {
     n
 }
 
-/// Captures UART0; `source` says what `report` suspects when nothing comes.
+/// Captures UART0; `opts.source` says what `report` suspects when nothing
+/// comes.
 ///
 /// # Errors
 /// When no port can be chosen or opened, or writing fails.
-pub fn run(opts: &Options, source: Source) -> Result<bool> {
+pub fn run(opts: &Options) -> Result<bool> {
     let port = choose(&ports(), opts.port.as_deref())?;
     let session = open(&port, opts.baud)?;
     eprintln!(
@@ -575,7 +568,7 @@ pub fn run(opts: &Options, source: Source) -> Result<bool> {
         session.port().display(),
         opts.baud
     );
-    capture(session, opts, source)
+    capture(session, opts)
 }
 
 /// Captures from an already open port.
@@ -585,8 +578,8 @@ pub fn run(opts: &Options, source: Source) -> Result<bool> {
 ///
 /// # Errors
 /// When writing fails.
-pub fn capture(session: Session, opts: &Options, source: Source) -> Result<bool> {
-    report(&capture_stats(session, opts)?, source)
+pub fn capture(session: Session, opts: &Options) -> Result<bool> {
+    report(&capture_stats(session, opts)?, opts.source)
 }
 
 /// `capture`, returning what was seen instead of judging it (for `deploy`).
@@ -604,7 +597,7 @@ pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
         &mut sink,
         opts.idle,
         opts.timeout,
-        opts.stop_without_trace,
+        opts.source.stops_without_trace(),
     )?;
     sink.finish()?;
     Ok(stats)
@@ -620,8 +613,8 @@ pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
 ///
 /// # Errors
 /// When the tool cannot be started or writing fails.
-pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options, source: Source) -> Result<bool> {
-    report(&capture_cmd_stats(cmd, args, opts)?, source)
+pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options) -> Result<bool> {
+    report(&capture_cmd_stats(cmd, args, opts)?, opts.source)
 }
 
 /// `capture_cmd`, returning what was seen instead of judging it (for
@@ -659,7 +652,7 @@ pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Sta
         &mut sink,
         opts.idle,
         opts.timeout,
-        opts.stop_without_trace,
+        opts.source.stops_without_trace(),
     );
     let finished = sink.finish();
 
@@ -819,8 +812,7 @@ pub fn check_board_build(id: &str, board: &Profile) -> Result<()> {
 /// (docs/verification-report.md §68).
 #[must_use]
 pub fn has_rtt_block(elf: &[u8]) -> bool {
-    const NAME: &[u8] = b"\0_SEGGER_RTT\0";
-    elf.windows(NAME.len()).any(|w| w == NAME)
+    crate::trace::contains(elf, b"\0_SEGGER_RTT\0")
 }
 
 /// The `probe-rs attach` arguments that print the RTT trace as it comes:
@@ -1037,6 +1029,17 @@ pub enum Source {
     UartEsp,
     /// RTT through the chip's USB-Serial-JTAG (an ESP32 board).
     Rtt,
+}
+
+impl Source {
+    /// Whether a `trace=off` identity line ends the capture: for every
+    /// capture that exists for the trace (`deploy --monitor`, `monitor
+    /// --board`). Plain `monitor` (`Uart`) reads on, since UART0 carries the
+    /// log too.
+    #[must_use]
+    pub fn stops_without_trace(self) -> bool {
+        self != Source::Uart
+    }
 }
 
 /// Prints the capture result and returns whether the capture is usable: it
