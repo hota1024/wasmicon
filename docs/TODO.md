@@ -2294,7 +2294,8 @@ this manager (the owner, 2026-11-30; §4).
           `notrace` build ID and an `--elf` without `_SEGGER_RTT` before flashing, and
           stop at a `trace=off` identity line, each naming `fw install --variant trace` /
           `fw flash` or `--features trace`. CI lints and builds the default and
-          `--features trace` on every port job. The default build's native stack: S3
+          `--features trace` on every port job, and lints `trace,jit` (the P4 also
+          `trace,psram`), which the flip had left unchecked. The default build's native stack: S3
           25,120 -> 25,144 B, C5 19,676 -> 19,680 B (the RTT buffers were in `dram2`),
           above the 17,000 B floor. Tested with the CLI's tests only; **not run on a
           board**
