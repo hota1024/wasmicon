@@ -1009,6 +1009,20 @@ fn uart_loopback_rs_traces_the_loopback() {
         want += &drop;
         want += &log(&format!("{baud} baud: match"));
     }
+    // The ring wrap: 140 two-byte messages, each read back a byte at a time.
+    want += &format!("{uart}static]port.open(1, 115200, 0, 0)\n< 0 [1]\n");
+    for i in 0..140u32 {
+        let message = [(2 * i) as u8, (2 * i + 1) as u8];
+        want += &format!(
+            "{uart}method]port.write(1, 0x{})\n< 0\n{uart}method]port.flush(1)\n< 0\n",
+            hex(&message)
+        );
+        for b in message {
+            want += &read(&[b], 100);
+        }
+    }
+    want += &drop;
+    want += &log("ring wrap: match");
     want += &log("uart-loopback done");
     assert_eq!(trace, want);
 }

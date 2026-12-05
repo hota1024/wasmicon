@@ -27,6 +27,14 @@
 //!   must hold everything that arrived meanwhile.
 //! - A read that does not wait then times out: nothing extra arrived.
 //!
+//! Last, at 115200 baud on a fresh port, `WRAP_MESSAGES` messages of 2
+//! bytes, each written, flushed and read back one byte at a time. An ESP
+//! chip receives each message into a descriptor of its own, so the messages
+//! go round its ring of 130 descriptors more than once and the second byte
+//! of one message is read from the middle of the ring's last descriptor,
+//! where esp-hal 1.2.2 handed out the first byte again
+//! (docs/verification-report.md §78).
+//!
 //! Each rate logs one verdict line. No log carries a time reading, so the
 //! trace is the same on every run.
 
@@ -72,6 +80,10 @@ const CHUNK: usize = 1024;
 /// 4096 bytes every board holds.
 const FLOOD: usize = 8192;
 
+/// The 2-byte messages of the last part: more than the 130 descriptors of
+/// an ESP chip's ring (`uart_rx::RING_DESCS`).
+const WRAP_MESSAGES: u32 = 140;
+
 /// How long to wait after the flood left the TX pin before reading, so the
 /// last bytes have arrived on every board.
 const SETTLE_MS: u32 = 50;
@@ -95,6 +107,14 @@ pub extern "C" fn run() {
                 log::error(why);
                 log::error(mismatched);
             }
+        }
+    }
+
+    match wrap() {
+        Ok(()) => log::info("ring wrap: match"),
+        Err(why) => {
+            log::error(why);
+            log::error("ring wrap: mismatch");
         }
     }
 
@@ -178,6 +198,27 @@ fn transfer(baud: u32, chunk: &[u8; CHUNK]) -> Result<(), &'static str> {
         Err(ErrorCode::Timeout) => Ok(()),
         _ => Err("1 KiB: extra bytes"),
     }
+}
+
+/// The 2-byte messages, read back a byte at a time, at `BAUD` on a port of
+/// its own. Returns what went wrong first.
+fn wrap() -> Result<(), &'static str> {
+    let port = Port::open(UART, BAUD, Parity::None, StopBits::One).map_err(|_| "open failed")?;
+    for i in 0..WRAP_MESSAGES {
+        let message = [(2 * i) as u8, (2 * i + 1) as u8];
+        port.write(&message)
+            .and_then(|()| port.flush())
+            .map_err(|_| "wrap: write failed")?;
+        for expected in message {
+            let mut one = [0u8; 1];
+            port.read(&mut one, READ_TIMEOUT_MS)
+                .map_err(|_| "wrap: read failed")?;
+            if one[0] != expected {
+                return Err("wrap: wrong byte");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A timeout that covers `bytes` on the line at `baud` (ten bit times per

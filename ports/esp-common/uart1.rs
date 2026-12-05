@@ -27,6 +27,12 @@
 //!   amount unknown.
 //! - Received bytes are taken only from the ring, never from the RX FIFO by
 //!   the CPU, the path docs/verification-report.md §72 rules out.
+//! - The ring is consumed a whole descriptor at a time, into `Running::stage`,
+//!   and `take` hands out bytes from there. esp-hal 1.2.2's
+//!   `DmaRxStreamBufView::peek` ignores the read offset inside the ring's last
+//!   descriptor, so a partial `pop` there returns the descriptor's first bytes
+//!   again; with the offset always 0 that path is never taken
+//!   (docs/verification-report.md §78).
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -44,6 +50,7 @@ use esp_hal::Blocking;
 use wasmicon_core::generated::uart::{Parity, StopBits};
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_port::roles::UartPins;
+use wasmicon_port::UART_MAX_READ;
 use wasmicon_port::uart_rx::{rx_idle_bits, StallWatch, RING_CHUNK, RING_DESCS, RING_LEN};
 use wasmicon_port::{Board, BoardResult, UartConfig, UartTake};
 
@@ -122,12 +129,21 @@ const _: () = assert!(RING_LEN & 63 == 0);
 
 type Transfer = UhciDmaRxTransfer<'static, Blocking, DmaRxStreamBuf>;
 
+/// Bytes `Running::stage` holds: what is left of one descriptor after a
+/// read, plus the next descriptor.
+const STAGE: usize = UART_MAX_READ - 1 + RING_CHUNK;
+
 /// A running receive ring.
 struct Running {
     transfer: Transfer,
-    /// Bytes taken since the ring started, for `StallWatch`.
+    /// Bytes consumed from the ring since it started, for `StallWatch`.
     taken: u64,
     watch: StallWatch,
+    /// Bytes consumed from the ring and not yet handed out: the ring is
+    /// consumed whole descriptors at a time (see the module comment).
+    stage: [u8; STAGE],
+    /// How many bytes at the start of `stage` are valid.
+    staged: usize,
 }
 
 /// The receive half of an open UART1.
@@ -377,19 +393,37 @@ impl<C: Chip> Uart1<C> {
             restart::<C>(&mut open.rx, ring);
             return Err(ErrorCode::Io);
         }
-        if available < buf.len() {
+        if run.staged + available < buf.len() {
             return Ok(UartTake::Waiting);
         }
-        let n = run.transfer.pop(buf);
-        run.taken += n as u64;
-        if n == buf.len() {
-            Ok(UartTake::Taken)
-        } else {
-            // `available_bytes` counted bytes `pop` did not find: the ring is
-            // not what it said, so treat it as a loss.
-            restart::<C>(&mut open.rx, ring);
-            Err(ErrorCode::Io)
+        // Move whole descriptors into `stage` until it holds the read. The
+        // read offset in the ring is 0 here, so `peek` starts at a
+        // descriptor, and its first descriptor is at most `RING_CHUNK` bytes
+        // (`peek` ends at a descriptor that is not full).
+        while run.staged < buf.len() {
+            let chunk = run.transfer.peek();
+            let k = chunk.len().min(RING_CHUNK);
+            if k == 0 {
+                break;
+            }
+            run.stage[run.staged..run.staged + k].copy_from_slice(&chunk[..k]);
+            if run.transfer.consume(k) != k {
+                break;
+            }
+            run.staged += k;
+            run.taken += k as u64;
         }
+        if run.staged < buf.len() {
+            // `available_bytes` counted bytes the ring did not hand over:
+            // the ring is not what it said, so treat it as a loss.
+            restart::<C>(&mut open.rx, ring);
+            return Err(ErrorCode::Io);
+        }
+        let n = buf.len();
+        buf.copy_from_slice(&run.stage[..n]);
+        run.stage.copy_within(n..run.staged, 0);
+        run.staged -= n;
+        Ok(UartTake::Taken)
     }
 
     /// Waits for pending TX bytes, stops the ring and releases UART1.
@@ -466,6 +500,8 @@ impl Running {
             transfer,
             taken: 0,
             watch: StallWatch::new(),
+            stage: [0; STAGE],
+            staged: 0,
         }
     }
 }
