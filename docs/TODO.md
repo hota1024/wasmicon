@@ -835,7 +835,8 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     descriptors into a stage, and the loopback app reads across the ring's end. Left from §77:
     - on the P4, why probe-rs polling starves the DMA (9-10 KB/s of a 92 KB/s stream)
     - the stall watchdog firing without a probe (up to 11 times a minute with 32-byte descriptors)
-    - the S3 and C5 with an external sender
+    - the S3 and C5 with an external sender (the RP2350 read the Debug Probe's 86.5 KB/s with no
+      break, through core halts too, §77)
     - the P4 with the new loopback app
     - the RP2350 with the new loopback app (its host trace grew to 1,544 lines)
     - moving to an esp-hal release with the `peek` fix, which would let the stage go. Next to test on the P4 (unverified hypothesis,
@@ -859,7 +860,7 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
       1000000 baud, so UART1's RX DREQ paces the ring byte by byte
       (docs/verification-report.md §74), and the DMA keeps writing the ring while the core
       is halted, every byte kept up to 4,096 and `io` once beyond (§75). Left: a continuous
-      external stream through halts and guest reads (docs/guest-uart-proposal.md §7)
+      external stream through halts and guest reads (docs/guest-uart-proposal.md §7): done in §77, no break
   - [x] **UART pins on the ESP32-P4 (M5Stack Tab5)** (2026-12-02): GPIO6 / GPIO7, M5-Bus pins
     16 / 15 (`PC_TX` / `PC_RX`), in `apps/uart-loopback-rs/wasmicon.toml` (docs/abi-spec.md §8)
 

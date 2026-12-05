@@ -3693,8 +3693,23 @@ Results:
      sending.
    - No byte was lost without an `io`.
 
+The RP2350, the same guest on the Pico 2 W:
+- **Setup:** the GP8-GP9 jumper removed, and the Raspberry Pi Debug Probe's UART TX on GP9 sent the
+  same counter at 921600 baud. The probe sends 86.5 KB/s (7.35 MB in 85 s).
+- **Firmware:** the default (notrace) build of `ports/rp2350` at `7a55132`, which has the same UART
+  code as this branch. The log was read on the USB console.
+- **Without stops:** 5.19 MB in 60 s, all the probe sent, with no break. Two `io` at 0 and 1 ms
+  came from the stream that was already running when the port opened.
+- **With stops:** in a second run, `probe-rs debug` halted the core eight times: five `break`s with
+  `c` sent 30 ms later, then three with `c` 300 ms later.
+  - Every 300 ms halt (about 26 KB arriving, over the 4 KiB ring) gave one `io`.
+  - Two of the five short halts gave one `io` each. The REPL's own latency makes those halts longer
+    than 30 ms; how much longer was not measured.
+  - Attaching and detaching probe-rs gave one `io` each.
+  - No break in the counter: every loss was reported.
+
 What this does not say:
 
-- The S3, the C5 and the RP2350 with an external sender, and the S3 and C5 under polling.
+- The S3 and the C5 with an external sender, and under polling.
 - Why the stall watchdog fires, and why polling starves the DMA on the P4.
 - The P4 running the new loopback app (no jumper).
