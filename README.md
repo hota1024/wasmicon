@@ -219,7 +219,7 @@ $w trace diff host.log pico.log
   doctor` lists it). probe-rs needs the firmware's ELF: by default the CLI reads the build
   ID on the board (`wasmicon fw current`) and takes that build as installed by
   `wasmicon fw install` (docs/firmware-manager.md §6); for a firmware you built yourself,
-  pass `--elf <file>`. `wasmicon monitor --board esp32s3` resets the board and captures the
+  pass `--elf <file>` (the build ID is still read and checked). `wasmicon monitor --board esp32s3` resets the board and captures the
   same way. Both need a build with the trace: a `notrace` build ID (the default variant) or
   an ELF without the RTT control block is refused before anything is flashed or reset. The
   `log` goes to UART0 and the USB console (docs/decisions.md A-18), with or without the

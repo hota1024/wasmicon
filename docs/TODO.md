@@ -2312,9 +2312,9 @@ this manager (the owner, 2026-11-30; §4).
           identity line, after the app is written and the board reset. `fw::current::read`
           could read it first (`picotool info -f`, `espflash read-flash`), but on the Pico
           that reboots the old firmware into its app around the UART0 port `deploy` opens
-          before flashing, and on a CH343 port a refusal has no safe `espflash reset`
-          (docs/verification-report.md §10). Needs the ordering worked out on a board;
-          overlaps stage (4) below
+          before flashing; on an ESP board read through a USB-serial bridge it is a new
+          `espflash read-flash` that has not been run there. Needs a board to settle the
+          ordering; overlaps stage (4) below
 - [ ] (4) `check` / `deploy` read the axes and `Config` from the manifest (docs/firmware-manager.md
       §7); the `[firmware]` pin (§8-2, §8-5); the warning on flashing an older build over a
       newer config slot; `deploy` stops before writing a `[runtime] jit` app to a build
