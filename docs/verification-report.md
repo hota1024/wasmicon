@@ -3589,9 +3589,13 @@ call returns.
 
 Every read returned the bytes written, in order, and no read found an extra byte. Two departures:
 
-- On the S3, one read of 60 at 1200 baud in the first run took 213 ms, the old 256-bit threshold at
-  1200 baud. It did not come back in three more runs (180 more reads at 1200 baud). The cause is not
-  known.
+- On the S3, one read of 60 at 1200 baud in the first run took 213 ms, close to the old 256-bit
+  threshold at 1200 baud. It was the probe's attach stop instead. The guest was changed to log
+  `time.now-us` on each line and to end with 200 more 1-byte reads at 1200 baud. Under
+  `deploy --monitor`, two runs of four had one read of 215 and 222 ms, both at 308 ms after the app
+  started, where probe-rs attaches after the reset (§72 measured attach stops of 107-210 ms). The
+  other slow reads under polling were at most 26 ms. On the notrace build with no probe, three runs
+  (690 reads at 1200 baud) never took longer than 19.7 ms.
 - On the P4 and the C5 at 1200 baud, after the first 1-byte read of a run, the next four 1-byte
   reads returned within 0.2 ms of the `flush`, with the right byte, in every run; never on the S3.
   On the P4 the same happened with no probe attached. The
@@ -3602,7 +3606,15 @@ Reads slower than the bound under polling (up to 7.6 ms at 9600 and 115200, 28 m
 P4) came with a `flush` that also took longer than its line time, so the core was stopped; with no
 probe the P4's reads were steady.
 
+Attach mid-transfer, (c) of the "Probe stops" plan of docs/guest-uart-proposal.md §7: the trace
+build ran `apps/uart-loopback-rs` from `espflash reset` with no probe, the USB console read the
+log, and `probe-rs attach` started 0.6, 1.0, 1.4, 1.8 and 2.2 s after the reset, one run each. By
+the line times, these spread the attach stop over the edge cases and the 9600 baud part, whose
+1,024-byte transfer takes from about 1.1 to 2.2 s. On the S3, C5 and P4 every run logged all nine
+verdicts as they should be (`match` at the four rates). A loopback is a weak form of this test:
+the core sends the bytes too, so an attach stop also stops the sender once its 128-byte TX FIFO
+is empty.
+
 What this does not say:
 
-- The continuous external stream, the attach mid-transfer, and the P4 stall hypothesis of
-  docs/TODO.md §4.
+- The continuous external stream, and the P4 stall hypothesis of docs/TODO.md §4.

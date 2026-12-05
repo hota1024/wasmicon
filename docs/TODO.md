@@ -823,13 +823,13 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     `uart_rx::StallWatch`), `Interfaces::uart` on in every ESP profile; the identity line
     still fits `identity::LINE_LEN` (276 B for `esp32p4-psram`). The loopback trace matches the
     host's on the S3, C5 and P4 at 9600 to 1000000 baud with probe-rs polling RTT
-    (docs/verification-report.md §73). Left: the probe-stop runs (a) with UART0 and (c) with an
-    attach mid-transfer, and the external sender of docs/guest-uart-proposal.md §7, which is also
+    (docs/verification-report.md §73). Left: the probe-stop run (a) with UART0, and the external sender of docs/guest-uart-proposal.md §7, which is also
     the only way to provoke the P4 ring stall the watchdog handles. After the 32-byte descriptors
     and the shorter idle threshold, the loopback app matches again and a short reply is readable
     within the bound at 1200, 9600 and 115200 baud on the S3, C5 and P4
-    (docs/verification-report.md §76); left there: one 213 ms read on the S3 at 1200 baud that
-    did not come back, and why the C5 and P4 hand a single byte over at once at 1200 baud. Next to test on the P4 (unverified hypothesis,
+    (docs/verification-report.md §76, where a 213 ms read on the S3 turned out to be the probe's
+    attach stop); left there: why the C5 and P4 hand a single byte over at once at 1200 baud.
+    An attach mid-transfer kept every verdict of the loopback app on the three boards (§76). Next to test on the P4 (unverified hypothesis,
     docs/verification-report.md §72): the stall is false sharing of descriptors. esp-hal's
     `DmaRxStreamBufView::consume` invalidates the whole descriptor array, edits the descriptor it
     returns to the DMA and writes the whole array back. Descriptors are 12 bytes, so five share a
