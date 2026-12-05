@@ -398,8 +398,9 @@ impl<C: Chip> Uart1<C> {
         }
         // Move whole descriptors into `stage` until it holds the read. The
         // read offset in the ring is 0 here, so `peek` starts at a
-        // descriptor, and its first descriptor is at most `RING_CHUNK` bytes
-        // (`peek` ends at a descriptor that is not full).
+        // descriptor. It may run on across full descriptors, so each step
+        // takes at most `RING_CHUNK` bytes: exactly the first descriptor,
+        // whether full or closed early by the idle threshold.
         while run.staged < buf.len() {
             let chunk = run.transfer.peek();
             let k = chunk.len().min(RING_CHUNK);
