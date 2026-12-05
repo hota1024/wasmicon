@@ -377,11 +377,12 @@ pub fn stream<R: Read + Send + 'static>(
     idle: Option<Duration>,
     timeout: Option<Duration>,
 ) -> Result<Stats> {
-    stream_with(src, sink, idle, timeout, false)
+    stream_with(src, sink, idle, timeout, Source::Uart)
 }
 
-/// `stream`, which with `stop_without_trace` ends as soon as the firmware's
-/// identity line says `trace=off` (`Source::stops_without_trace`).
+/// `stream` for a capture from `source`: it ends as soon as the firmware's
+/// identity line says `trace=off` when the source stops there
+/// (`Source::stops_without_trace`), and otherwise says it at once.
 ///
 /// # Errors
 /// When writing fails.
@@ -390,7 +391,7 @@ pub fn stream_with<R: Read + Send + 'static>(
     sink: &mut dyn Write,
     idle: Option<Duration>,
     timeout: Option<Duration>,
-    stop_without_trace: bool,
+    source: Source,
 ) -> Result<Stats> {
     // Reading happens on another thread and arrives through a channel so
     // that it can be timed (a serial read blocks, so a timer alone cannot
@@ -417,6 +418,7 @@ pub fn stream_with<R: Read + Send + 'static>(
     let mut no_jit = false;
     let mut dropped = 0usize;
     let mut trace_off: Option<String> = None;
+    let mut said_trace_off = false;
     let mark = wasmicon_port::serial::DROPPED_MARK.as_bytes();
     let mut partial: Vec<u8> = Vec::new();
     let stopped;
@@ -448,9 +450,19 @@ pub fn stream_with<R: Read + Send + 'static>(
                         trace_off = Some(String::from_utf8_lossy(line).into_owned());
                     }
                 });
-                if stop_without_trace && trace_off.is_some() {
-                    stopped = Stopped::NoTrace;
-                    break;
+                if let Some(line) = &trace_off {
+                    if source.stops_without_trace() {
+                        stopped = Stopped::NoTrace;
+                        break;
+                    }
+                    if !said_trace_off {
+                        // Plain `monitor` reads on, for the log on UART0;
+                        // an app that logs without a pause never lets it
+                        // end on silence, so the fix is said now.
+                        eprintln!("{}", trace_off_hint(line, source, false));
+                        eprintln!("  (reading on: UART0 carries the log too)");
+                        said_trace_off = true;
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -520,6 +532,15 @@ pub fn no_trace_hint(line: &str, release: Option<&str>, source: Source, jit: boo
          so there is no trace to capture. To get one, {fix}\n  \
          the log and the firmware's lines of this build: `wasmicon monitor --console`"
     )
+}
+
+/// `no_trace_hint` with the release the line names, when it is installed
+/// (`fw::installed_release`).
+fn trace_off_hint(line: &str, source: Source, jit: bool) -> String {
+    let release = crate::trace::IdLine::parse(line)
+        .and_then(|id| id.fw)
+        .and_then(crate::fw::installed_release);
+    no_trace_hint(line, release, source, jit)
 }
 
 /// Hands every whole line of `chunk` to `on_line`, joining lines that span
@@ -596,7 +617,7 @@ pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
         &mut sink,
         opts.idle,
         opts.timeout,
-        opts.source.stops_without_trace(),
+        opts.source,
     )?;
     sink.finish()?;
     Ok(stats)
@@ -646,13 +667,7 @@ pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Sta
         .with_context(|| format!("cannot take the stdout of {cmd}"))?;
 
     // Whatever happens to the capture, the tool is stopped through `stop`.
-    let streamed = stream_with(
-        out,
-        &mut sink,
-        opts.idle,
-        opts.timeout,
-        opts.source.stops_without_trace(),
-    );
+    let streamed = stream_with(out, &mut sink, opts.idle, opts.timeout, opts.source);
     let finished = sink.finish();
 
     // Check first whether the tool has already died. When `espflash` exits at
@@ -1087,10 +1102,12 @@ pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
     if stats.trace_lines == 0 {
         // The firmware said why: a build without the trace.
         if let Some(line) = &stats.trace_off {
-            let release = crate::trace::IdLine::parse(line)
-                .and_then(|id| id.fw)
-                .and_then(crate::fw::installed_release);
-            eprintln!("{}", no_trace_hint(line, release, source, jit));
+            if source.stops_without_trace() {
+                eprintln!("{}", trace_off_hint(line, source, jit));
+            } else {
+                // `stream_with` gave the fix when the line came.
+                eprintln!("  no trace line: the firmware says `trace=off` (the fix is above)");
+            }
             return Ok(false);
         }
         // "Nothing captured" is never a silent success
