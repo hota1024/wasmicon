@@ -724,7 +724,7 @@ fn a_capture_from_a_firmware_without_the_trace_stops_at_its_identity_line() {
         &mut sink,
         Some(std::time::Duration::from_secs(5)),
         None,
-        true,
+        monitor::Source::UartPico,
     )
     .expect("streams");
     assert!(
@@ -798,7 +798,7 @@ fn a_capture_from_a_firmware_without_the_trace_stops_at_its_identity_line() {
         &mut sink,
         Some(std::time::Duration::from_millis(200)),
         None,
-        true,
+        monitor::Source::UartPico,
     )
     .expect("streams");
     assert!(stats.trace_off.is_none());
