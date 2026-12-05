@@ -3618,3 +3618,82 @@ is empty.
 What this does not say:
 
 - The continuous external stream, and the P4 stall hypothesis of docs/TODO.md §4.
+
+## 78. A continuous external stream into the ESP32-P4's guest UART (2026-12-05)
+
+Question (the external sender of docs/guest-uart-proposal.md §7): with another device sending without
+a pause, does the guest read every byte, and are the losses it cannot avoid reported as `io`, with
+and without probe-rs polling RTT? And how often does the P4's stall watchdog fire?
+
+Setup:
+
+- Board: the Tab5's ESP32-P4, the GPIO6-GPIO7 jumper removed. A CP2102N (3.3 V logic) on the Mac:
+  its TX on M5-Bus pin 15 (GPIO7, UART1 RX), GND on M5-Bus GND.
+- Sender: a Python script (pyserial) writing `i % 251` at 921600 baud without a pause: 7.39 MB in
+  80 s, about 92.4 KB/s, the line rate.
+- Guest: a throwaway app, not in the tree. It opens UART1 at 921600, reads 32 bytes at a time with
+  a 100 ms timeout for 60 s, checks the counter, and logs one line every 5 s.
+- Firmware: the P4 port at `8f96d0a` (feat/notrace-default), and throwaway builds of it on the branch
+  `spike/uart-stream` (not for merging). These log the cause of each `io` and the time spent in and
+  between `uart_take`. Their trace builds also leave the `uart` and `time` calls out of the trace, so
+  that a probe reading RTT does not slow the guest down.
+- Run: the sender started, then `espflash reset` with the USB console read (no probe), or
+  `wasmicon monitor --board esp32p4 --elf` (probe-rs polls RTT for the whole run).
+
+Results:
+
+1. **A guest that checks every byte reads about 35 KB/s**, so the ring overflows about every 73 ms.
+   Each loss came back as one `io` (cause: the RX FIFO overflow), with no gap in the bytes
+   delivered.
+   - The time is the guest's, not the receive path's. `uart_take` took 15 us a call, and 720 us
+     passed between two calls.
+   - A loop of 200,000 additions took 1.85 s on the P4 (1.12 s on the S3, 1.54 s on the C5), the
+     interpreter's known speed (§55).
+   - One host call cost 16.5 us on the P4 (`time.now-us`), and a `read` that does not wait 30.3 us.
+   - `--jit` changed nothing: these builds have no `jit` feature.
+   - 128-byte descriptors gave the same rate.
+2. **A guest that checks only the first and last byte of each read reads at the line rate, 91.7
+   KB/s, and found duplicated bytes no `io` reported.** The cause is a bug in esp-hal 1.2.2.
+   - **What happened:** once per lap of the ring (21.8 times a second), four reads returned the
+     same 32 bytes, then the counter jumped 96. Seen with 128-byte descriptors.
+   - **Cause:** `DmaRxStreamBufView::peek` in esp-hal 1.2.2 ignores the read offset inside the
+     ring's last descriptor. A `pop` that ends in the middle of that descriptor gives its first
+     bytes again at the next `pop`. esp-hal's main branch computes that slice with the offset
+     (`offset_in_buffer`); 1.2.2 does not.
+   - **Counts:** 2,636 breaks in 60 s with 32-byte descriptors, 6,550 with 128-byte ones.
+   - **Why §73 and §76 missed it:** the loopback app's reads never stopped in the middle of the
+     last descriptor.
+3. **The fix:** `ports/esp-common/uart1.rs` now consumes the ring a whole descriptor at a time, into
+   a 63-byte stage that `take` hands bytes out from, so the read offset stays 0 and that path of
+   `peek` is never taken.
+   - **Results:** the P4's default build of `feat/guest-uart` with the fix read the stream for 60 s
+     with no break. The one `io` came at 1 ms, from the stream that was already running when the
+     port opened.
+   - **New part of the loopback app:** 140 two-byte messages, each read back one byte at a time,
+     so that one is read from the middle of the last descriptor.
+     - Without the fix it fails on the S3 and the C5 (`wrap: wrong byte`).
+     - With the fix both match the host: 1,544 lines, two runs each, no `! dropped`.
+     - The P4 was not run (its jumper was off).
+4. **The P4's stall watchdog fired without a probe**, unlike in §72, where it fired only while the
+   probe polled. Counts by run with 32-byte descriptors:
+   - 6 and 11 times in two 60 s runs of the throwaway notrace build, before the fix
+   - 6 times after the fix
+   - 0 times in the default build with the fix
+   - With 128-byte descriptors: 0 and 1 times.
+
+   Each stall came back as one `io`, and its bytes were lost. More stalls with 32-byte descriptors,
+   which close four times as often, fit the false-sharing hypothesis of docs/TODO.md §4, but do not
+   prove it.
+5. **With probe-rs polling RTT, the guest read only 9-10 KB/s**, with about 16 `io` a second, all of
+   them RX FIFO overflows. The same held with 32- and 128-byte descriptors.
+   - `uart_take` still took about 4 us and 18 us passed between calls, so the guest kept calling
+     and found the ring empty: the DMA stopped draining the RX FIFO for a while.
+   - Why the probe's polling does that on the P4 is not known. §72 saw no such loss with UHCI
+     sending.
+   - No byte was lost without an `io`.
+
+What this does not say:
+
+- The S3, the C5 and the RP2350 with an external sender, and the S3 and C5 under polling.
+- Why the stall watchdog fires, and why polling starves the DMA on the P4.
+- The P4 running the new loopback app (no jumper).

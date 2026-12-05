@@ -829,7 +829,16 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     within the bound at 1200, 9600 and 115200 baud on the S3, C5 and P4
     (docs/verification-report.md §76, where a 213 ms read on the S3 turned out to be the probe's
     attach stop); left there: why the C5 and P4 hand a single byte over at once at 1200 baud.
-    An attach mid-transfer kept every verdict of the loopback app on the three boards (§76). Next to test on the P4 (unverified hypothesis,
+    An attach mid-transfer kept every verdict of the loopback app on the three boards (§76).
+    The external stream (docs/verification-report.md §78) found that esp-hal 1.2.2's `peek`
+    ignores the read offset in the ring's last descriptor. The port now consumes whole
+    descriptors into a stage, and the loopback app reads across the ring's end. Left from §78:
+    - on the P4, why probe-rs polling starves the DMA (9-10 KB/s of a 92 KB/s stream)
+    - the stall watchdog firing without a probe (up to 11 times a minute with 32-byte descriptors)
+    - the S3 and C5 with an external sender
+    - the P4 with the new loopback app
+    - the RP2350 with the new loopback app (its host trace grew to 1,544 lines)
+    - moving to an esp-hal release with the `peek` fix, which would let the stage go. Next to test on the P4 (unverified hypothesis,
     docs/verification-report.md §72): the stall is false sharing of descriptors. esp-hal's
     `DmaRxStreamBufView::consume` invalidates the whole descriptor array, edits the descriptor it
     returns to the DMA and writes the whole array back. Descriptors are 12 bytes, so five share a
