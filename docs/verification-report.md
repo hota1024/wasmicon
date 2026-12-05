@@ -3648,7 +3648,8 @@ Results:
    - The time is the guest's, not the receive path's. `uart_take` took 15 us a call, and 720 us
      passed between two calls.
    - A loop of 200,000 additions took 1.85 s on the P4 (1.12 s on the S3, 1.54 s on the C5), the
-     interpreter's known speed (§55).
+     interpreter's known speed: §54 measured 7.0 s for 1,000,000 iterations of `bench-rs`'s
+     `loop` on the S3.
    - One host call cost 16.5 us on the P4 (`time.now-us`), and a `read` that does not wait 30.3 us.
    - `--jit` changed nothing: these builds have no `jit` feature.
    - 128-byte descriptors gave the same rate.
