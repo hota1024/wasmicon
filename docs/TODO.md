@@ -2307,6 +2307,14 @@ this manager (the owner, 2026-11-30; §4).
           on an ESP board that runs a `notrace` build: the build ID is now read with
           `--elf` too (`espflash read-flash --after no-reset`), so this is refused before
           flashing and the board is reset. Only the CLI's tests cover it
+    - [ ] `deploy --monitor` on a Pico, and on an ESP board with `--uart`, reads no build
+          ID before writing: a `notrace` firmware is found only at its `trace=off`
+          identity line, after the app is written and the board reset. `fw::current::read`
+          could read it first (`picotool info -f`, `espflash read-flash`), but on the Pico
+          that reboots the old firmware into its app around the UART0 port `deploy` opens
+          before flashing, and on a CH343 port a refusal has no safe `espflash reset`
+          (docs/verification-report.md §10). Needs the ordering worked out on a board;
+          overlaps stage (4) below
 - [ ] (4) `check` / `deploy` read the axes and `Config` from the manifest (docs/firmware-manager.md
       §7); the `[firmware]` pin (§8-2, §8-5); the warning on flashing an older build over a
       newer config slot; `deploy` stops before writing a `[runtime] jit` app to a build
