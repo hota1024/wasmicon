@@ -503,10 +503,9 @@ pub fn stream_with<R: Read + Send + 'static>(
 /// Whether `line` is the firmware's identity line of a build without the
 /// trace (` trace=off`, `identity::describe`).
 fn says_trace_off(line: &[u8]) -> bool {
-    std::str::from_utf8(line)
-        .ok()
-        .and_then(crate::trace::IdLine::parse)
-        .is_some_and(|id| id.trace_off)
+    // Lossy, as the line is kept: a noise byte elsewhere in it must not
+    // hide the word.
+    crate::trace::IdLine::parse(&String::from_utf8_lossy(line)).is_some_and(|id| id.trace_off)
 }
 
 /// What `report` says about a capture whose firmware said `trace=off` in its
@@ -1102,12 +1101,9 @@ pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
     if stats.trace_lines == 0 {
         // The firmware said why: a build without the trace.
         if let Some(line) = &stats.trace_off {
-            if source.stops_without_trace() {
-                eprintln!("{}", trace_off_hint(line, source, jit));
-            } else {
-                // `stream_with` gave the fix when the line came.
-                eprintln!("  no trace line: the firmware says `trace=off` (the fix is above)");
-            }
+            // Plain `monitor` gave it when the line came too, maybe far
+            // above a long log; said again here, where the capture ends.
+            eprintln!("{}", trace_off_hint(line, source, jit));
             return Ok(false);
         }
         // "Nothing captured" is never a silent success
@@ -1524,6 +1520,16 @@ mod tests {
 
         assert!(check_board_build("0.3.1/esp32c5/trace", &profile::ESP32P4, false).is_err());
         assert!(check_board_build("unknown", &profile::ESP32S3, false).is_err());
+    }
+
+    #[test]
+    fn a_noise_byte_does_not_hide_trace_off() {
+        assert!(says_trace_off(
+            b"wasmicon id rp2350 fw=0.1.0\xff trace=off pages=4"
+        ));
+        assert!(!says_trace_off(
+            b"wasmicon id rp2350 fw=0.1.0\xff trace=on pages=4"
+        ));
     }
 
     #[test]

@@ -352,6 +352,61 @@ fn install_all_names_the_default_and_the_trace_build_to_flash() {
 }
 
 #[test]
+fn a_trace_fix_names_a_release_only_when_it_is_installed() {
+    // A build by hand carries the port's package version, which names no
+    // release; only the store tells it from one (`fw::installed_release`).
+    // `trace diff` gives the fix for a `trace=off` capture without a board.
+    let source = fake_release(
+        "fix-release",
+        "0.3.1",
+        &[(&profile::RP2350, Variant::ALL[2])],
+    );
+    let home = source.parent().expect("parent").join("home");
+    std::fs::create_dir_all(&home).expect("creates");
+    let (ok, out) = wasmicon(
+        &home,
+        &source,
+        &["fw", "install", "0.3.1", "--board", "rp2350"],
+    );
+    assert!(ok, "{out}");
+    let traced = home.join("a.log");
+    std::fs::write(&traced, "> a/b(1)\n< 0\n").expect("writes");
+    let diff = |fw: &str| {
+        let off = home.join("off.log");
+        std::fs::write(
+            &off,
+            format!("wasmicon id rp2350 fw={fw} git=x trace=off pages=4\n[wasm] hi\n"),
+        )
+        .expect("writes");
+        let (ok, out) = wasmicon(
+            &home,
+            &source,
+            &[
+                "trace",
+                "diff",
+                traced.to_str().expect("utf-8"),
+                off.to_str().expect("utf-8"),
+            ],
+        );
+        assert!(!ok, "{out}");
+        out
+    };
+    let out = diff("0.3.1");
+    assert!(
+        out.contains("install and flash its trace build: `wasmicon fw install 0.3.1 --board rp2350 --variant trace`"),
+        "{out}"
+    );
+    for name in ["0.1.0", "0.3.1+local.1a2b"] {
+        let out = diff(name);
+        assert!(
+            out.contains("build the port with `trace`: `cd ports/rp2350")
+                && out.contains("`wasmicon fw install <version> --board rp2350 --variant trace`"),
+            "{name}: {out}"
+        );
+    }
+}
+
+#[test]
 fn a_download_that_does_not_match_is_not_kept() {
     let source = fake_release("corrupt", "0.3.1", &[(&profile::RP2350, Variant::ALL[0])]);
     let file = source.join(fw::file_name("0.3.1", &profile::RP2350, Variant::ALL[0]));
