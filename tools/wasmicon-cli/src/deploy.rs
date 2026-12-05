@@ -452,7 +452,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                 out: opts.out.clone(),
                 idle: opts.idle,
                 timeout: opts.timeout,
-                stop_without_trace: true,
+                source: monitor::Source::Rtt,
             },
         );
         if taken.is_err() {
@@ -483,7 +483,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                 out: opts.out.clone(),
                 idle: opts.idle,
                 timeout: opts.timeout,
-                stop_without_trace: true,
+                source: monitor::Source::UartEsp,
             },
         );
         if taken.is_err() {
@@ -530,7 +530,7 @@ pub fn run(opts: &Options) -> Result<bool> {
             out: opts.out.clone(),
             idle: opts.idle,
             timeout: opts.timeout,
-            stop_without_trace: true,
+            source: monitor::Source::UartPico,
         },
     )?;
     // Only a Pico board gets here: an ESP32 board shares its port (RTT or
@@ -564,14 +564,26 @@ pub fn judge_capture(plan: &Plan, stats: &monitor::Stats, source: monitor::Sourc
 /// the repository root (`fw::build_command`).
 #[must_use]
 pub fn jit_build_command(board: &Profile) -> String {
-    crate::fw::build_command(board, &["jit"])
+    crate::fw::variant_build_command(
+        board,
+        crate::fw::Variant {
+            trace: false,
+            jit: true,
+        },
+    )
 }
 
 /// `jit_build_command` with the trace too, for what `deploy --monitor`
 /// prints: the default build has none (docs/decisions.md A-20).
 #[must_use]
 pub fn jit_trace_build_command(board: &Profile) -> String {
-    crate::fw::build_command(board, &["trace", "jit"])
+    crate::fw::variant_build_command(
+        board,
+        crate::fw::Variant {
+            trace: true,
+            jit: true,
+        },
+    )
 }
 
 /// Prints what is about to be written. The byte counts are what reaches
