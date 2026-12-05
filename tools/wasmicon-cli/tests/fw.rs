@@ -299,7 +299,7 @@ fn install_takes_the_board_s_build_and_checks_its_hash() {
     // (`fw::installed_build`, which the RTT capture's ELF lookup shares).
     let (ok, out) = wasmicon(&home, &source, &["fw", "flash", "0.9.9/esp32c5/trace"]);
     assert!(
-        !ok && out.contains("0.9.9/esp32c5/trace is not installed")
+        !ok && out.contains("`0.9.9/esp32c5/trace` is not installed")
             && out.contains("fw install 0.9.9 --board esp32c5"),
         "{out}"
     );

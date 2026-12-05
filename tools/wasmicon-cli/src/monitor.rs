@@ -499,21 +499,20 @@ fn says_trace_off(line: &[u8]) -> bool {
 
 /// What `report` says about a capture whose firmware said `trace=off` in its
 /// identity line `line`: there is no trace to capture, and how to get a
-/// firmware that sends one. The profile, the build name (when it names a
-/// release) and the JIT come from the line.
+/// firmware that sends one (`fw::trace_fix`). The profile and the JIT come
+/// from the line; `release` is the release it names (`fw::installed_release`);
+/// `jit` adds the app's `[runtime] jit`; `source` says whether UART0 or RTT
+/// is read.
 #[must_use]
-pub fn no_trace_hint(line: &str) -> String {
+pub fn no_trace_hint(line: &str, release: Option<&str>, source: Source, jit: bool) -> String {
     let id = crate::trace::IdLine::parse(line);
     let profile = id.and_then(|i| crate::pack::resolve_board(i.profile).ok());
-    // A local build's name (`+local.<hash>`) is not a release.
-    let version = id
-        .and_then(|i| i.fw)
-        .filter(|v| !v.contains('+') && crate::fw::store::check_version(v).is_ok());
-    let jit = id.is_some_and(|i| i.jit);
+    let jit = jit || id.is_some_and(|i| i.jit);
     let fix = match profile {
-        Some(p) => crate::fw::trace_fix(p, version, jit),
+        Some(p) => crate::fw::trace_fix(p, release, jit, source != Source::Rtt),
         None => "flash a firmware built with the trace (`--variant trace` of \
-                 `wasmicon fw install`, or a port built with `--features trace`)"
+                 `wasmicon fw install`, or a port built with `--features trace`;\n  \
+                 `trace-uart` for an ESP32 board read on UART0)"
             .to_string(),
     };
     format!(
@@ -579,7 +578,7 @@ pub fn run(opts: &Options) -> Result<bool> {
 /// # Errors
 /// When writing fails.
 pub fn capture(session: Session, opts: &Options) -> Result<bool> {
-    report(&capture_stats(session, opts)?, opts.source)
+    report(&capture_stats(session, opts)?, opts.source, false)
 }
 
 /// `capture`, returning what was seen instead of judging it (for `deploy`).
@@ -614,7 +613,7 @@ pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
 /// # Errors
 /// When the tool cannot be started or writing fails.
 pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options) -> Result<bool> {
-    report(&capture_cmd_stats(cmd, args, opts)?, opts.source)
+    report(&capture_cmd_stats(cmd, args, opts)?, opts.source, false)
 }
 
 /// `capture_cmd`, returning what was seen instead of judging it (for
@@ -778,29 +777,31 @@ fn check_probe_rs() -> Result<()> {
 }
 
 /// Checks the build ID read from the board before its ELF is used for an
-/// RTT capture: the build must send a trace and be for `board`.
+/// RTT capture: the build must send a trace and be for `board`. `jit`: the
+/// app asks for the JIT, so the fix names a build with it.
 ///
 /// # Errors
 /// When `id` is not a build ID, is a `notrace` build, or names another
 /// profile than `board`.
-pub fn check_board_build(id: &str, board: &Profile) -> Result<()> {
+pub fn check_board_build(id: &str, board: &Profile, jit: bool) -> Result<()> {
     let (version, p, variant) = crate::fw::parse_id(id)?;
+    let release = crate::fw::installed_release(&version);
+    let jit = jit || variant.jit;
     if p.name != board.name {
         bail!(
-            "the board runs {id}, a firmware for {}, not {}: pass the board it is with --board, \
-             or flash a {} build: wasmicon fw flash {version}/{}/trace",
+            "the board runs `{id}`, a firmware for `{}`, not `{}`: pass the board it is with \
+             --board,\n  or {}",
             p.name,
             board.name,
-            board.name,
-            board.name
+            crate::fw::trace_fix(board, release, jit, false)
         );
     }
     if !variant.trace {
         // The default variant (docs/decisions.md A-20): said before anything
         // is flashed or reset.
         bail!(
-            "the board runs {id}, which sends no trace (a `notrace` build, the default);\n  {}",
-            crate::fw::trace_fix(p, Some(&version), variant.jit)
+            "the board runs `{id}`, which sends no trace (a `notrace` build, the default);\n  {}",
+            crate::fw::trace_fix(p, release, jit, false)
         );
     }
     Ok(())
@@ -865,6 +866,7 @@ pub fn rtt_target(
     board: &'static Profile,
     elf: Option<&Path>,
     port: Option<&Path>,
+    jit: bool,
 ) -> Result<RttTarget> {
     let Some(chip) = rtt_chip(board) else {
         bail!(
@@ -887,7 +889,7 @@ pub fn rtt_target(
                  (the default build) sends no trace, and one with `trace-uart` sends it to UART0\n  \
                  (read with --uart). To get one over RTT, {}",
                 e.display(),
-                crate::fw::trace_fix(board, None, false)
+                crate::fw::trace_fix(board, None, jit, false)
             );
         }
     }
@@ -915,7 +917,7 @@ pub fn rtt_target(
     check_probe_rs()?;
     let elf = match elf {
         Some(e) => e.to_path_buf(),
-        None => board_elf(board, &dev)?,
+        None => board_elf(board, &dev, jit)?,
     };
     Ok(RttTarget {
         chip,
@@ -936,7 +938,7 @@ pub fn rtt_target(
 /// # Errors
 /// When the build ID cannot be read, the build sends no trace or is for
 /// another profile (`check_board_build`), or that build is not installed.
-fn board_elf(board: &'static Profile, port: &Path) -> Result<PathBuf> {
+fn board_elf(board: &'static Profile, port: &Path, jit: bool) -> Result<PathBuf> {
     let hint = "the RTT trace needs the firmware's ELF, to find its RTT control block: \
                 pass --elf <file>, or flash an installed build with `wasmicon fw flash`; \
                 a firmware built with `trace-uart` is read with --uart";
@@ -949,7 +951,7 @@ fn board_elf(board: &'static Profile, port: &Path) -> Result<PathBuf> {
     .context(hint)
     .and_then(|id| {
         eprintln!("the board runs {id}");
-        check_board_build(&id, board)?;
+        check_board_build(&id, board, jit)?;
         crate::fw::installed_elf(&id).context(hint)
     });
     if found.is_err() {
@@ -1043,11 +1045,12 @@ impl Source {
 }
 
 /// Prints the capture result and returns whether the capture is usable: it
-/// has trace lines and lost none (`! dropped`).
+/// has trace lines and lost none (`! dropped`). `jit`: the app asks for the
+/// JIT, so a fix names a build with it.
 ///
 /// # Errors
 /// None today; `Result` keeps the callers' shape.
-pub fn report(stats: &Stats, source: Source) -> Result<bool> {
+pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
     eprintln!(
         "{}: {} B / {} trace lines",
         stats.stopped.reason(),
@@ -1057,7 +1060,10 @@ pub fn report(stats: &Stats, source: Source) -> Result<bool> {
     if stats.trace_lines == 0 {
         // The firmware said why: a build without the trace.
         if let Some(line) = &stats.trace_off {
-            eprintln!("{}", no_trace_hint(line));
+            let release = crate::trace::IdLine::parse(line)
+                .and_then(|id| id.fw)
+                .and_then(crate::fw::installed_release);
+            eprintln!("{}", no_trace_hint(line, release, source, jit));
             return Ok(false);
         }
         // "Nothing captured" is never a silent success
@@ -1429,32 +1435,51 @@ mod tests {
     #[test]
     fn rtt_needs_a_trace_build_for_the_named_board() {
         use wasmicon_port::profile;
-        assert!(check_board_build("0.3.1/esp32s3/trace", &profile::ESP32S3).is_ok());
-        assert!(check_board_build("0.3.1/esp32s3/trace+jit", &profile::ESP32S3).is_ok());
+        assert!(check_board_build("0.3.1/esp32s3/trace", &profile::ESP32S3, false).is_ok());
+        assert!(check_board_build("0.3.1/esp32s3/trace+jit", &profile::ESP32S3, true).is_ok());
 
+        // Whether 0.3.1 is named as a release depends on the store
+        // (`fw::installed_release`); the variant and the build do not.
         let msg = format!(
             "{:#}",
-            check_board_build("0.3.1/esp32s3/notrace+jit", &profile::ESP32S3).expect_err("notrace")
+            check_board_build("0.3.1/esp32s3/notrace+jit", &profile::ESP32S3, false)
+                .expect_err("notrace")
         );
-        assert!(msg.contains("sends no trace"), "{msg}");
-        assert!(msg.contains("fw flash 0.3.1/esp32s3/trace+jit"), "{msg}");
+        assert!(
+            msg.contains("runs `0.3.1/esp32s3/notrace+jit`, which sends no trace"),
+            "{msg}"
+        );
         // The install comes first: the default variant is `notrace`
         // (docs/decisions.md A-20), so the trace build may not be installed.
         assert!(
-            msg.contains("fw install 0.3.1 --board esp32s3 --variant trace+jit"),
+            msg.contains("--board esp32s3 --variant trace+jit`"),
             "{msg}"
         );
+        assert!(msg.contains("/esp32s3/trace+jit`"), "{msg}");
         assert!(msg.contains("--features trace,jit`"), "{msg}");
-
+        // The app's `[runtime] jit` asks for the JIT too.
         let msg = format!(
             "{:#}",
-            check_board_build("0.3.1/esp32s3-psram/trace", &profile::ESP32S3)
+            check_board_build("0.3.1/esp32s3/notrace", &profile::ESP32S3, true)
+                .expect_err("notrace")
+        );
+        assert!(msg.contains("--variant trace+jit`"), "{msg}");
+
+        // Another profile: the fix is for the board named, with the install.
+        let msg = format!(
+            "{:#}",
+            check_board_build("0.3.1/esp32s3-psram/trace", &profile::ESP32S3, false)
                 .expect_err("another profile")
         );
-        assert!(msg.contains("for esp32s3-psram, not esp32s3"), "{msg}");
+        assert!(msg.contains("for `esp32s3-psram`, not `esp32s3`"), "{msg}");
+        assert!(
+            msg.contains("--board esp32s3 --variant trace`")
+                && msg.contains("sh ports/esp32s3/build.sh build --release --features trace`"),
+            "{msg}"
+        );
 
-        assert!(check_board_build("0.3.1/esp32c5/trace", &profile::ESP32P4).is_err());
-        assert!(check_board_build("unknown", &profile::ESP32S3).is_err());
+        assert!(check_board_build("0.3.1/esp32c5/trace", &profile::ESP32P4, false).is_err());
+        assert!(check_board_build("unknown", &profile::ESP32S3, false).is_err());
     }
 
     #[test]
