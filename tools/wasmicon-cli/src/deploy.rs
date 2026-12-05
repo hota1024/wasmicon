@@ -371,7 +371,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         println!(
             "       build one: {}",
             if opts.monitor && !opts.no_run {
-                jit_trace_build_command(plan.board)
+                jit_trace_build_command(plan.board, opts.uart)
             } else {
                 jit_build_command(plan.board)
             }
@@ -387,6 +387,7 @@ pub fn run(opts: &Options) -> Result<bool> {
             plan.board,
             opts.elf.as_deref(),
             opts.port.as_deref(),
+            plan.jit,
         )?)
     } else {
         if opts.elf.is_some() {
@@ -516,7 +517,12 @@ pub fn run(opts: &Options) -> Result<bool> {
         // The default build has no trace (docs/decisions.md A-20); the app
         // runs on it all the same, so this is only said.
         println!(
-            "  both need a firmware built with the trace (`wasmicon fw install` with `--variant trace`)"
+            "  both need a firmware built with the trace (`wasmicon fw install` with `--variant {}`)",
+            crate::fw::Variant {
+                trace: true,
+                jit: plan.jit
+            }
+            .name()
         );
         return Ok(true);
     };
@@ -547,13 +553,13 @@ pub fn run(opts: &Options) -> Result<bool> {
 /// # Errors
 /// As `monitor::report`.
 pub fn judge_capture(plan: &Plan, stats: &monitor::Stats, source: monitor::Source) -> Result<bool> {
-    let usable = monitor::report(stats, source)?;
+    let usable = monitor::report(stats, source, plan.jit)?;
     if plan.jit && stats.no_jit {
         eprintln!(
             "  the app asks for the JIT, but the firmware on {} has none, so it ran interpreted.\n  \
              Build and flash a firmware with the tier, then deploy again:\n    {}",
             plan.board.name,
-            jit_trace_build_command(plan.board)
+            jit_trace_build_command(plan.board, source != monitor::Source::Rtt)
         );
         return Ok(false);
     }
@@ -574,16 +580,12 @@ pub fn jit_build_command(board: &Profile) -> String {
 }
 
 /// `jit_build_command` with the trace too, for what `deploy --monitor`
-/// prints: the default build has none (docs/decisions.md A-20).
+/// prints: the default build has none (docs/decisions.md A-20). `uart`: the
+/// capture reads UART0, which an ESP32 board traces on with `trace-uart`
+/// (`fw::trace_build_command`).
 #[must_use]
-pub fn jit_trace_build_command(board: &Profile) -> String {
-    crate::fw::variant_build_command(
-        board,
-        crate::fw::Variant {
-            trace: true,
-            jit: true,
-        },
-    )
+pub fn jit_trace_build_command(board: &Profile, uart: bool) -> String {
+    crate::fw::trace_build_command(board, true, uart)
 }
 
 /// Prints what is about to be written. The byte counts are what reaches

@@ -192,8 +192,9 @@ fn dispatch() -> Result<bool> {
             Monitor::Uart(o) => monitor::run(&o),
             Monitor::Console(o) => console::run(&o),
             Monitor::Rtt { board, elf, opts } => {
-                let target = monitor::rtt_target(board, elf.as_deref(), opts.port.as_deref())?;
-                monitor::report(&monitor::run_rtt(&target, &opts)?, opts.source)
+                let target =
+                    monitor::rtt_target(board, elf.as_deref(), opts.port.as_deref(), false)?;
+                monitor::report(&monitor::run_rtt(&target, &opts)?, opts.source, false)
             }
         },
         "trace" => match parse_trace(args)? {

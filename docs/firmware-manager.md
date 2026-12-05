@@ -101,7 +101,11 @@ set and the source. A **build ID** names all of it:
   project). `trace` is for the determinism check (docs/decisions.md D-10) and debugging:
   `deploy --monitor` and `monitor --board` refuse a `notrace` build before anything is
   flashed and name `fw install --variant trace`. A release still ships all four variants
-  (§9), built the same way.
+  (§9), built the same way. The fix keeps the JIT the firmware or the app's
+  `[runtime] jit` has (`trace+jit`); it names the board's release only when that release
+  is installed, since a build by hand carries the port's package version, which names no
+  release, and then the build of the port comes first; for a capture of an ESP32 board's
+  UART0 it names `trace-uart`, which no release ships, or the RTT capture.
 - **Written form.** `0.3.1/esp32s3/trace` or `0.3.1/esp32s3/trace+jit` for a release;
   `0.3.1+local.<hash>/esp32s3/trace` for a local build, where `<hash>` covers the
   commit and the backend set. Whether releases carry both JIT variants is

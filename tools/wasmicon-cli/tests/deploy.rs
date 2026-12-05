@@ -185,8 +185,18 @@ fn the_jit_build_command_names_the_port_and_its_variant() {
     // For `--monitor`, the trace too: the default build has none
     // (docs/decisions.md A-20).
     assert_eq!(
-        deploy::jit_trace_build_command(&profile::ESP32S3_PSRAM),
+        deploy::jit_trace_build_command(&profile::ESP32S3_PSRAM, false),
         "sh ports/esp32s3/build.sh build --release --features trace,jit,psram"
+    );
+    // `--uart` on an ESP32 board reads UART0, where only `trace-uart`
+    // traces; a Pico traces there with `trace`.
+    assert_eq!(
+        deploy::jit_trace_build_command(&profile::ESP32C5, true),
+        "cd ports/esp32c5 && cargo build --release --features trace-uart,jit"
+    );
+    assert_eq!(
+        deploy::jit_trace_build_command(&profile::RP2350, true),
+        "cd ports/rp2350 && cargo build --release --features trace,jit"
     );
     assert_eq!(
         wasmicon_cli::fw::build_command(&profile::RP2350, &[]),
@@ -666,18 +676,18 @@ fn rtt_target_refuses_a_missing_elf_and_an_unknown_port() {
     use wasmicon_cli::monitor;
     let dir = tmp("rtt-target");
     let missing = dir.join("no-such.elf");
-    let e = monitor::rtt_target(&wasmicon_port::profile::RP2350, None, None)
+    let e = monitor::rtt_target(&wasmicon_port::profile::RP2350, None, None, false)
         .expect_err("a Pico has no RTT path");
     assert!(format!("{e:#}").contains("SWD probe"), "{e:#}");
     let s3 = &wasmicon_port::profile::ESP32S3;
-    let e = monitor::rtt_target(s3, Some(&missing), None).expect_err("no ELF");
+    let e = monitor::rtt_target(s3, Some(&missing), None, false).expect_err("no ELF");
     assert!(format!("{e:#}").contains("is not a file"), "{e:#}");
     // An ELF without the RTT control block: a `notrace` build, the default
     // (docs/decisions.md A-20), or a `trace-uart` one. Refused before any
     // port is chosen, with the fix.
     let elf = dir.join("fw.elf");
     std::fs::write(&elf, b"\x7fELF").expect("cannot write");
-    let e = monitor::rtt_target(s3, Some(&elf), Some(Path::new("/dev/no-such-port")))
+    let e = monitor::rtt_target(s3, Some(&elf), Some(Path::new("/dev/no-such-port")), false)
         .expect_err("no RTT control block");
     let msg = format!("{e:#}");
     assert!(msg.contains("has no RTT control block"), "{msg}");
@@ -685,8 +695,16 @@ fn rtt_target_refuses_a_missing_elf_and_an_unknown_port() {
         msg.contains("--variant trace`") && msg.contains("--features trace`"),
         "{msg}"
     );
+    // For a `[runtime] jit` app, a build with the JIT.
+    let e = monitor::rtt_target(s3, Some(&elf), Some(Path::new("/dev/no-such-port")), true)
+        .expect_err("no RTT control block");
+    let msg = format!("{e:#}");
+    assert!(
+        msg.contains("--variant trace+jit`") && msg.contains("--features trace,jit`"),
+        "{msg}"
+    );
     std::fs::write(&elf, b"\x7fELF\0_SEGGER_RTT\0").expect("cannot write");
-    let e = monitor::rtt_target(s3, Some(&elf), Some(Path::new("/dev/no-such-port")))
+    let e = monitor::rtt_target(s3, Some(&elf), Some(Path::new("/dev/no-such-port")), false)
         .expect_err("no such port");
     assert!(format!("{e:#}").contains("not a serial port"), "{e:#}");
 }
@@ -716,14 +734,49 @@ fn a_capture_from_a_firmware_without_the_trace_stops_at_its_identity_line() {
     );
     assert_eq!(stats.trace_lines, 0);
     let line = stats.trace_off.as_deref().expect("seen");
-    let hint = monitor::no_trace_hint(line);
+    let hint = monitor::no_trace_hint(line, Some("0.3.1"), monitor::Source::UartPico, false);
     assert!(
         hint.contains("`wasmicon fw install 0.3.1 --board rp2350 --variant trace+jit`")
             && hint.contains("`wasmicon fw flash 0.3.1/rp2350/trace+jit`")
             && hint.contains("--features trace,jit`"),
         "{hint}"
     );
-    assert!(!monitor::report(&stats, monitor::Source::UartPico).expect("reports"));
+    assert!(!monitor::report(&stats, monitor::Source::UartPico, false).expect("reports"));
+    // A name that is not an installed release (a build by hand carries the
+    // port's package version): the build comes first, the release is
+    // `<version>`.
+    let hint = monitor::no_trace_hint(line, None, monitor::Source::UartPico, false);
+    assert!(
+        hint.contains("build the port with `trace`: `cd ports/rp2350 && cargo build --release --features trace,jit`")
+            && hint.contains("fw install <version> --board rp2350 --variant trace+jit`")
+            && !hint.contains("0.3.1"),
+        "{hint}"
+    );
+    // A `[runtime] jit` app on a firmware without the JIT: the fix has it,
+    // or the next capture fails on the JIT instead.
+    let hint = monitor::no_trace_hint(
+        "wasmicon id rp2350 fw=0.3.1 trace=off pages=4",
+        Some("0.3.1"),
+        monitor::Source::UartPico,
+        true,
+    );
+    assert!(hint.contains("--variant trace+jit`"), "{hint}");
+    // An ESP32 board read on UART0 (`--uart`, or plain `monitor`): its
+    // `trace` build sends the trace over RTT, so the fix is `trace-uart` or
+    // the RTT capture.
+    for source in [monitor::Source::UartEsp, monitor::Source::Uart] {
+        let hint = monitor::no_trace_hint(
+            "wasmicon id esp32c5 fw=0.3.1 trace=off pages=4",
+            Some("0.3.1"),
+            source,
+            false,
+        );
+        assert!(
+            hint.contains("`cd ports/esp32c5 && cargo build --release --features trace-uart`")
+                && hint.contains("over RTT (`wasmicon monitor --board esp32c5`"),
+            "{hint}"
+        );
+    }
 
     // Plain `monitor` reads on (the log is on UART0 too), and still says why
     // no trace came.
@@ -754,6 +807,9 @@ fn a_capture_from_a_firmware_without_the_trace_stops_at_its_identity_line() {
     // A local build's name is not a release to install.
     let hint = monitor::no_trace_hint(
         "wasmicon id esp32s3-psram fw=0.3.1+local.1a2b git=x trace=off pages=112",
+        None,
+        monitor::Source::Rtt,
+        false,
     );
     assert!(
         hint.contains("fw install <version> --board esp32s3-psram --variant trace`")
