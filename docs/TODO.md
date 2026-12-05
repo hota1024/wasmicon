@@ -825,11 +825,11 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     host's on the S3, C5 and P4 at 9600 to 1000000 baud with probe-rs polling RTT
     (docs/verification-report.md §73). Left: the probe-stop runs (a) with UART0 and (c) with an
     attach mid-transfer, and the external sender of docs/guest-uart-proposal.md §7, which is also
-    the only way to provoke the P4 ring stall the watchdog handles. Also left after the 32-byte
-    descriptors and the shorter idle threshold: the loopback app again on the three boards (a
-    threshold that fired between back-to-back bytes would run the 1,024-byte transfer out of
-    descriptors, `io`), and the visibility bound on hardware (a 1-byte reply to `read(1, 100)`
-    at 1200 and 9600 baud must not be `timeout`). Next to test on the P4 (unverified hypothesis,
+    the only way to provoke the P4 ring stall the watchdog handles. After the 32-byte descriptors
+    and the shorter idle threshold, the loopback app matches again and a short reply is readable
+    within the bound at 1200, 9600 and 115200 baud on the S3 and P4 (docs/verification-report.md
+    §76); left there: the C5, one 213 ms read on the S3 at 1200 baud that did not come back, and
+    why the P4 hands a single byte over at once at 1200 baud. Next to test on the P4 (unverified hypothesis,
     docs/verification-report.md §72): the stall is false sharing of descriptors. esp-hal's
     `DmaRxStreamBufView::consume` invalidates the whole descriptor array, edits the descriptor it
     returns to the DMA and writes the whole array back. Descriptors are 12 bytes, so five share a

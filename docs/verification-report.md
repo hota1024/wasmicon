@@ -3543,3 +3543,61 @@ What this does not say:
   rates other than 921600, where the Debug Probe's UART must also carry the trace.
 - How long the probe's own attach halts the RP2350; here the halt length was chosen.
 
+
+## 76. The ESP guest UART after the third review of PR #37 (2026-12-05)
+
+Question: with the ring of 130 descriptors of 32 bytes and the UHCI idle threshold of about 2 ms
+(`uart_rx::rx_idle_bits`, docs/abi-spec.md §7), does `apps/uart-loopback-rs` still match the host,
+and does a short reply become readable within the bound of docs/abi-spec.md §7 at 1200 and 9600 baud?
+
+Setup:
+
+- Boards: the Freenove ESP32-S3 (jumper GPIO17 to GPIO18) and the Tab5's ESP32-P4 (GPIO6 to GPIO7),
+  each on its own USB-Serial-JTAG. The ESP32-C5 was not connected to the Mac this day.
+- Firmware: each port built with `--features trace` at `63be7d8` (feat/notrace-default, whose UART
+  code is that of `1533b9f`; there `trace` is the default build), flashed with `espflash flash`,
+  started with `espflash reset`.
+- Loopback: `apps/uart-loopback-rs` (3,286 B) with `wasmicon deploy --monitor --elf`, then
+  `wasmicon trace diff` against `wasmicon run --trace` of the same wasm.
+- Visibility: a throwaway guest, not in the tree. At 1200, 9600 and 115200 baud, five times each for
+  1 and 8 bytes: write distinct bytes, `flush`, then `read(len, 1000)`, timing the read with
+  `time.now-us`; each read is checked against what was written, and a `read(1, 0)` after it must
+  time out (no extra byte). Run under probe-rs RTT polling, and on the P4 once with no probe.
+
+Loopback results:
+
+| Board | Runs | `trace diff` against the host | `! dropped` |
+|---|---|---|---|
+| ESP32-S3 | 2 | match: 418 lines, both | none |
+| ESP32-P4 | 3 | match: 418 lines, every run | none |
+
+So the 2 ms threshold never closed a descriptor between back-to-back bytes often enough to run the
+1,024-byte transfer out of descriptors, at any of the four rates.
+
+Visibility results (time from the end of `flush` to the read's return, typical value):
+
+| Baud | Bound of docs/abi-spec.md §7 (24 bits) | ESP32-S3 | ESP32-P4 |
+|---|---|---|---|
+| 1200 | 20 ms | 19.5-20.0 ms | 19.7 ms (see below) |
+| 9600 | 2.5 ms | 2.4-2.5 ms | 2.5 ms |
+| 115200 | 2 ms (the 2 ms floor) | 2.0-2.1 ms | 2.0 ms |
+
+Every read returned the bytes written, in order, and no read found an extra byte. Two departures:
+
+- On the S3, one read of 60 at 1200 baud in the first run took 213 ms, the old 256-bit threshold at
+  1200 baud. It did not come back in three more runs (180 more reads at 1200 baud). The cause is not
+  known.
+- On the P4 at 1200 baud, after the first 1-byte read of a run, the next four 1-byte reads returned
+  within 0.1 ms of the `flush`, with the right byte. The same happened with no probe attached. The
+  8-byte reads after them took the usual 19.7 ms. A read sooner than the bound breaks nothing; why
+  the P4 hands the byte over early is not known.
+
+Reads slower than the bound under polling (up to 7.6 ms at 9600 and 115200, 28 ms at 1200 on the
+P4) came with a `flush` that also took longer than its line time, so the core was stopped; with no
+probe the P4's reads were steady.
+
+What this does not say:
+
+- The ESP32-C5 (not connected).
+- The continuous external stream, the attach mid-transfer, and the P4 stall hypothesis of
+  docs/TODO.md §4.
