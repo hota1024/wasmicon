@@ -63,7 +63,9 @@ Options for deploy:
     --board <name>           target board (default: [defaults] board in wasmicon.toml)
     --no-run                 flash only; do not reset
     --monitor                flash, reset and capture the trace: over RTT with probe-rs
-                             on the ESP32 boards, from UART0 on the Pico boards
+                             on the ESP32 boards, from UART0 on the Pico boards. Needs a
+                             firmware built with the trace (fw install --variant trace);
+                             stops early on one without (`trace=off`)
     --elf <firmware.elf>     with --monitor on an ESP32 board: the firmware's ELF
                              (default: the installed build the board names, `fw current`)
     --uart                   with --monitor on an ESP32 board: capture UART0 instead
@@ -80,7 +82,8 @@ Options for deploy:
 Options for fw install:
     --board <name>           the board (default: [defaults] board in wasmicon.toml)
     --variant <v>            trace, trace+jit, notrace, notrace+jit or all
-                             (default: trace, or trace+jit with [runtime] jit)
+                             (default: notrace, or notrace+jit with [runtime] jit;
+                             deploy --monitor and monitor --board need a trace one)
 
 Options for fw flash and fw current:
     --board <name>           (fw current) the board (default: [defaults] board in wasmicon.toml)
@@ -102,7 +105,8 @@ Options for assets write:
 Options for monitor:
     --board <name>           an ESP32 board: reset it and read the trace over RTT with
                              probe-rs. Without it, UART0 is read (the Pico boards, and
-                             an ESP32 firmware built with trace-uart)
+                             an ESP32 firmware built with trace-uart). The firmware must
+                             be built with the trace (fw install --variant trace)
     --elf <firmware.elf>     with --board: the firmware's ELF (default: the installed
                              build the board names, `fw current`)
     --uart                   with --board: read UART0 instead of RTT
@@ -185,11 +189,12 @@ fn dispatch() -> Result<bool> {
         "pack" => pack::run(&parse_pack(args)?),
         "deploy" => deploy::run(&parse_deploy(args)?),
         "monitor" => match parse_monitor(args)? {
-            Monitor::Uart(o, source) => monitor::run(&o, source),
+            Monitor::Uart(o) => monitor::run(&o),
             Monitor::Console(o) => console::run(&o),
             Monitor::Rtt { board, elf, opts } => {
-                let target = monitor::rtt_target(board, elf.as_deref(), opts.port.as_deref())?;
-                monitor::report(&monitor::run_rtt(&target, &opts)?, monitor::Source::Rtt)
+                let target =
+                    monitor::rtt_target(board, elf.as_deref(), opts.port.as_deref(), false)?;
+                monitor::report(&monitor::run_rtt(&target, &opts)?, opts.source, false)
             }
         },
         "trace" => match parse_trace(args)? {
@@ -581,8 +586,9 @@ fn parse_pack(args: impl Iterator<Item = String>) -> Result<pack::Options> {
 }
 
 enum Monitor {
-    /// UART0, and what `report` suspects when nothing comes.
-    Uart(monitor::Options, monitor::Source),
+    /// UART0; `Options::source` says what `report` suspects when nothing
+    /// comes.
+    Uart(monitor::Options),
     Console(console::Options),
     Rtt {
         board: &'static Profile,
@@ -684,6 +690,7 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
                 out,
                 idle,
                 timeout,
+                source: monitor::Source::Rtt,
             },
         });
     }
@@ -705,16 +712,14 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
     } else {
         monitor::Source::Uart
     };
-    Ok(Monitor::Uart(
-        monitor::Options {
-            port,
-            baud: baud.unwrap_or(monitor::DEFAULT_BAUD),
-            out,
-            idle,
-            timeout,
-        },
+    Ok(Monitor::Uart(monitor::Options {
+        port,
+        baud: baud.unwrap_or(monitor::DEFAULT_BAUD),
+        out,
+        idle,
+        timeout,
         source,
-    ))
+    }))
 }
 
 enum TraceCmd {
@@ -865,8 +870,10 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 }
             }
             let version = version.context("fw install needs the version")?;
-            // Read only for what the flags leave open, as in `pack`.
-            let project = if board.is_none() || variant.is_none() {
+            // Read only for what the flags leave open, as in `pack`; `all`
+            // still names the default variant to flash, which follows
+            // `[runtime] jit`.
+            let project = if board.is_none() || variant.as_deref().is_none_or(|v| v == "all") {
                 find_manifest()?
             } else {
                 None
@@ -876,13 +883,12 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 .context("no board: pass --board or set [defaults] board in wasmicon.toml")?;
             let p = pack::resolve_board(&board)?;
             // A `[runtime] jit` project needs the `+jit` build (docs/TODO.md §8-11).
+            let default =
+                wasmicon_cli::fw::Variant::default_for(project.as_ref().is_some_and(|m| m.jit));
             let variants: Vec<wasmicon_cli::fw::Variant> = match variant.as_deref() {
                 Some("all") => wasmicon_cli::fw::Variant::ALL.to_vec(),
                 Some(v) => vec![wasmicon_cli::fw::Variant::parse(v)?],
-                None => vec![wasmicon_cli::fw::Variant {
-                    trace: true,
-                    jit: project.as_ref().is_some_and(|m| m.jit),
-                }],
+                None => vec![default],
             };
             let ids: Vec<String> = variants
                 .iter()
@@ -892,7 +898,38 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             for b in got {
                 println!("installed {}  ({} B)", b.entry.id, b.entry.size);
             }
-            println!("  flash with: wasmicon fw flash {}", ids[0]);
+            // With `all`, the one `fw install` would take alone.
+            let first = if variants.len() == 1 {
+                variants[0]
+            } else {
+                default
+            };
+            println!(
+                "  flash with: wasmicon fw flash {}",
+                wasmicon_cli::fw::build_id(&version, p, first)
+            );
+            if !first.trace {
+                // The default variant runs faster and sends no trace
+                // (docs/decisions.md A-20).
+                let traced = wasmicon_cli::fw::Variant {
+                    trace: true,
+                    jit: first.jit,
+                };
+                if variants.contains(&traced) {
+                    println!(
+                        "  {} sends no trace; for deploy --monitor and trace diff flash\n  {}",
+                        first.name(),
+                        wasmicon_cli::fw::build_id(&version, p, traced)
+                    );
+                } else {
+                    println!(
+                        "  {} sends no trace; for deploy --monitor and trace diff install\n  \
+                         --variant {} as well",
+                        first.name(),
+                        traced.name()
+                    );
+                }
+            }
             Ok(true)
         }
         "current" => {

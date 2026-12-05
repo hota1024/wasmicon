@@ -52,6 +52,10 @@ pub struct Options {
     pub idle: Option<Duration>,
     /// Overall limit. `None` = none.
     pub timeout: Option<Duration>,
+    /// Where the capture comes from: what `report` suspects when it is
+    /// empty, and whether a `trace=off` identity line ends it
+    /// (`Source::stops_without_trace`).
+    pub source: Source,
 }
 
 /// Result of a capture.
@@ -65,6 +69,9 @@ pub struct Stats {
     /// `! dropped <n>` lines: the port dropped lines while no reader kept up
     /// (docs/abi-spec.md §9), so the capture is not the whole trace.
     pub dropped: usize,
+    /// The firmware's identity line, when it says `trace=off`: a build
+    /// without the trace, the default one (docs/decisions.md A-20).
+    pub trace_off: Option<String>,
     /// Why it stopped.
     pub stopped: Stopped,
 }
@@ -77,6 +84,8 @@ pub enum Stopped {
     Timeout,
     /// The other end closed (USB unplugged).
     Closed,
+    /// The firmware said `trace=off` (`Source::stops_without_trace`).
+    NoTrace,
 }
 
 impl Stopped {
@@ -86,6 +95,7 @@ impl Stopped {
             Stopped::Idle => "went silent",
             Stopped::Timeout => "hit the time limit",
             Stopped::Closed => "port closed (USB unplugged)",
+            Stopped::NoTrace => "stopped at the identity line",
         }
     }
 }
@@ -367,6 +377,22 @@ pub fn stream<R: Read + Send + 'static>(
     idle: Option<Duration>,
     timeout: Option<Duration>,
 ) -> Result<Stats> {
+    stream_with(src, sink, idle, timeout, Source::Uart)
+}
+
+/// `stream` for a capture from `source`: it ends as soon as the firmware's
+/// identity line says `trace=off` when the source stops there
+/// (`Source::stops_without_trace`), and otherwise says it at once.
+///
+/// # Errors
+/// When writing fails.
+pub fn stream_with<R: Read + Send + 'static>(
+    src: R,
+    sink: &mut dyn Write,
+    idle: Option<Duration>,
+    timeout: Option<Duration>,
+    source: Source,
+) -> Result<Stats> {
     // Reading happens on another thread and arrives through a channel so
     // that it can be timed (a serial read blocks, so a timer alone cannot
     // break out of it).
@@ -391,6 +417,8 @@ pub fn stream<R: Read + Send + 'static>(
     let mut trace_lines = 0usize;
     let mut no_jit = false;
     let mut dropped = 0usize;
+    let mut trace_off: Option<String> = None;
+    let mut said_trace_off = false;
     let mark = wasmicon_port::serial::DROPPED_MARK.as_bytes();
     let mut partial: Vec<u8> = Vec::new();
     let stopped;
@@ -418,7 +446,24 @@ pub fn stream<R: Read + Send + 'static>(
                     trace_lines += usize::from(is_trace(line));
                     no_jit |= line.ends_with(tier::NOT_BUILT_IN);
                     dropped += usize::from(line.starts_with(mark));
+                    if trace_off.is_none() && says_trace_off(line) {
+                        trace_off = Some(String::from_utf8_lossy(line).into_owned());
+                    }
                 });
+                if let Some(line) = &trace_off {
+                    if source.stops_without_trace() {
+                        stopped = Stopped::NoTrace;
+                        break;
+                    }
+                    if !said_trace_off {
+                        // Plain `monitor` reads on, for the log on UART0;
+                        // an app that logs without a pause never lets it
+                        // end on silence, so the fix is said now.
+                        eprintln!("{}", trace_off_hint(line, source, false));
+                        eprintln!("  (reading on: UART0 carries the log too)");
+                        said_trace_off = true;
+                    }
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // Hitting the overall limit must not be reported as silence.
@@ -450,8 +495,51 @@ pub fn stream<R: Read + Send + 'static>(
         trace_lines,
         no_jit,
         dropped,
+        trace_off,
         stopped,
     })
+}
+
+/// Whether `line` is the firmware's identity line of a build without the
+/// trace (` trace=off`, `identity::describe`).
+fn says_trace_off(line: &[u8]) -> bool {
+    // Lossy, as the line is kept: a noise byte elsewhere in it must not
+    // hide the word.
+    crate::trace::IdLine::parse(&String::from_utf8_lossy(line)).is_some_and(|id| id.trace_off)
+}
+
+/// What `report` says about a capture whose firmware said `trace=off` in its
+/// identity line `line`: there is no trace to capture, and how to get a
+/// firmware that sends one (`fw::trace_fix`). The profile and the JIT come
+/// from the line; `release` is the release it names (`fw::installed_release`);
+/// `jit` adds the app's `[runtime] jit`; `source` says whether UART0 or RTT
+/// is read.
+#[must_use]
+pub fn no_trace_hint(line: &str, release: Option<&str>, source: Source, jit: bool) -> String {
+    let id = crate::trace::IdLine::parse(line);
+    let profile = id.and_then(|i| crate::pack::resolve_board(i.profile).ok());
+    let jit = jit || id.is_some_and(|i| i.jit);
+    let fix = match profile {
+        Some(p) => crate::fw::trace_fix(p, release, jit, source != Source::Rtt),
+        None => "flash a firmware built with the trace (`--variant trace` of \
+                 `wasmicon fw install`, or a port built with `--features trace`;\n  \
+                 `trace-uart` for an ESP32 board read on UART0)"
+            .to_string(),
+    };
+    format!(
+        "  the firmware says `trace=off`: it was built without the trace (the default build),\n  \
+         so there is no trace to capture. To get one, {fix}\n  \
+         the log and the firmware's lines of this build: `wasmicon monitor --console`"
+    )
+}
+
+/// `no_trace_hint` with the release the line names, when it is installed
+/// (`fw::installed_release`).
+fn trace_off_hint(line: &str, source: Source, jit: bool) -> String {
+    let release = crate::trace::IdLine::parse(line)
+        .and_then(|id| id.fw)
+        .and_then(crate::fw::installed_release);
+    no_trace_hint(line, release, source, jit)
 }
 
 /// Hands every whole line of `chunk` to `on_line`, joining lines that span
@@ -486,11 +574,12 @@ fn count_trace_lines(chunk: &[u8], partial: &mut Vec<u8>) -> usize {
     n
 }
 
-/// Captures UART0; `source` says what `report` suspects when nothing comes.
+/// Captures UART0; `opts.source` says what `report` suspects when nothing
+/// comes.
 ///
 /// # Errors
 /// When no port can be chosen or opened, or writing fails.
-pub fn run(opts: &Options, source: Source) -> Result<bool> {
+pub fn run(opts: &Options) -> Result<bool> {
     let port = choose(&ports(), opts.port.as_deref())?;
     let session = open(&port, opts.baud)?;
     eprintln!(
@@ -498,7 +587,7 @@ pub fn run(opts: &Options, source: Source) -> Result<bool> {
         session.port().display(),
         opts.baud
     );
-    capture(session, opts, source)
+    capture(session, opts)
 }
 
 /// Captures from an already open port.
@@ -508,8 +597,8 @@ pub fn run(opts: &Options, source: Source) -> Result<bool> {
 ///
 /// # Errors
 /// When writing fails.
-pub fn capture(session: Session, opts: &Options, source: Source) -> Result<bool> {
-    report(&capture_stats(session, opts)?, source)
+pub fn capture(session: Session, opts: &Options) -> Result<bool> {
+    report(&capture_stats(session, opts)?, opts.source, false)
 }
 
 /// `capture`, returning what was seen instead of judging it (for `deploy`).
@@ -522,7 +611,13 @@ pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
     }
 
     let mut sink = Sink::new(opts.out.as_deref())?;
-    let stats = stream(session.file, &mut sink, opts.idle, opts.timeout)?;
+    let stats = stream_with(
+        session.file,
+        &mut sink,
+        opts.idle,
+        opts.timeout,
+        opts.source,
+    )?;
     sink.finish()?;
     Ok(stats)
 }
@@ -537,8 +632,8 @@ pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
 ///
 /// # Errors
 /// When the tool cannot be started or writing fails.
-pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options, source: Source) -> Result<bool> {
-    report(&capture_cmd_stats(cmd, args, opts)?, source)
+pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options) -> Result<bool> {
+    report(&capture_cmd_stats(cmd, args, opts)?, opts.source, false)
 }
 
 /// `capture_cmd`, returning what was seen instead of judging it (for
@@ -571,7 +666,7 @@ pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Sta
         .with_context(|| format!("cannot take the stdout of {cmd}"))?;
 
     // Whatever happens to the capture, the tool is stopped through `stop`.
-    let streamed = stream(out, &mut sink, opts.idle, opts.timeout);
+    let streamed = stream_with(out, &mut sink, opts.idle, opts.timeout, opts.source);
     let finished = sink.finish();
 
     // Check first whether the tool has already died. When `espflash` exits at
@@ -696,36 +791,43 @@ fn check_probe_rs() -> Result<()> {
 }
 
 /// Checks the build ID read from the board before its ELF is used for an
-/// RTT capture: the build must send a trace and be for `board`.
+/// RTT capture: the build must send a trace and be for `board`. `jit`: the
+/// app asks for the JIT, so the fix names a build with it.
 ///
 /// # Errors
 /// When `id` is not a build ID, is a `notrace` build, or names another
 /// profile than `board`.
-pub fn check_board_build(id: &str, board: &Profile) -> Result<()> {
+pub fn check_board_build(id: &str, board: &Profile, jit: bool) -> Result<()> {
     let (version, p, variant) = crate::fw::parse_id(id)?;
+    let release = crate::fw::installed_release(&version);
+    let jit = jit || variant.jit;
     if p.name != board.name {
         bail!(
-            "the board runs {id}, a firmware for {}, not {}: pass the board it is with --board, \
-             or flash a {} build: wasmicon fw flash {version}/{}/trace",
+            "the board runs `{id}`, a firmware for `{}`, not `{}`: pass the board it is with \
+             --board,\n  or {}",
             p.name,
             board.name,
-            board.name,
-            board.name
+            crate::fw::trace_fix(board, release, jit, false)
         );
     }
     if !variant.trace {
+        // The default variant (docs/decisions.md A-20): said before anything
+        // is flashed or reset.
         bail!(
-            "the board runs {id}, which sends no trace; flash a trace build: \
-             wasmicon fw flash {version}/{}/{}",
-            p.name,
-            crate::fw::Variant {
-                trace: true,
-                jit: variant.jit
-            }
-            .name()
+            "the board runs `{id}`, which sends no trace (a `notrace` build, the default);\n  {}",
+            crate::fw::trace_fix(p, release, jit, false)
         );
     }
     Ok(())
+}
+
+/// Whether an ELF holds the RTT control block that probe-rs looks for, by
+/// its symbol name in the string table: only a build with `trace` and
+/// without `trace-uart` links rtt-target, which defines it
+/// (docs/verification-report.md §68).
+#[must_use]
+pub fn has_rtt_block(elf: &[u8]) -> bool {
+    crate::trace::contains(elf, b"\0_SEGGER_RTT\0")
 }
 
 /// The `probe-rs attach` arguments that print the RTT trace as it comes:
@@ -761,10 +863,11 @@ pub struct RttTarget {
 }
 
 /// Settles an RTT capture: one port is chosen, it is an ESP chip's
-/// USB-Serial-JTAG with its probe behind it, and the firmware's ELF is
-/// known: `elf`, or the installed build that the board names
-/// (`board_elf`). `deploy` calls this before flashing, so a wrong `--elf` or
-/// `--port` stops before the board is left halted in its bootloader.
+/// USB-Serial-JTAG with its probe behind it, the board runs a trace build,
+/// and the firmware's ELF is known: `elf`, or the installed build that the
+/// board names (`board_elf`). `deploy` calls this before flashing, so a
+/// wrong `--elf` or `--port`, or a `notrace` build, stops before the board
+/// is left halted in its bootloader.
 ///
 /// A USB-serial bridge such as the CH343 is refused: espflash's reset
 /// through it may never return (docs/verification-report.md §10), and with
@@ -773,11 +876,13 @@ pub struct RttTarget {
 /// # Errors
 /// When the board has no RTT path, `elf` is not a file, no single port can be
 /// chosen, the port is not a USB-Serial-JTAG with a serial number, probe-rs
-/// cannot be started, or no ELF can be found for the firmware on the board.
+/// cannot be started, the board runs a build without the trace or for
+/// another profile, or no ELF can be found for the firmware on the board.
 pub fn rtt_target(
     board: &'static Profile,
     elf: Option<&Path>,
     port: Option<&Path>,
+    jit: bool,
 ) -> Result<RttTarget> {
     let Some(chip) = rtt_chip(board) else {
         bail!(
@@ -786,13 +891,23 @@ pub fn rtt_target(
             board.name
         );
     };
-    if let Some(e) = elf
-        && !e.is_file()
-    {
-        bail!(
-            "--elf needs the firmware's ELF, as flashed: `{}` is not a file",
-            e.display()
-        );
+    if let Some(e) = elf {
+        if !e.is_file() {
+            bail!(
+                "--elf needs the firmware's ELF, as flashed: `{}` is not a file",
+                e.display()
+            );
+        }
+        let bytes = std::fs::read(e).with_context(|| format!("cannot read `{}`", e.display()))?;
+        if !has_rtt_block(&bytes) {
+            bail!(
+                "`{}` has no RTT control block (`_SEGGER_RTT`): a firmware built without `trace`\n  \
+                 (the default build) sends no trace, and one with `trace-uart` sends it to UART0\n  \
+                 (read with --uart). To get one over RTT, {}",
+                e.display(),
+                crate::fw::trace_fix(board, None, jit, false)
+            );
+        }
     }
     // One port for both tools: espflash resets through it, and the probe
     // behind it is the one probe-rs reads. With several boards and no
@@ -816,10 +931,7 @@ pub fn rtt_target(
         );
     };
     check_probe_rs()?;
-    let elf = match elf {
-        Some(e) => e.to_path_buf(),
-        None => board_elf(board, &dev)?,
-    };
+    let elf = board_elf(board, &dev, elf, jit)?;
     Ok(RttTarget {
         chip,
         elf,
@@ -830,44 +942,83 @@ pub fn rtt_target(
 
 /// The ELF of the firmware on the board: its build ID, read in the flasher
 /// session (`fw current`), and that build as installed on this machine
-/// (`fw install`, docs/decisions.md A-15). The ESP release file is the ELF.
+/// (`fw install`, docs/decisions.md A-15), or `elf` when given. The ESP
+/// release file is the ELF.
+///
+/// The build ID is checked with `elf` too (`check_board_build`): an ELF
+/// with the RTT control block says nothing of what the board runs, and a
+/// `notrace` build on it must be refused before anything is written
+/// (docs/decisions.md A-20), not end in "no trace line at all". With `elf`
+/// a build ID that cannot be read (a firmware from before it) is only
+/// said: `--elf` asked for no read before.
 ///
 /// The read leaves the chip in its bootloader (`halt`): `deploy` writes the
-/// new app next, and `run_rtt` resets the board itself.
+/// new app next, and `run_rtt` resets the board itself. When no ELF comes
+/// of it, nothing follows, so this resets the board.
 ///
 /// # Errors
-/// When the build ID cannot be read, the build sends no trace or is for
-/// another profile (`check_board_build`), or that build is not installed.
-fn board_elf(board: &'static Profile, port: &Path) -> Result<PathBuf> {
+/// When the build sends no trace or is for another profile
+/// (`check_board_build`), or, without `elf`, the build ID cannot be read or
+/// that build is not installed.
+fn board_elf(
+    board: &'static Profile,
+    port: &Path,
+    elf: Option<&Path>,
+    jit: bool,
+) -> Result<PathBuf> {
     let hint = "the RTT trace needs the firmware's ELF, to find its RTT control block: \
                 pass --elf <file>, or flash an installed build with `wasmicon fw flash`; \
                 a firmware built with `trace-uart` is read with --uart";
-    let found = crate::fw::current::read(&crate::fw::current::Current {
+    let read = crate::fw::current::read(&crate::fw::current::Current {
         board,
         port: Some(port.to_path_buf()),
         ser: None,
         halt: true,
-    })
-    .context(hint)
-    .and_then(|id| {
-        eprintln!("the board runs {id}");
-        check_board_build(&id, board)?;
-        crate::fw::installed_elf(&id).context(hint)
     });
+    let found = match (read, elf) {
+        (Ok(id), elf) => {
+            eprintln!("the board runs `{id}`");
+            check_board_build(&id, board, jit).and_then(|()| match elf {
+                Some(e) => Ok(e.to_path_buf()),
+                None => crate::fw::installed_elf(&id).context(hint),
+            })
+        }
+        (Err(e), Some(elf)) => {
+            eprintln!(
+                "  cannot read the board's build ID ({e:#});\n  \
+                 going on with `{}` unchecked",
+                elf.display()
+            );
+            return Ok(elf.to_path_buf());
+        }
+        (Err(e), None) => Err(e.context(hint)),
+    };
     if found.is_err() {
-        // Nothing was flashed or reset, but a read that reached the chip
-        // left it halted.
-        eprintln!("  the board may be left in its bootloader by the read; press RST to run it");
+        // Nothing was flashed, but a read that reached the chip left it
+        // halted in its bootloader: start the firmware again, so the board
+        // runs what it ran before. `espflash reset` returns on a
+        // USB-Serial-JTAG port, which `rtt_target` checked; it hung on a
+        // CH343 (docs/verification-report.md §10). Without it the board
+        // stayed in its bootloader (docs/verification-report.md §78).
+        if let Some(chip) = rtt_chip(board) {
+            if !espflash_reset(chip, port) {
+                eprintln!(
+                    "  the board may be left in its bootloader by the read; press RST to run it"
+                );
+            }
+        }
     }
-    let elf = found?;
-    // A build of the source tree names the same build ID as the release
-    // (`0.1.0/esp32s3/trace`), so the installed file may not be the one
-    // flashed; said here, and `report` suspects it when nothing comes.
-    eprintln!(
-        "reading RTT with {}; pass --elf for a build of your own",
-        elf.display()
-    );
-    Ok(elf)
+    let found = found?;
+    if elf.is_none() {
+        // A build of the source tree names the same build ID as the release
+        // (`0.1.0/esp32s3/trace`), so the installed file may not be the one
+        // flashed; said here, and `report` suspects it when nothing comes.
+        eprintln!(
+            "reading RTT with {}; pass --elf for a build of your own",
+            found.display()
+        );
+    }
+    Ok(found)
 }
 
 /// Resets the board with `espflash reset` and captures over RTT with
@@ -882,11 +1033,7 @@ fn board_elf(board: &'static Profile, port: &Path) -> Result<PathBuf> {
 /// # Errors
 /// When the reset fails, probe-rs cannot start, or writing fails.
 pub fn run_rtt(target: &RttTarget, opts: &Options) -> Result<Stats> {
-    let status = Command::new("espflash")
-        .args(["reset", "--chip", target.chip])
-        .arg("--port")
-        .arg(&target.port)
-        .status()
+    let status = espflash_reset_status(target.chip, &target.port)
         .context("cannot start espflash (run `wasmicon doctor` to see what is installed)")?;
     if !status.success() {
         bail!("espflash reset failed (see the output above)");
@@ -897,13 +1044,28 @@ pub fn run_rtt(target: &RttTarget, opts: &Options) -> Result<Stats> {
     capture_cmd_stats("probe-rs", &args, opts)
 }
 
+/// Runs `espflash reset` on a USB-Serial-JTAG port, which starts the
+/// firmware.
+fn espflash_reset_status(chip: &str, port: &Path) -> std::io::Result<std::process::ExitStatus> {
+    Command::new("espflash")
+        .args(["reset", "--chip", chip])
+        .arg("--port")
+        .arg(port)
+        .status()
+}
+
+/// `espflash_reset_status`, reduced to whether the board was reset.
+fn espflash_reset(chip: &str, port: &Path) -> bool {
+    espflash_reset_status(chip, port).is_ok_and(|s| s.success())
+}
+
 /// Where a capture came from, for what `report` suspects when it is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// UART0 through a USB-serial bridge, of a board not named (`monitor`
     /// without `--board`).
     Uart,
-    /// UART0 of a Pico board, which always traces there.
+    /// UART0 of a Pico board, where a firmware built with `trace` traces.
     UartPico,
     /// UART0 of an ESP32 board (`--uart`), whose firmware traces there only
     /// when built with `trace-uart`.
@@ -912,12 +1074,24 @@ pub enum Source {
     Rtt,
 }
 
+impl Source {
+    /// Whether a `trace=off` identity line ends the capture: for every
+    /// capture that exists for the trace (`deploy --monitor`, `monitor
+    /// --board`). Plain `monitor` (`Uart`) reads on, since UART0 carries the
+    /// log too.
+    #[must_use]
+    pub fn stops_without_trace(self) -> bool {
+        self != Source::Uart
+    }
+}
+
 /// Prints the capture result and returns whether the capture is usable: it
-/// has trace lines and lost none (`! dropped`).
+/// has trace lines and lost none (`! dropped`). `jit`: the app asks for the
+/// JIT, so a fix names a build with it.
 ///
 /// # Errors
 /// None today; `Result` keeps the callers' shape.
-pub fn report(stats: &Stats, source: Source) -> Result<bool> {
+pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
     eprintln!(
         "{}: {} B / {} trace lines",
         stats.stopped.reason(),
@@ -925,6 +1099,13 @@ pub fn report(stats: &Stats, source: Source) -> Result<bool> {
         stats.trace_lines
     );
     if stats.trace_lines == 0 {
+        // The firmware said why: a build without the trace.
+        if let Some(line) = &stats.trace_off {
+            // Plain `monitor` gave it when the line came too, maybe far
+            // above a long log; said again here, where the capture ends.
+            eprintln!("{}", trace_off_hint(line, source, jit));
+            return Ok(false);
+        }
         // "Nothing captured" is never a silent success
         // (docs/verification-report.md §9).
         let uart = "  no trace line at all. Suspect one of: wrong baud rate (everything is noise),\n  \
@@ -939,7 +1120,7 @@ pub fn report(stats: &Stats, source: Source) -> Result<bool> {
             Source::UartEsp => eprintln!(
                 "{uart}\n  \
                  An ESP32 firmware traces on UART0 only when built with `trace-uart`;\n  \
-                 the default one traces over RTT (drop --uart)"
+                 one built with `trace` alone traces over RTT (drop --uart)"
             ),
             Source::Rtt => eprintln!(
                 "  no trace line at all. Suspect one of: an ELF that is not the flashed firmware,\n  \
@@ -1294,25 +1475,61 @@ mod tests {
     #[test]
     fn rtt_needs_a_trace_build_for_the_named_board() {
         use wasmicon_port::profile;
-        assert!(check_board_build("0.3.1/esp32s3/trace", &profile::ESP32S3).is_ok());
-        assert!(check_board_build("0.3.1/esp32s3/trace+jit", &profile::ESP32S3).is_ok());
+        assert!(check_board_build("0.3.1/esp32s3/trace", &profile::ESP32S3, false).is_ok());
+        assert!(check_board_build("0.3.1/esp32s3/trace+jit", &profile::ESP32S3, true).is_ok());
 
+        // Whether 0.3.1 is named as a release depends on the store
+        // (`fw::installed_release`); the variant and the build do not.
         let msg = format!(
             "{:#}",
-            check_board_build("0.3.1/esp32s3/notrace+jit", &profile::ESP32S3).expect_err("notrace")
+            check_board_build("0.3.1/esp32s3/notrace+jit", &profile::ESP32S3, false)
+                .expect_err("notrace")
         );
-        assert!(msg.contains("sends no trace"), "{msg}");
-        assert!(msg.contains("fw flash 0.3.1/esp32s3/trace+jit"), "{msg}");
-
+        assert!(
+            msg.contains("runs `0.3.1/esp32s3/notrace+jit`, which sends no trace"),
+            "{msg}"
+        );
+        // The install comes first: the default variant is `notrace`
+        // (docs/decisions.md A-20), so the trace build may not be installed.
+        assert!(
+            msg.contains("--board esp32s3 --variant trace+jit`"),
+            "{msg}"
+        );
+        assert!(msg.contains("/esp32s3/trace+jit`"), "{msg}");
+        assert!(msg.contains("--features trace,jit`"), "{msg}");
+        // The app's `[runtime] jit` asks for the JIT too.
         let msg = format!(
             "{:#}",
-            check_board_build("0.3.1/esp32s3-psram/trace", &profile::ESP32S3)
+            check_board_build("0.3.1/esp32s3/notrace", &profile::ESP32S3, true)
+                .expect_err("notrace")
+        );
+        assert!(msg.contains("--variant trace+jit`"), "{msg}");
+
+        // Another profile: the fix is for the board named, with the install.
+        let msg = format!(
+            "{:#}",
+            check_board_build("0.3.1/esp32s3-psram/trace", &profile::ESP32S3, false)
                 .expect_err("another profile")
         );
-        assert!(msg.contains("for esp32s3-psram, not esp32s3"), "{msg}");
+        assert!(msg.contains("for `esp32s3-psram`, not `esp32s3`"), "{msg}");
+        assert!(
+            msg.contains("--board esp32s3 --variant trace`")
+                && msg.contains("sh ports/esp32s3/build.sh build --release --features trace`"),
+            "{msg}"
+        );
 
-        assert!(check_board_build("0.3.1/esp32c5/trace", &profile::ESP32P4).is_err());
-        assert!(check_board_build("unknown", &profile::ESP32S3).is_err());
+        assert!(check_board_build("0.3.1/esp32c5/trace", &profile::ESP32P4, false).is_err());
+        assert!(check_board_build("unknown", &profile::ESP32S3, false).is_err());
+    }
+
+    #[test]
+    fn a_noise_byte_does_not_hide_trace_off() {
+        assert!(says_trace_off(
+            b"wasmicon id rp2350 fw=0.1.0\xff trace=off pages=4"
+        ));
+        assert!(!says_trace_off(
+            b"wasmicon id rp2350 fw=0.1.0\xff trace=on pages=4"
+        ));
     }
 
     #[test]

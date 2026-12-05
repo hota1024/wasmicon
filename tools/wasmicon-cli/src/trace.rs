@@ -280,6 +280,47 @@ pub fn firmware_identity(bytes: &[u8]) -> Option<String> {
         .map(|l| String::from_utf8_lossy(&l).into_owned())
 }
 
+/// The words of a firmware identity line that the CLI acts on
+/// (`identity::describe`): the one place that reads them, for `monitor`
+/// and `trace`. `verify/diff-traces.sh` matches ` trace=off` on its own, in
+/// `sh`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdLine<'a> {
+    /// The board profile, the first word.
+    pub profile: &'a str,
+    /// The build name (`fw=`): a release, a local build's name, or the
+    /// port's package version for a build by hand.
+    pub fw: Option<&'a str>,
+    /// `trace=off`: built without the trace (docs/decisions.md A-20).
+    pub trace_off: bool,
+    /// ` jit`: built with the JIT tier.
+    pub jit: bool,
+}
+
+impl<'a> IdLine<'a> {
+    /// Reads `line`, which must start with `identity::PREFIX`.
+    #[must_use]
+    pub fn parse(line: &'a str) -> Option<Self> {
+        let mut words = line
+            .strip_prefix(wasmicon_port::identity::PREFIX)?
+            .split(' ');
+        let mut id = IdLine {
+            profile: words.next().filter(|w| !w.is_empty())?,
+            fw: None,
+            trace_off: false,
+            jit: false,
+        };
+        for w in words {
+            if let Some(v) = w.strip_prefix("fw=") {
+                id.fw = Some(v);
+            }
+            id.trace_off |= w == "trace=off";
+            id.jit |= w == "jit";
+        }
+        Some(id)
+    }
+}
+
 /// Warns when the two logs name different firmware (the verdict is unchanged).
 fn warn_on_firmware_mismatch(opts: &Options) -> Result<()> {
     let ida = firmware_identity(&std::fs::read(&opts.a)?);
@@ -312,11 +353,37 @@ fn at(t: &Trace, i: usize) -> String {
     )
 }
 
-/// Reads and normalizes. Zero trace lines is an error.
+/// Reads and normalizes. Zero trace lines is an error, which names a build
+/// without the trace when the capture's identity line says `trace=off`.
 fn read(path: &Path) -> Result<Trace> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read `{}`", path.display()))?;
     let t = normalize(&bytes);
     if t.lines.is_empty() {
+        // The firmware says why: a build without the trace, the default
+        // one (docs/decisions.md A-20).
+        let identity = firmware_identity(&bytes);
+        if let Some(id) = identity
+            .as_deref()
+            .and_then(IdLine::parse)
+            .filter(|id| id.trace_off)
+        {
+            let fix = match crate::pack::resolve_board(id.profile) {
+                Ok(p) => crate::fw::trace_fix(
+                    p,
+                    id.fw.and_then(crate::fw::installed_release),
+                    id.jit,
+                    false,
+                ),
+                Err(_) => "flash a firmware built with the trace (`--variant trace` of \
+                           `wasmicon fw install`, or a port built with `--features trace`)"
+                    .to_string(),
+            };
+            bail!(
+                "no trace line in `{}`: its firmware says `trace=off`, a build without the trace\n  \
+                 (the default build). To capture one, {fix}",
+                path.display()
+            );
+        }
         bail!(
             "no trace line found in `{}`.\n  \
              Lines starting with '> ' / '< ' (docs/abi-spec.md §9) are required. Check that\n  \
@@ -604,7 +671,8 @@ fn read_data(result: &[u8]) -> std::result::Result<Vec<u8>, DataFault> {
         .collect())
 }
 
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
+/// Whether `needle` occurs in `hay`.
+pub(crate) fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
@@ -766,6 +834,35 @@ mod tests {
               < 0 [len=40 data=0x00112233445566778899aabbccddeeff..len=40 crc32=01234567]\n",
         );
         assert!(i2c_reads(&t).is_err());
+    }
+
+    #[test]
+    fn the_identity_line_gives_the_words_the_cli_acts_on() {
+        let id = IdLine::parse(
+            "wasmicon id esp32s3-psram fw=0.3.1+local.1a2b git=x abi=wasmicon:hal@0.1.0 \
+             trace=off jit pages=112",
+        )
+        .expect("an identity line");
+        assert_eq!(
+            id,
+            IdLine {
+                profile: "esp32s3-psram",
+                fw: Some("0.3.1+local.1a2b"),
+                trace_off: true,
+                jit: true,
+            }
+        );
+        let id = IdLine::parse("wasmicon id rp2350 fw=0.1.0 trace=on pages=4").expect("parsed");
+        assert!(!id.trace_off && !id.jit);
+        // `trace=off` inside another word, or a line that is not the
+        // identity, says nothing.
+        assert!(
+            !IdLine::parse("wasmicon id rp2350 x=trace=off")
+                .expect("parsed")
+                .trace_off
+        );
+        assert_eq!(IdLine::parse("[wasm] wasmicon id rp2350 trace=off"), None);
+        assert_eq!(IdLine::parse("wasmicon id "), None);
     }
 
     #[test]

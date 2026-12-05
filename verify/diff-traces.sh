@@ -7,6 +7,11 @@
 #   sh verify/diff-traces.sh pico.log esp32s3.log
 #   sh verify/diff-traces.sh --self-test
 #
+# Both captures must come from firmware built with the trace (`--features
+# trace`, or the release's `trace` variant). The default build has none
+# (docs/decisions.md A-20); a capture of it says `trace=off` in its identity
+# line and is refused here as having no trace line.
+#
 # A serial capture also contains the boot banner and the guest's log output
 # (`[wasm] ...`). The trace is only the `> ...` / `< ...` lines of
 # docs/abi-spec.md §9, so those are extracted. Dropping the `[wasm]` lines is
@@ -61,6 +66,14 @@ prepare() {
     n=$(wc -l < "$dst" | tr -d ' ')
     if [ "$n" -eq 0 ]; then
         echo "$label ($src): no trace line found" >&2
+        # The firmware's identity line says when it was built without the
+        # trace (docs/decisions.md A-20).
+        if LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -q -E '^wasmicon id .* trace=off( |$)'; then
+            echo "  the firmware says trace=off: it was built without the trace (the default build)." >&2
+            echo "  Flash a trace build (wasmicon fw install <version> --board <board> --variant trace," >&2
+            echo "  then wasmicon fw flash; or build the port with --features trace) and capture again" >&2
+            exit 1
+        fi
         echo "  lines starting with '> ' / '< ' (docs/abi-spec.md §9) are required; check" >&2
         echo "  that the capture was not cut short and that no timestamp prefixes each line" >&2
         exit 1
@@ -103,6 +116,18 @@ SAMPLE
     printf 'wasmicon esp32s3\r\n[wasm] blink start\r\n' > "$work/empty2.log"
     if sh "$0" "$work/empty1.log" "$work/empty2.log" > /dev/null 2>&1; then
         echo "self-test failed: two empty traces are reported as a match" >&2
+        exit 1
+    fi
+
+    # A capture of a firmware without the trace is refused with the reason.
+    printf 'wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 trace=off pages=4\r\n[wasm] blink start\r\n' \
+        > "$work/notrace.log"
+    if sh "$0" "$work/a.log" "$work/notrace.log" > /dev/null 2> "$work/notrace.err"; then
+        echo "self-test failed: a capture without the trace is reported as a match" >&2
+        exit 1
+    fi
+    if ! grep -q 'variant trace' "$work/notrace.err"; then
+        echo "self-test failed: a trace=off capture does not name the fix" >&2
         exit 1
     fi
 

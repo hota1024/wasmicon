@@ -3753,3 +3753,48 @@ What this does not say:
 - The S3 and the C5 with an external sender, and under polling.
 - Why the uncached-write build of `consume` read stale bytes early in some runs, and so how best to
   remove the descriptor race on the P4 (descriptors on their own cache lines, or uncached ones).
+
+## 78. The notrace firmware default on hardware (2026-12-05)
+
+Question: with the firmware built without the trace by default (docs/decisions.md A-20), does an app
+run and log on the USB console, and does `wasmicon deploy --monitor` stop before it writes anything
+when the firmware sends no trace?
+
+Setup:
+
+- Boards: the Freenove ESP32-S3, the ESP32-C5 and the Tab5's ESP32-P4, each on its own
+  USB-Serial-JTAG, with the UART jumpers of §76; the Pico 2 W below.
+- Firmware: each port's default build, the S3 and P4 at `63be7d8` and the C5 at `6af5c30` (the
+  identity line's `git=`; the port code is the same in both), flashed with `espflash flash`. No ELF
+  has `_SEGGER_RTT`.
+- App: `apps/uart-loopback-rs`, written with `wasmicon deploy` (no `--monitor`), read with
+  `wasmicon monitor --console`.
+
+Results:
+
+| Check | ESP32-S3 | ESP32-C5 | ESP32-P4 |
+|---|---|---|---|
+| Identity line on the USB console | `trace=off` | `trace=off` | `trace=off` |
+| `uart-loopback-rs`, log on the USB console | all eleven lines, `match` at the four rates | the same | the same |
+| `deploy --monitor --elf <notrace ELF>` | refused in 0.02 s, before espflash runs: no RTT control block, with the `fw install --variant trace` and `--features trace` fixes | the same | not run (same code path) |
+| `deploy --monitor` with no `--elf` | the build ID read names `0.1.0/esp32s3/notrace`; refused with the same fixes; nothing written | the same, `esp32c5` | the same, `esp32p4` |
+
+The build ID read stops the chip in its bootloader (`espflash read-flash --after no-reset`). Before
+this test, a refusal then only printed "press RST to run it", and the S3 stayed in its bootloader.
+`board_elf` in `tools/wasmicon-cli/src/monitor.rs` now runs `espflash reset` when no ELF comes of the
+read; after that change the three boards ran their app again right after the refusal (seen on the USB
+console: the identity line and the app's log).
+
+The Pico 2 W:
+- **Firmware:** the default build of `ports/rp2350` at `7a55132`, written with picotool. The
+  identity line says `trace=off` on its USB console and on UART0.
+- **Wiring:** UART0 was read through the Raspberry Pi Debug Probe (its RX on GP0).
+- **Result:** `wasmicon deploy --board rp2350 --monitor` wrote `apps/uart-loopback-rs`, restarted
+  the board, and stopped at the identity line (227 B, `stopped at the identity line`), naming the
+  same fixes and `wasmicon monitor --console`. It exited with status 1.
+- **A wrong turn on the way:** the first attempt read only noise. The probe's RX was on GP8
+  (UART1 TX, the guest's 115200 output) instead of GP0.
+
+What this does not say:
+
+- A speed comparison of the trace and notrace builds.
