@@ -2302,6 +2302,10 @@ this manager (the owner, 2026-11-30; §4).
           refusal before flashing on an ESP board, the stop at the identity line on a
           Pico), and `deploy` without `--monitor` plus `monitor --console` showing the
           guest `log` on a `notrace` build
+    - [ ] Hardware: `deploy --monitor --elf <trace ELF>` and `monitor --board <esp> --elf`
+          on an ESP board that runs a `notrace` build: the build ID is now read with
+          `--elf` too (`espflash read-flash --after no-reset`), so this is refused before
+          flashing and the board is reset. Only the CLI's tests cover it
 - [ ] (4) `check` / `deploy` read the axes and `Config` from the manifest (docs/firmware-manager.md
       §7); the `[firmware]` pin (§8-2, §8-5); the warning on flashing an older build over a
       newer config slot; `deploy` stops before writing a `[runtime] jit` app to a build
