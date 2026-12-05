@@ -375,6 +375,39 @@ fn a_capture_with_dropped_lines_is_not_a_match() {
 }
 
 #[test]
+fn a_capture_of_a_notrace_build_says_so() {
+    // The default build has no trace (docs/decisions.md A-20); its
+    // identity line says `trace=off`. `trace diff` and `trace replay` name
+    // that and the fix instead of "check that the capture was not cut
+    // short".
+    let f = Fixtures::new("notrace");
+    let a = f.write("a.log", TRACE.as_bytes());
+    let off = f.write(
+        "off.log",
+        b"wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 git=x trace=off jit pages=4\r\n\
+          [wasm] blink start\r\n",
+    );
+    let e = cli_says_match(&a, &off).expect_err("no trace");
+    assert!(
+        e.contains("its firmware says `trace=off`")
+            && e.contains("--variant trace+jit`")
+            && e.contains("--features trace,jit`"),
+        "{e}"
+    );
+    assert!(!script_verdict(&a, &off).matched, "the script fails too");
+    for uart in [false, true] {
+        let e = trace::replay(&trace::ReplayOptions {
+            log: off.clone(),
+            out: None,
+            touch: false,
+            uart,
+        })
+        .expect_err("refused");
+        assert!(format!("{e:#}").contains("`trace=off`"), "{e:#}");
+    }
+}
+
+#[test]
 fn replay_refuses_a_capture_with_dropped_lines() {
     // Reads lost with the dropped lines would shift every later read.
     let f = Fixtures::new("replay-dropped");

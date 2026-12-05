@@ -353,11 +353,37 @@ fn at(t: &Trace, i: usize) -> String {
     )
 }
 
-/// Reads and normalizes. Zero trace lines is an error.
+/// Reads and normalizes. Zero trace lines is an error, which names a build
+/// without the trace when the capture's identity line says `trace=off`.
 fn read(path: &Path) -> Result<Trace> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read `{}`", path.display()))?;
     let t = normalize(&bytes);
     if t.lines.is_empty() {
+        // The firmware says why: a build without the trace, the default
+        // one (docs/decisions.md A-20).
+        let identity = firmware_identity(&bytes);
+        if let Some(id) = identity
+            .as_deref()
+            .and_then(IdLine::parse)
+            .filter(|id| id.trace_off)
+        {
+            let fix = match crate::pack::resolve_board(id.profile) {
+                Ok(p) => crate::fw::trace_fix(
+                    p,
+                    id.fw.and_then(crate::fw::installed_release),
+                    id.jit,
+                    false,
+                ),
+                Err(_) => "flash a firmware built with the trace (`--variant trace` of \
+                           `wasmicon fw install`, or a port built with `--features trace`)"
+                    .to_string(),
+            };
+            bail!(
+                "no trace line in `{}`: its firmware says `trace=off`, a build without the trace\n  \
+                 (the default build). To capture one, {fix}",
+                path.display()
+            );
+        }
         bail!(
             "no trace line found in `{}`.\n  \
              Lines starting with '> ' / '< ' (docs/abi-spec.md §9) are required. Check that\n  \
