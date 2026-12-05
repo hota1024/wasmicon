@@ -3763,7 +3763,7 @@ when the firmware sends no trace?
 Setup:
 
 - Boards: the Freenove ESP32-S3, the ESP32-C5 and the Tab5's ESP32-P4, each on its own
-  USB-Serial-JTAG, with the UART jumpers of §76. The Pico 2 W was not tried.
+  USB-Serial-JTAG, with the UART jumpers of §76; the Pico 2 W below.
 - Firmware: each port's default build, the S3 and P4 at `63be7d8` and the C5 at `6af5c30` (the
   identity line's `git=`; the port code is the same in both), flashed with `espflash flash`. No ELF
   has `_SEGGER_RTT`.
@@ -3785,7 +3785,16 @@ this test, a refusal then only printed "press RST to run it", and the S3 stayed 
 read; after that change the three boards ran their app again right after the refusal (seen on the USB
 console: the identity line and the app's log).
 
+The Pico 2 W:
+- **Firmware:** the default build of `ports/rp2350` at `7a55132`, written with picotool. The
+  identity line says `trace=off` on its USB console and on UART0.
+- **Wiring:** UART0 was read through the Raspberry Pi Debug Probe (its RX on GP0).
+- **Result:** `wasmicon deploy --board rp2350 --monitor` wrote `apps/uart-loopback-rs`, restarted
+  the board, and stopped at the identity line (227 B, `stopped at the identity line`), naming the
+  same fixes and `wasmicon monitor --console`. It exited with status 1.
+- **A wrong turn on the way:** the first attempt read only noise. The probe's RX was on GP8
+  (UART1 TX, the guest's 115200 output) instead of GP0.
+
 What this does not say:
 
-- The Pico 2 W's refusal on the identity line's `trace=off`.
 - A speed comparison of the trace and notrace builds.
