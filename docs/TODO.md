@@ -827,9 +827,9 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     attach mid-transfer, and the external sender of docs/guest-uart-proposal.md §7, which is also
     the only way to provoke the P4 ring stall the watchdog handles. After the 32-byte descriptors
     and the shorter idle threshold, the loopback app matches again and a short reply is readable
-    within the bound at 1200, 9600 and 115200 baud on the S3 and P4 (docs/verification-report.md
-    §76); left there: the C5, one 213 ms read on the S3 at 1200 baud that did not come back, and
-    why the P4 hands a single byte over at once at 1200 baud. Next to test on the P4 (unverified hypothesis,
+    within the bound at 1200, 9600 and 115200 baud on the S3, C5 and P4
+    (docs/verification-report.md §76); left there: one 213 ms read on the S3 at 1200 baud that
+    did not come back, and why the C5 and P4 hand a single byte over at once at 1200 baud. Next to test on the P4 (unverified hypothesis,
     docs/verification-report.md §72): the stall is false sharing of descriptors. esp-hal's
     `DmaRxStreamBufView::consume` invalidates the whole descriptor array, edits the descriptor it
     returns to the DMA and writes the whole array back. Descriptors are 12 bytes, so five share a

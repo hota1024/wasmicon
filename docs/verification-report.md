@@ -3552,11 +3552,11 @@ and does a short reply become readable within the bound of docs/abi-spec.md §7 
 
 Setup:
 
-- Boards: the Freenove ESP32-S3 (jumper GPIO17 to GPIO18) and the Tab5's ESP32-P4 (GPIO6 to GPIO7),
-  each on its own USB-Serial-JTAG. The ESP32-C5 was not connected to the Mac this day.
-- Firmware: each port built with `--features trace` at `63be7d8` (feat/notrace-default, whose UART
-  code is that of `1533b9f`; there `trace` is the default build), flashed with `espflash flash`,
-  started with `espflash reset`.
+- Boards: the Freenove ESP32-S3 (jumper GPIO17 to GPIO18), the ESP32-C5 (GPIO1 to GPIO0) and the
+  Tab5's ESP32-P4 (GPIO6 to GPIO7), each on its own USB-Serial-JTAG.
+- Firmware: each port built with `--features trace` on feat/notrace-default, whose UART code is
+  that of `1533b9f` (there `trace` is the default build): the S3 and P4 at `63be7d8`, the C5 at
+  `6af5c30`. Flashed with `espflash flash`, started with `espflash reset`.
 - Loopback: `apps/uart-loopback-rs` (3,286 B) with `wasmicon deploy --monitor --elf`, then
   `wasmicon trace diff` against `wasmicon run --trace` of the same wasm.
 - Visibility: a throwaway guest, not in the tree. At 1200, 9600 and 115200 baud, five times each for
@@ -3569,6 +3569,7 @@ Loopback results:
 | Board | Runs | `trace diff` against the host | `! dropped` |
 |---|---|---|---|
 | ESP32-S3 | 2 | match: 418 lines, both | none |
+| ESP32-C5 | 2 | match: 418 lines, both | none |
 | ESP32-P4 | 3 | match: 418 lines, every run | none |
 
 So the 2 ms threshold never closed a descriptor between back-to-back bytes often enough to run the
@@ -3576,19 +3577,24 @@ So the 2 ms threshold never closed a descriptor between back-to-back bytes often
 
 Visibility results (time from the end of `flush` to the read's return, typical value):
 
-| Baud | Bound of docs/abi-spec.md §7 (24 bits) | ESP32-S3 | ESP32-P4 |
-|---|---|---|---|
-| 1200 | 20 ms | 19.5-20.0 ms | 19.7 ms (see below) |
-| 9600 | 2.5 ms | 2.4-2.5 ms | 2.5 ms |
-| 115200 | 2 ms (the 2 ms floor) | 2.0-2.1 ms | 2.0 ms |
+| Baud | Bound of docs/abi-spec.md §7 (24 bits) | ESP32-S3 | ESP32-C5 | ESP32-P4 |
+|---|---|---|---|---|
+| 1200 | 20 ms | 19.5-20.0 ms | 19.7-19.9 ms (see below) | 19.7 ms (see below) |
+| 9600 | 2.5 ms | 2.4-2.5 ms | 2.5-2.7 ms | 2.5 ms |
+| 115200 | 2 ms (the 2 ms floor) | 2.0-2.1 ms | 2.1-2.2 ms | 2.0 ms |
+
+The C5's reads end up to 0.2 ms past the bound, the time between the byte becoming visible and the
+read returning: the `Hal` loop sleeps up to 100 us between tries, and `time.now-us` is read after the
+call returns.
 
 Every read returned the bytes written, in order, and no read found an extra byte. Two departures:
 
 - On the S3, one read of 60 at 1200 baud in the first run took 213 ms, the old 256-bit threshold at
   1200 baud. It did not come back in three more runs (180 more reads at 1200 baud). The cause is not
   known.
-- On the P4 at 1200 baud, after the first 1-byte read of a run, the next four 1-byte reads returned
-  within 0.1 ms of the `flush`, with the right byte. The same happened with no probe attached. The
+- On the P4 and the C5 at 1200 baud, after the first 1-byte read of a run, the next four 1-byte
+  reads returned within 0.2 ms of the `flush`, with the right byte, in every run; never on the S3.
+  On the P4 the same happened with no probe attached. The
   8-byte reads after them took the usual 19.7 ms. A read sooner than the bound breaks nothing; why
   the P4 hands the byte over early is not known.
 
@@ -3598,6 +3604,5 @@ probe the P4's reads were steady.
 
 What this does not say:
 
-- The ESP32-C5 (not connected).
 - The continuous external stream, the attach mid-transfer, and the P4 stall hypothesis of
   docs/TODO.md §4.
