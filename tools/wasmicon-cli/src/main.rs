@@ -870,8 +870,10 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 }
             }
             let version = version.context("fw install needs the version")?;
-            // Read only for what the flags leave open, as in `pack`.
-            let project = if board.is_none() || variant.is_none() {
+            // Read only for what the flags leave open, as in `pack`; `all`
+            // still names the default variant to flash, which follows
+            // `[runtime] jit`.
+            let project = if board.is_none() || variant.as_deref().is_none_or(|v| v == "all") {
                 find_manifest()?
             } else {
                 None
@@ -881,12 +883,12 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 .context("no board: pass --board or set [defaults] board in wasmicon.toml")?;
             let p = pack::resolve_board(&board)?;
             // A `[runtime] jit` project needs the `+jit` build (docs/TODO.md §8-11).
+            let default =
+                wasmicon_cli::fw::Variant::default_for(project.as_ref().is_some_and(|m| m.jit));
             let variants: Vec<wasmicon_cli::fw::Variant> = match variant.as_deref() {
                 Some("all") => wasmicon_cli::fw::Variant::ALL.to_vec(),
                 Some(v) => vec![wasmicon_cli::fw::Variant::parse(v)?],
-                None => vec![wasmicon_cli::fw::Variant::default_for(
-                    project.as_ref().is_some_and(|m| m.jit),
-                )],
+                None => vec![default],
             };
             let ids: Vec<String> = variants
                 .iter()
@@ -900,7 +902,7 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             let first = if variants.len() == 1 {
                 variants[0]
             } else {
-                wasmicon_cli::fw::Variant::default_for(project.as_ref().is_some_and(|m| m.jit))
+                default
             };
             println!(
                 "  flash with: wasmicon fw flash {}",
@@ -909,16 +911,24 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             if !first.trace {
                 // The default variant runs faster and sends no trace
                 // (docs/decisions.md A-20).
-                println!(
-                    "  {} sends no trace; for deploy --monitor and trace diff install\n  \
-                     --variant {} as well",
-                    first.name(),
-                    wasmicon_cli::fw::Variant {
-                        trace: true,
-                        jit: first.jit
-                    }
-                    .name()
-                );
+                let traced = wasmicon_cli::fw::Variant {
+                    trace: true,
+                    jit: first.jit,
+                };
+                if variants.contains(&traced) {
+                    println!(
+                        "  {} sends no trace; for deploy --monitor and trace diff flash\n  {}",
+                        first.name(),
+                        wasmicon_cli::fw::build_id(&version, p, traced)
+                    );
+                } else {
+                    println!(
+                        "  {} sends no trace; for deploy --monitor and trace diff install\n  \
+                         --variant {} as well",
+                        first.name(),
+                        traced.name()
+                    );
+                }
             }
             Ok(true)
         }
