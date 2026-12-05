@@ -3635,8 +3635,8 @@ Setup:
   a 100 ms timeout for 60 s, checks the counter, and logs one line every 5 s.
 - Firmware: the P4 port at `8f96d0a` (feat/notrace-default), and throwaway builds of it on the branch
   `spike/uart-stream` (not for merging). These log the cause of each `io` and the time spent in and
-  between `uart_take`. Their trace builds also leave the `uart` and `time` calls out of the trace, so
-  that a probe reading RTT does not slow the guest down.
+  between `uart_take`. Their trace builds also leave the call lines of `uart` and `time` out of the
+  trace, but not the lines that report what each call returned (result 5).
 - Run: the sender started, then `espflash reset` with the USB console read (no probe), or
   `wasmicon monitor --board esp32p4 --elf` (probe-rs polls RTT for the whole run).
 
@@ -3687,15 +3687,51 @@ Results:
    - With 128-byte descriptors: 0 and 1 times.
 
    Each stall came back as one `io`, and its bytes were lost. More stalls with 32-byte descriptors,
-   which close four times as often, fit the false-sharing hypothesis of docs/TODO.md §4, but do not
-   prove it.
+   which close four times as often, fit the false-sharing hypothesis of docs/TODO.md §4.
+
+   Follow-up, with throwaway builds of esp-hal 1.2.2's `DmaRxStreamBufView::consume`:
+   - **The race happens.** One build checked, before each write-back, every descriptor `consume`
+     had not edited: did its cached copy differ from memory (read through the uncached alias,
+     address + 0x4000_0000)? A difference is a descriptor the DMA closed after the invalidate,
+     which the write-back would undo. The check also widens that window. Three 60 s runs gave 90,
+     91 and 88 stalls, and the check found the difference about 60 times in each run.
+   - **Writing only the edited fields, uncached, ends the stalls.** Another build wrote the
+     descriptor it returns, and its predecessor's `next`, through the uncached alias, and
+     invalidated instead of writing back. It gave 0 stalls in eight 60 s runs.
+   - **But that build is not a fix as written.** In four of the eight runs, the guest read wrong
+     bytes early, with no `io` (in its first 0.4 s, and in one run within its first 10 s): from some point inside a read, older bytes of the
+     stream (the same values in different runs, so likely left in RAM from an earlier run). After
+     that the runs were clean for the rest of the minute. Why is not known.
+   - **The default builds hardly see it.** The P4's default build of this branch (trace on, no
+     probe) and the notrace build of `feat/notrace-default` (`ee9b713`) read five 60 s runs each
+     with no break and no `io` past the start. One notrace run had two `io` at 0 and 1 ms, from
+     the stream that was already running when the port opened. The throwaway builds stalled more
+     because their instrumentation lengthens `consume`.
+   - **Moving to esp-hal's main branch would not fix it.** As of 2026-12-05, its `consume` still
+     invalidates the whole array, edits it and writes the whole array back. Its fix for receive
+     buffers that share a cache line (esp-hal #6728) is about the data buffers of one-shot
+     transfers, not about these descriptors.
 5. **With probe-rs polling RTT, the guest read only 9-10 KB/s**, with about 16 `io` a second, all of
-   them RX FIFO overflows. The same held with 32- and 128-byte descriptors.
-   - `uart_take` still took about 4 us and 18 us passed between calls, so the guest kept calling
-     and found the ring empty: the DMA stopped draining the RX FIFO for a while.
-   - Why the probe's polling does that on the P4 is not known. §72 saw no such loss with UHCI
-     sending.
-   - No byte was lost without an `io`.
+   them RX FIFO overflows. The same held with 32- and 128-byte descriptors. No byte was lost
+   without an `io`.
+
+   **Cause: the trace, not the DMA.** The throwaway trace builds left the call lines of `uart` out
+   of the trace, but every `read` still wrote the line of its result, with its 32 bytes in hex
+   (`< 0 [len=32 data=0x...]`, about 90 bytes). While a debugger is attached, a trace line waits
+   for room in the RTT buffer (docs/abi-spec.md §9), so the guest ran at the rate probe-rs drained
+   RTT. A 72 s capture held 1.4 MB, about 17,000 of those lines.
+   - At each `io`, the ring held 3,989 bytes on average (of 4,160), and a `take` after a pause of
+     more than 2 ms found it almost full 1,006 and 747 times in the two 60 s runs, about once per
+     `io`. The guest paused more than 5 ms
+     3,586 times in 60 s, and 1 to 2.7 ms passed between two `take`s on average. So the ring was
+     full, not empty: the guest stopped draining it.
+   - The earlier reading of 18 us between `take`s came from calls that found no data.
+   - A trace build that writes no trace line at all, under the same polling: 2 and 3 `io` in two
+     60 s runs, and 52 us between `take`s.
+   - At 115200 baud the same build still lost bytes (21 and 27 `io` a minute). A slow stream does
+     not avoid it: what matters is how much trace each read writes.
+   - So it is the cost of a lossless trace, not a fault of the receive path. With trace off by
+     default (`feat/notrace-default`), a normal build does not pay it.
 
 The RP2350, the same guest on the Pico 2 W:
 - **Setup:** the GP8-GP9 jumper removed, and the Raspberry Pi Debug Probe's UART TX on GP9 sent the
@@ -3715,4 +3751,5 @@ The RP2350, the same guest on the Pico 2 W:
 What this does not say:
 
 - The S3 and the C5 with an external sender, and under polling.
-- Why the stall watchdog fires, and why polling starves the DMA on the P4.
+- Why the uncached-write build of `consume` read stale bytes early in some runs, and so how best to
+  remove the descriptor race on the P4 (descriptors on their own cache lines, or uncached ones).
