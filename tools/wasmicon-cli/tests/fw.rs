@@ -306,6 +306,52 @@ fn install_takes_the_board_s_build_and_checks_its_hash() {
 }
 
 #[test]
+fn install_all_names_the_default_and_the_trace_build_to_flash() {
+    let builds: Vec<(&profile::Profile, Variant)> = Variant::ALL
+        .iter()
+        .map(|v| (&profile::RP2350, *v))
+        .collect();
+    let source = fake_release("install-all", "0.3.1", &builds);
+    let home = source.parent().expect("parent").join("home");
+    std::fs::create_dir_all(&home).expect("creates");
+
+    // Every variant is installed, so the trace one is not asked for again;
+    // the output names it to flash instead.
+    let args = [
+        "fw",
+        "install",
+        "0.3.1",
+        "--board",
+        "rp2350",
+        "--variant",
+        "all",
+    ];
+    let (ok, out) = wasmicon(&home, &source, &args);
+    assert!(ok, "{out}");
+    assert!(out.contains("fw flash 0.3.1/rp2350/notrace\n"), "{out}");
+    assert!(
+        out.contains("notrace sends no trace; for deploy --monitor and trace diff flash\n  0.3.1/rp2350/trace\n"),
+        "{out}"
+    );
+    assert!(!out.contains("as well"), "{out}");
+
+    // With `--board`, a `[runtime] jit` project is still read for the
+    // variant to flash.
+    std::fs::write(
+        home.join("wasmicon.toml"),
+        "version = 1\n[runtime]\njit = true\n",
+    )
+    .expect("writes");
+    let (ok, out) = wasmicon(&home, &source, &args);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("fw flash 0.3.1/rp2350/notrace+jit\n")
+            && out.contains("trace diff flash\n  0.3.1/rp2350/trace+jit\n"),
+        "{out}"
+    );
+}
+
+#[test]
 fn a_download_that_does_not_match_is_not_kept() {
     let source = fake_release("corrupt", "0.3.1", &[(&profile::RP2350, Variant::ALL[0])]);
     let file = source.join(fw::file_name("0.3.1", &profile::RP2350, Variant::ALL[0]));
