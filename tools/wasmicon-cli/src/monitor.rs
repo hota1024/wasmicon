@@ -849,10 +849,11 @@ pub struct RttTarget {
 }
 
 /// Settles an RTT capture: one port is chosen, it is an ESP chip's
-/// USB-Serial-JTAG with its probe behind it, and the firmware's ELF is
-/// known: `elf`, or the installed build that the board names
-/// (`board_elf`). `deploy` calls this before flashing, so a wrong `--elf` or
-/// `--port` stops before the board is left halted in its bootloader.
+/// USB-Serial-JTAG with its probe behind it, the board runs a trace build,
+/// and the firmware's ELF is known: `elf`, or the installed build that the
+/// board names (`board_elf`). `deploy` calls this before flashing, so a
+/// wrong `--elf` or `--port`, or a `notrace` build, stops before the board
+/// is left halted in its bootloader.
 ///
 /// A USB-serial bridge such as the CH343 is refused: espflash's reset
 /// through it may never return (docs/verification-report.md §10), and with
@@ -861,7 +862,8 @@ pub struct RttTarget {
 /// # Errors
 /// When the board has no RTT path, `elf` is not a file, no single port can be
 /// chosen, the port is not a USB-Serial-JTAG with a serial number, probe-rs
-/// cannot be started, or no ELF can be found for the firmware on the board.
+/// cannot be started, the board runs a build without the trace or for
+/// another profile, or no ELF can be found for the firmware on the board.
 pub fn rtt_target(
     board: &'static Profile,
     elf: Option<&Path>,
@@ -915,10 +917,7 @@ pub fn rtt_target(
         );
     };
     check_probe_rs()?;
-    let elf = match elf {
-        Some(e) => e.to_path_buf(),
-        None => board_elf(board, &dev, jit)?,
-    };
+    let elf = board_elf(board, &dev, elf, jit)?;
     Ok(RttTarget {
         chip,
         elf,
@@ -929,31 +928,57 @@ pub fn rtt_target(
 
 /// The ELF of the firmware on the board: its build ID, read in the flasher
 /// session (`fw current`), and that build as installed on this machine
-/// (`fw install`, docs/decisions.md A-15). The ESP release file is the ELF.
+/// (`fw install`, docs/decisions.md A-15), or `elf` when given. The ESP
+/// release file is the ELF.
+///
+/// The build ID is checked with `elf` too (`check_board_build`): an ELF
+/// with the RTT control block says nothing of what the board runs, and a
+/// `notrace` build on it must be refused before anything is written
+/// (docs/decisions.md A-20), not end in "no trace line at all". With `elf`
+/// a build ID that cannot be read (a firmware from before it) is only
+/// said: `--elf` asked for no read before.
 ///
 /// The read leaves the chip in its bootloader (`halt`): `deploy` writes the
 /// new app next, and `run_rtt` resets the board itself. When no ELF comes
 /// of it, nothing follows, so this resets the board.
 ///
 /// # Errors
-/// When the build ID cannot be read, the build sends no trace or is for
-/// another profile (`check_board_build`), or that build is not installed.
-fn board_elf(board: &'static Profile, port: &Path, jit: bool) -> Result<PathBuf> {
+/// When the build sends no trace or is for another profile
+/// (`check_board_build`), or, without `elf`, the build ID cannot be read or
+/// that build is not installed.
+fn board_elf(
+    board: &'static Profile,
+    port: &Path,
+    elf: Option<&Path>,
+    jit: bool,
+) -> Result<PathBuf> {
     let hint = "the RTT trace needs the firmware's ELF, to find its RTT control block: \
                 pass --elf <file>, or flash an installed build with `wasmicon fw flash`; \
                 a firmware built with `trace-uart` is read with --uart";
-    let found = crate::fw::current::read(&crate::fw::current::Current {
+    let read = crate::fw::current::read(&crate::fw::current::Current {
         board,
         port: Some(port.to_path_buf()),
         ser: None,
         halt: true,
-    })
-    .context(hint)
-    .and_then(|id| {
-        eprintln!("the board runs {id}");
-        check_board_build(&id, board, jit)?;
-        crate::fw::installed_elf(&id).context(hint)
     });
+    let found = match (read, elf) {
+        (Ok(id), elf) => {
+            eprintln!("the board runs `{id}`");
+            check_board_build(&id, board, jit).and_then(|()| match elf {
+                Some(e) => Ok(e.to_path_buf()),
+                None => crate::fw::installed_elf(&id).context(hint),
+            })
+        }
+        (Err(e), Some(elf)) => {
+            eprintln!(
+                "  cannot read the board's build ID ({e:#});\n  \
+                 going on with `{}` unchecked",
+                elf.display()
+            );
+            return Ok(elf.to_path_buf());
+        }
+        (Err(e), None) => Err(e.context(hint)),
+    };
     if found.is_err() {
         // Nothing was flashed, but a read that reached the chip left it
         // halted in its bootloader: start the firmware again, so the board
@@ -969,15 +994,17 @@ fn board_elf(board: &'static Profile, port: &Path, jit: bool) -> Result<PathBuf>
             }
         }
     }
-    let elf = found?;
-    // A build of the source tree names the same build ID as the release
-    // (`0.1.0/esp32s3/trace`), so the installed file may not be the one
-    // flashed; said here, and `report` suspects it when nothing comes.
-    eprintln!(
-        "reading RTT with {}; pass --elf for a build of your own",
-        elf.display()
-    );
-    Ok(elf)
+    let found = found?;
+    if elf.is_none() {
+        // A build of the source tree names the same build ID as the release
+        // (`0.1.0/esp32s3/trace`), so the installed file may not be the one
+        // flashed; said here, and `report` suspects it when nothing comes.
+        eprintln!(
+            "reading RTT with {}; pass --elf for a build of your own",
+            found.display()
+        );
+    }
+    Ok(found)
 }
 
 /// Resets the board with `espflash reset` and captures over RTT with
