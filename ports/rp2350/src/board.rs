@@ -1101,6 +1101,10 @@ impl<S: Serial> Board for Pico2Board<S> {
         crate::usb::keep_input();
     }
 
+    fn console_release_input(&mut self) {
+        crate::usb::release_input();
+    }
+
     fn console_take(&mut self, buf: &mut [u8]) -> UartTake {
         if crate::usb::take_input(buf) {
             UartTake::Taken

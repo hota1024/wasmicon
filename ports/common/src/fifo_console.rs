@@ -91,9 +91,18 @@ impl<'q, F: TxFifo, const N: usize> FifoConsole<'q, F, N> {
         self.poll();
     }
 
-    /// Keeps what the host sends from now on (`ConsoleIn::keep`).
+    /// Keeps what the host sends from now on (`ConsoleIn::keep`), after
+    /// dropping what the receive FIFO still holds from before.
     pub fn keep_input(&mut self) {
+        self.input.release();
+        let mut chunk = [0u8; PACKET];
+        while self.fifo.read_input(&mut chunk) > 0 {}
         self.input.keep();
+    }
+
+    /// Drops input again once the app is over (`ConsoleIn::release`).
+    pub fn release_input(&mut self) {
+        self.input.release();
     }
 
     /// Takes exactly `out.len()` bytes the host sent, if that many are

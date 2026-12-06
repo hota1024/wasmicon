@@ -826,6 +826,10 @@ impl<S: Serial> Board for EspBoard<S> {
         self.serial.keep_input();
     }
 
+    fn console_release_input(&mut self) {
+        self.serial.release_input();
+    }
+
     fn console_take(&mut self, buf: &mut [u8]) -> UartTake {
         if self.serial.take_input(buf) {
             UartTake::Taken

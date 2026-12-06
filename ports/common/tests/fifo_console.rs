@@ -222,6 +222,38 @@ fn input_is_dropped_until_the_app_reads_the_console() {
 }
 
 #[test]
+fn bytes_left_in_the_fifo_before_the_app_reads_are_dropped() {
+    let mut q = LineQueue::new();
+    let mut c = Console::new(Fifo::default(), &mut q);
+    // Typed while the firmware did not poll (decoding the app, say).
+    c.fifo_mut().incoming.extend(b"typed before the app");
+    c.keep_input();
+    c.fifo_mut().incoming.extend(b"ok");
+    let mut two = [0u8; 2];
+    assert!(c.take_input(&mut two));
+    assert_eq!(&two, b"ok");
+}
+
+#[test]
+fn input_is_dropped_again_once_the_app_is_over() {
+    let mut q = LineQueue::new();
+    let mut c = Console::new(Fifo::default(), &mut q);
+    c.keep_input();
+    c.fifo_mut().incoming.extend([b'x'; 600]);
+    c.poll();
+    c.release_input();
+    let mut one = [0u8; 1];
+    assert!(!c.take_input(&mut one), "the buffer was emptied");
+    for _ in 0..20 {
+        c.poll();
+    }
+    assert!(
+        c.fifo_mut().incoming.is_empty(),
+        "a terminal typing into a halted board does not stall"
+    );
+}
+
+#[test]
 fn input_waits_in_the_fifo_while_the_buffer_is_full() {
     let mut q = LineQueue::new();
     let mut c = Console::new(Fifo::default(), &mut q);

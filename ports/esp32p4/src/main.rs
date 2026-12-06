@@ -299,6 +299,10 @@ impl Serial for SerialPort<'_> {
         self.usb.keep_input();
     }
 
+    fn release_input(&mut self) {
+        self.usb.release_input();
+    }
+
     fn take_input(&mut self, out: &mut [u8]) -> bool {
         self.usb.take_input(out)
     }

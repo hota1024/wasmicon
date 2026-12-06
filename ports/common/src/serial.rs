@@ -47,6 +47,10 @@ pub trait Serial {
     /// `console.read`). Does nothing by default: an output with no input.
     fn keep_input(&mut self) {}
 
+    /// Drops input again, and what is buffered: the app is over. Does
+    /// nothing by default.
+    fn release_input(&mut self) {}
+
     /// Takes exactly `out.len()` bytes the PC sent, if that many are
     /// buffered, and returns whether it did. Never waits. False by default.
     fn take_input(&mut self, _out: &mut [u8]) -> bool {

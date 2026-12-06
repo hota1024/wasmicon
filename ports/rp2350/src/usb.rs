@@ -190,12 +190,26 @@ pub fn write_console(data: &[u8]) {
 }
 
 /// Keeps what the host sends from now on, for an app that imports
-/// `console.read`.
+/// `console.read`, after dropping what the endpoint still holds from before.
 pub fn keep_input() {
     critical_section::with(|cs| {
         if let Some(s) = STATE.borrow_ref_mut(cs).as_mut() {
+            s.console.input.release();
+            s.console.pull_input();
             s.console.input.keep();
             s.console.hold_out_interrupt();
+        }
+    });
+}
+
+/// Drops input again once the app is over: the endpoint interrupts per
+/// buffer again, and what it holds is read and dropped.
+pub fn release_input() {
+    critical_section::with(|cs| {
+        if let Some(s) = STATE.borrow_ref_mut(cs).as_mut() {
+            s.console.input.release();
+            s.console.set_out_interrupt(true);
+            s.console.pull_input();
         }
     });
 }
@@ -290,27 +304,34 @@ impl Console {
     /// Stops the console's OUT endpoint from raising its buffer status, so a
     /// packet left unread does not keep `USBCTRL_IRQ` pending.
     fn hold_out_interrupt(&mut self) {
-        if !self.input.keeping() {
-            return;
+        if self.input.keeping() {
+            self.set_out_interrupt(false);
         }
+    }
+
+    /// Turns the per-buffer interrupt of the console's OUT endpoint on or
+    /// off. Off, it also clears the endpoint's pending buffer status.
+    fn set_out_interrupt(&mut self, on: bool) {
         let ep = self.cdc.read_ep().address().index();
         // rp235x-hal numbers the endpoint control registers from EP1 IN,
         // interleaving IN and OUT, so EPn OUT is 2n - 1 (`ep_reset_all`).
         let control = 2 * ep - 1;
-        // SAFETY: called inside a critical section (`keep_input`, or `reset`
-        // from `USBCTRL_IRQ`), the only places that touch USB, so nothing
-        // else accesses the registers meanwhile. It clears one bit of the
-        // control register of an endpoint this class owns, and the
-        // buffer-status bit of that endpoint (write 1 to clear); `ep` is 1 to
-        // 15, so `control` is within the 30 control registers and the shift
-        // within 32 bits.
+        // SAFETY: called inside a critical section (`keep_input`,
+        // `release_input`, or `reset` from `USBCTRL_IRQ`), the only places
+        // that touch USB, so nothing else accesses the registers meanwhile.
+        // It sets one bit of the control register of an endpoint this class
+        // owns, and clears that endpoint's buffer-status bit (write 1 to
+        // clear); `ep` is 1 to 15, so `control` is within the 30 control
+        // registers and the shift within 32 bits.
         unsafe {
             let dpram = &*hal::pac::USB_DPRAM::ptr();
             dpram
                 .ep_control(control)
-                .modify(|_, w| w.interrupt_per_buff().clear_bit());
-            let regs = &*hal::pac::USB::ptr();
-            regs.buff_status().write(|w| w.bits(1 << (2 * ep + 1)));
+                .modify(|_, w| w.interrupt_per_buff().bit(on));
+            if !on {
+                let regs = &*hal::pac::USB::ptr();
+                regs.buff_status().write(|w| w.bits(1 << (2 * ep + 1)));
+            }
         }
     }
 

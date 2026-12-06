@@ -229,9 +229,14 @@ pub trait Board {
     fn console_write(&mut self, data: &[u8]);
 
     /// The app imports `console.read`: from now on the port keeps what the
-    /// PC sends, and drops what came before (`console_in::ConsoleIn::keep`).
-    /// The default is for a port without console input.
+    /// PC sends, and drops what came before, in its buffer and still in the
+    /// peripheral (`console_in::ConsoleIn::keep`). The default is for a port
+    /// without console input.
     fn console_keep_input(&mut self) {}
+
+    /// The app is over (`Hal::release_all`, after `run` or a failed
+    /// instantiate): the port drops input again and empties its buffer.
+    fn console_release_input(&mut self) {}
 
     /// Takes exactly `buf.len()` bytes (1 to `UART_MAX_READ`) the PC sent if
     /// that many are buffered, without waiting, as `uart_take` does for the
@@ -758,6 +763,10 @@ impl<B: Board> Hal<B> {
         if self.uart_baud.take().is_some() {
             board.uart_close(UART_GUEST_INDEX);
         }
+        // The app is over, so nothing reads the console any more: drop input
+        // again, or a terminal still typing into the board would stall
+        // (docs/console-proposal.md §5).
+        board.console_release_input();
     }
 
     /// The UART behind an open port handle.
@@ -1125,12 +1134,12 @@ fn write_bytes(out: &mut Buf<'_>, data: &[u8]) {
 pub const CONSOLE_TRACE_FULL: usize = 120;
 
 /// The bytes of a long `console.write` traced before its length and CRC.
-pub const CONSOLE_TRACE_HEAD: usize = 32;
+pub const CONSOLE_TRACE_HEAD: usize = 31;
 
-// The cut form: two quotes, at most 4 characters a byte, and
-// `..len=<10 digits> crc32=<8>` (27).
+// The folded form: two quotes, at most 4 characters a byte, and
+// `..len=<10 digits> crc32=<8>` (`..len=` 6, ` crc32=` 7: 31).
 const _: () = assert!(
-    CONSOLE_TRACE_FULL + 2 <= LINE && 2 + 4 * CONSOLE_TRACE_HEAD + 27 <= LINE,
+    CONSOLE_TRACE_FULL + 2 <= LINE && 2 + 4 * CONSOLE_TRACE_HEAD + 31 <= LINE,
     "a console.write trace argument must fit LINE"
 );
 
@@ -1158,7 +1167,9 @@ fn write_console_text(out: &mut Buf<'_>, data: &[u8]) {
         out.escaped(data);
         out.byte(b'"');
     } else {
-        out.escaped(&data[..CONSOLE_TRACE_HEAD]);
+        // Fewer than `CONSOLE_TRACE_HEAD` bytes can escape past the limit too
+        // (30 control or non-ASCII bytes and a line end).
+        out.escaped(&data[..data.len().min(CONSOLE_TRACE_HEAD)]);
         out.str("\"..len=");
         out.u32(data.len() as u32);
         out.str(" crc32=");

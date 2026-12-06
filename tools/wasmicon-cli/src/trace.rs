@@ -358,14 +358,19 @@ fn at(t: &Trace, i: usize) -> String {
     )
 }
 
-/// Reads and normalizes. Zero trace lines is an error, which names a build
-/// without the trace when the capture's identity line says `trace=off`.
+/// Reads and normalizes. A capture whose identity line says `trace=off` is
+/// an error, and so is one with zero trace lines.
+///
+/// `trace=off` is checked first, whatever lines are left: such a build
+/// copies the guest's console bytes to UART0 (docs/decisions.md A-21), and a
+/// guest line that starts with `> ` would otherwise pass for a trace line,
+/// so two such captures could compare as a match.
 fn read(path: &Path) -> Result<Trace> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read `{}`", path.display()))?;
     let t = normalize(&bytes);
-    if t.lines.is_empty() {
-        // The firmware says why: a build without the trace, the default
-        // one (docs/decisions.md A-20).
+    {
+        // The firmware says why there is no trace: a build without it, the
+        // default one (docs/decisions.md A-20).
         let identity = firmware_identity(&bytes);
         if let Some(id) = identity
             .as_deref()
@@ -384,11 +389,13 @@ fn read(path: &Path) -> Result<Trace> {
                     .to_string(),
             };
             bail!(
-                "no trace line in `{}`: its firmware says `trace=off`, a build without the trace\n  \
+                "no trace in `{}`: its firmware says `trace=off`, a build without the trace\n  \
                  (the default build). To capture one, {fix}",
                 path.display()
             );
         }
+    }
+    if t.lines.is_empty() {
         bail!(
             "no trace line found in `{}`.\n  \
              Lines starting with '> ' / '< ' (docs/abi-spec.md §9) are required. Check that\n  \

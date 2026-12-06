@@ -1,6 +1,7 @@
 //! Locks in that a board keeps console input only for an app that imports
 //! `console.read` (docs/console-proposal.md §5): linking the import tells the
-//! board, and linking `write` alone does not.
+//! board, linking `write` alone does not, and the end of the app
+//! (`Hal::release_all`) tells it to drop input again.
 
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_core::generated::gpio::{Level, PinMode};
@@ -14,6 +15,12 @@ use wasmicon_port::{Board, BoardResult, Hal};
 #[derive(Default)]
 struct Probe {
     keep: bool,
+}
+
+impl Probe {
+    fn releases(&mut self) {
+        self.keep = false;
+    }
 }
 
 impl Board for Probe {
@@ -68,6 +75,9 @@ impl Board for Probe {
     fn console_keep_input(&mut self) {
         self.keep = true;
     }
+    fn console_release_input(&mut self) {
+        self.releases();
+    }
     fn trace(&mut self, _line: &[u8]) {}
 }
 
@@ -96,4 +106,9 @@ fn linking_read_keeps_input_and_write_alone_does_not() {
         .is_some()
     );
     assert!(hal.board_mut().keep, "read keeps input");
+    hal.release_all();
+    assert!(
+        !hal.board_mut().keep,
+        "the end of the app drops input again"
+    );
 }

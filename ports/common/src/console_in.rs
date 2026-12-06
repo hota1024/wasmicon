@@ -5,7 +5,8 @@
 //!   that, and for any other app, a port drops what the PC sends, so a
 //!   terminal that types into a board never stalls.
 //! - `keep` empties the buffer, so bytes sent before the app started never
-//!   reach it.
+//!   reach it; a port drops what its peripheral still holds at that moment
+//!   too. `release` stops keeping once the app is over.
 //! - The buffer never overruns: a port moves bytes in only while there is
 //!   room (`room`) and otherwise leaves them in the USB peripheral, which
 //!   refuses further packets until it is read, so the PC waits.
@@ -36,6 +37,13 @@ impl<const N: usize> ConsoleIn<N> {
     /// Keeps what the PC sends from now on, and drops what is buffered.
     pub fn keep(&mut self) {
         self.keep = true;
+        self.head = 0;
+        self.len = 0;
+    }
+
+    /// Drops input again, and what is buffered: the app is over.
+    pub fn release(&mut self) {
+        self.keep = false;
         self.head = 0;
         self.len = 0;
     }

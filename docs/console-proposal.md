@@ -128,7 +128,7 @@ instantiate with a link error naming `log` (docs/abi-spec.md §3.1).
   change to docs/abi-spec.md §9 and needs the owner (§8 Q3).
 - **A long write is folded, not cut.** A trace argument has 160 bytes on every port (`LINE`
   in `ports/common/src/lib.rs`), and `log` lost whatever ran past it. So text whose escaped
-  form is longer than 120 characters is traced as its first 32 bytes, escaped, then
+  form is longer than 120 characters is traced as its first 31 bytes, escaped, then
   `"..len=<n> crc32=<hex>` (found while implementing, 2026-12-06): a `[info]` line of about
   110 characters still shows whole, and a longer one still compares across boards.
 - **`read` follows the general rule**: the bytes go in the result as

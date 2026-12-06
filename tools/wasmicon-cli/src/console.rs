@@ -108,6 +108,10 @@ fn serial(p: &PortInfo) -> Option<&str> {
     p.usb.as_ref()?.serial.as_deref()
 }
 
+/// The most typed bytes written to the board in one turn of the capture
+/// loop: one USB packet.
+const TYPED_CHUNK: usize = 64;
+
 /// Reads stdin on a thread of its own, a chunk at a time, until it ends.
 fn stdin_lines() -> std::sync::mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -189,6 +193,19 @@ pub fn run(opts: &Options) -> Result<bool> {
         dev.set_timeout(READ_WAIT)
             .with_context(|| format!("cannot set a read timeout on `{}`", port.path.display()))?;
         eprintln!("opened {}", port.describe());
+        // Typed while the console was away: the app that reads it may not
+        // have started yet, and the firmware drops what came before it
+        // (wit/console.wit), so say it is dropped rather than send it late.
+        if let Some(rx) = &typed {
+            pending.extend(rx.try_iter().flatten());
+        }
+        if !pending.is_empty() {
+            eprintln!(
+                "(dropped {} bytes typed while the console was away)",
+                pending.len()
+            );
+            pending.clear();
+        }
         waiting_said = false;
 
         let mut last = Instant::now();
@@ -203,8 +220,12 @@ pub fn run(opts: &Options) -> Result<bool> {
                 pending.extend(rx.try_iter().flatten());
                 // What the board does not take now (its input is full, so
                 // USB holds the host back) waits here; nothing is sent twice.
+                // One packet a turn: a larger write could block on a full
+                // tty queue until the board reads, and the board's output
+                // would go unread meanwhile.
                 if !pending.is_empty() {
-                    match dev.write(&pending) {
+                    let n = pending.len().min(TYPED_CHUNK);
+                    match dev.write(&pending[..n]) {
                         Ok(n) => {
                             pending.drain(..n);
                         }

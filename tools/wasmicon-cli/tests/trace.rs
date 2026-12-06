@@ -520,3 +520,23 @@ fn console_reads_extracted_from_a_trace_replay_it_exactly() {
     let again = wasmicon_host::parse_console_replay(&written).expect("the written replay parses");
     assert_eq!(run_console_echo(&wasm, again).0, first);
 }
+
+/// A notrace build copies the guest's console bytes to UART0
+/// (docs/decisions.md A-21), so a guest line starting with `> ` survives
+/// normalization. Two such captures must still be refused for `trace=off`,
+/// not compared as a match.
+#[test]
+fn guest_lines_that_look_like_trace_lines_do_not_make_a_notrace_capture_match() {
+    let f = Fixtures::new("notrace-echo");
+    let off = f.write(
+        "off.log",
+        b"wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 git=x trace=off pages=4\r\n\
+          > echo: hi\r\n> [info] console-echo done\r\n",
+    );
+    let e = cli_says_match(&off, &off).expect_err("refused");
+    assert!(e.contains("its firmware says `trace=off`"), "{e}");
+    assert!(
+        !script_verdict(&off, &off).matched,
+        "the script refuses it too"
+    );
+}

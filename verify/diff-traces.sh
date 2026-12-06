@@ -64,18 +64,23 @@ prepare() {
         echo "  capture again from the reset (wasmicon monitor --board <board>)" >&2
         exit 1
     fi
+    # The firmware's identity line says when it was built without the trace
+    # (docs/decisions.md A-20). Checked whatever lines are left: such a build
+    # copies the guest's console bytes to UART0, where a guest line starting
+    # with `> ` would pass for a trace line (docs/decisions.md A-21). The last
+    # identity line counts, as in `wasmicon trace diff`.
+    if LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -E '^wasmicon id ' | tail -n 1 \
+        | LC_ALL=C grep -q -E ' trace=off( |$)'; then
+        echo "$label ($src): no trace" >&2
+        echo "  the firmware says trace=off: it was built without the trace (the default build)." >&2
+        echo "  Flash a trace build (wasmicon fw install <version> --board <board> --variant trace," >&2
+        echo "  then wasmicon fw flash; or build the port with --features trace) and capture again" >&2
+        exit 1
+    fi
     normalize "$src" > "$dst"
     n=$(wc -l < "$dst" | tr -d ' ')
     if [ "$n" -eq 0 ]; then
         echo "$label ($src): no trace line found" >&2
-        # The firmware's identity line says when it was built without the
-        # trace (docs/decisions.md A-20).
-        if LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -q -E '^wasmicon id .* trace=off( |$)'; then
-            echo "  the firmware says trace=off: it was built without the trace (the default build)." >&2
-            echo "  Flash a trace build (wasmicon fw install <version> --board <board> --variant trace," >&2
-            echo "  then wasmicon fw flash; or build the port with --features trace) and capture again" >&2
-            exit 1
-        fi
         echo "  lines starting with '> ' / '< ' (docs/abi-spec.md §9) are required; check" >&2
         echo "  that the capture was not cut short and that no timestamp prefixes each line" >&2
         exit 1
@@ -130,6 +135,14 @@ SAMPLE
     fi
     if ! grep -q 'variant trace' "$work/notrace.err"; then
         echo "self-test failed: a trace=off capture does not name the fix" >&2
+        exit 1
+    fi
+
+    # Guest console lines that look like trace lines do not make a trace=off
+    # capture comparable (docs/decisions.md A-21).
+    printf '> echo: hi\r\n' >> "$work/notrace.log"
+    if sh "$0" "$work/notrace.log" "$work/notrace.log" > /dev/null 2>&1; then
+        echo "self-test failed: a trace=off capture with guest '> ' lines is reported as a match" >&2
         exit 1
     fi
 

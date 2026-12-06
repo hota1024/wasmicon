@@ -27,7 +27,8 @@ pub struct Outcome {
     pub frame: Option<hal::Frame>,
     /// GPIO and SPI output of the run, with `Options::bus_log`.
     pub bus_log: Vec<hal::BusEvent>,
-    /// Every byte the guest wrote to the console.
+    /// Every byte the guest wrote to the console, with `ConsoleEcho::Quiet`
+    /// (the default); empty when it went to stdout or stderr.
     pub console: Vec<u8>,
 }
 
@@ -346,7 +347,7 @@ pub fn run_wasm_with(wasm: &[u8], trace: bool, i2c_replay: Vec<Vec<u8>>) -> Resu
             touch_script: Vec::new(),
             jit: false,
             uart_replay: None,
-            console_echo: hal::ConsoleEcho::Stdout,
+            console_echo: hal::ConsoleEcho::Quiet,
             console_input: hal::ConsoleInput::Nothing,
         },
     )

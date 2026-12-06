@@ -84,12 +84,12 @@ fn a_long_write_is_folded_in_the_trace() {
         calls[0],
         format!(
             "{c}\"{}\"..len=300 crc32={:08x})",
-            "a".repeat(32),
+            "a".repeat(31),
             wasmicon_port::crc32(&a)
         )
     );
     let high: Vec<u8> = (0x80..0xc0).collect();
-    let head: String = high[..32].iter().map(|b| format!("\\x{b:02x}")).collect();
+    let head: String = high[..31].iter().map(|b| format!("\\x{b:02x}")).collect();
     assert_eq!(
         calls[1],
         format!(
@@ -98,8 +98,22 @@ fn a_long_write_is_folded_in_the_trace() {
         )
     );
     assert_eq!(calls[2], format!("{c}\"{}\")", "\\r\\nx".repeat(24)));
+    // 31 bytes that escape past the limit fold too, with all their bytes.
+    let short: Vec<u8> = (0x80..0x9f).collect();
+    let all: String = short.iter().map(|b| format!("\\x{b:02x}")).collect();
+    assert_eq!(
+        calls[3],
+        format!(
+            "{c}\"{all}\"..len=31 crc32={:08x})",
+            wasmicon_port::crc32(&short)
+        )
+    );
     for line in out.trace.lines() {
         assert!(line.len() <= 2 * 160, "{line}");
     }
-    assert_eq!(out.console.len(), 300 + 64 + 72, "the bytes go out whole");
+    assert_eq!(
+        out.console.len(),
+        300 + 64 + 72 + 31,
+        "the bytes go out whole"
+    );
 }

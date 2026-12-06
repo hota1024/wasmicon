@@ -84,13 +84,14 @@ pub enum UartReply {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ConsoleEcho {
     /// To stdout, as a terminal shows a board's console.
-    #[default]
     Stdout,
     /// To stderr, so stdout stays the trace (`wasmicon run --trace`): raw
     /// guest bytes beside a trace could read as trace lines
     /// (docs/console-proposal.md §3.3).
     Stderr,
-    /// Only to `console_output`.
+    /// Only to `console_output`, which records the bytes only in this mode.
+    /// The default, for tests: their output stays out of the terminal.
+    #[default]
     Quiet,
 }
 
@@ -238,7 +239,7 @@ impl HostBoard {
                 lost: false,
             },
             console_out: Vec::new(),
-            console_echo: ConsoleEcho::Stdout,
+            console_echo: ConsoleEcho::Quiet,
             console_in: ConsoleIn::Nothing,
         }
     }
@@ -265,7 +266,7 @@ impl HostBoard {
         self
     }
 
-    /// Every byte the guest wrote to the console.
+    /// Every byte the guest wrote to the console, with `ConsoleEcho::Quiet`.
     #[must_use]
     pub fn console_output(&self) -> &[u8] {
         &self.console_out
@@ -706,7 +707,11 @@ impl Board for HostBoard {
     // --- output ---
 
     fn console_write(&mut self, data: &[u8]) {
-        self.console_out.extend_from_slice(data);
+        // Recorded only where nothing else shows it: a long `wasmicon run`
+        // to stdout would otherwise keep every byte in memory.
+        if self.console_echo == ConsoleEcho::Quiet {
+            self.console_out.extend_from_slice(data);
+        }
         // A closed stdout or stderr is no reason to stop the guest: a board
         // drops what no PC reads, too.
         let _ = match self.console_echo {

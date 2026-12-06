@@ -4083,6 +4083,19 @@ Results:
      input when it opens a port (the macOS flush of `tools/wasmicon-cli/src/console.rs` item 3).
      `wasmicon monitor --console` read the RP2350's boot lines and first prompt in full.
 
+6. **After the review fixes, input is dropped again once the app is over.**
+   - **Firmware:** the C5 and the RP2350 were rebuilt with the fixes of the code review of #43:
+     `release_all` drops input, the port drops bytes left from before the app, and a short
+     `console.write` that escapes past the limit is folded instead of panicking.
+   - **Test:** `console-echo-rs` was ended with `quit`, then the PC sent 32 KiB with a 5 s write
+     timeout. On both boards it went out in 0.05 s or less. Before the fix the board would have
+     kept holding input: 256 bytes in the buffer and a packet in the peripheral, then the PC
+     blocked.
+   - **Still holds the PC back while the app runs:** result 1's 16 KiB run passed again on both
+     (5.02 s on the C5, 6.24 s on the RP2350).
+   - **Echo and trace:** on the RP2350, typing through `monitor --console` and the trace against
+     a host replay (`match: 230 lines`) passed again.
+
 What this does not say:
 
 - Why the probe's attach empties the USB-Serial-JTAG output.
