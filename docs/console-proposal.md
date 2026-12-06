@@ -1,6 +1,8 @@
 # Console proposal (`wasmicon:hal/console`, replacing `wasmicon:hal/log`)
 
-**Status: proposal, waiting for the owner (docs/TODO.md §5-12).**
+**Status: implemented 2026-12-06 on every recommendation of §8 (docs/decisions.md A-21); the
+owner's answers to §8 are open (docs/TODO.md §5-12). Not yet checked on hardware (§9 stages 0
+and 5).**
 
 Created: 2026-12-06
 It removes an interface from the HAL and adds one, and it changes the trace format, so it

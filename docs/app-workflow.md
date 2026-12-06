@@ -267,8 +267,9 @@ path depends on the board family:
 
 - **RP2350 / RP2040**: the trace is on UART0, read through a USB-serial adapter.
 - **ESP32-S3, -C5, -P4**: the trace goes over RTT through the chip's USB-Serial-JTAG, read
-  with probe-rs (docs/decisions.md A-16). The guest `log` stays on UART0, and the
-  firmware's own lines (identity, slot, JIT, trap) go to both. RTT uses the JTAG interface
+  with probe-rs (docs/decisions.md A-16). The guest's `console` output goes to UART0 and
+  the USB console (A-21), and the firmware's own lines (identity, slot, JIT, trap) go to
+  both. RTT uses the JTAG interface
   of that USB device, not its serial interface. A firmware built with the `trace-uart`
   feature keeps the trace on UART0 instead.
 
@@ -1061,7 +1062,7 @@ abi        wasmicon:hal@0.1.0
 protocol   1
 slot       65536 B / format 1 / empty
 config     memory 4 pages, call depth 32, table 256 elems
-interfaces gpio, i2c, spi, time, log, board
+interfaces gpio, i2c, spi, time, console, board
 features   trace on
 roles      led, lcd-cs, lcd-dc, lcd-rst
 ```
@@ -1124,7 +1125,7 @@ roles    led, lcd-cs, lcd-dc, lcd-rst                present on rp2350 (informat
 
 $ wasmicon run target/wasm32-unknown-unknown/release/room_monitor.wasm --trace --i2c-replay sht4x-replay.txt > host.log
 $ head -6 host.log
-> wasmicon:hal/log@0.1.0/log(2, "sensor-display start")
+> wasmicon:hal/console@0.1.0/write("[info] sensor-display start\r\n")
 <
 > wasmicon:hal/board@0.1.0/pin-by-role("lcd-cs")
 < 0 [role:lcd-cs]
@@ -1172,7 +1173,7 @@ both. Without `--monitor` it only sends and runs. The head of the log carries th
 ```
 $ head -2 pico.log
 # wasmicon rp2350 0.1.0 (g6b1a2c3) abi=wasmicon:hal@0.1.0 trace=on app=1f3a9c21
-> wasmicon:hal/log@0.1.0/log(2, "sensor-display start")
+> wasmicon:hal/console@0.1.0/write("[info] sensor-display start\r\n")
 ```
 
 #### 6. Cross-check on two boards (the point of this project)

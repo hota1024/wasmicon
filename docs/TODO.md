@@ -611,7 +611,10 @@ These came up when the u16 wrap-around in `apps/sensor-display-*` was fixed. **N
         for lack of std)
       - **`clashing_extern_declarations` must be fixed first** (item below). The `guest` job
         stops on `-D warnings`
-- [ ] **Fix the `clashing_extern_declarations` warnings from the generated `bindings/rust`?**
+- [x] **Fix the `clashing_extern_declarations` warnings from the generated `bindings/rust`?**
+      Done 2026-12-06: on a host target every import gets a symbol of its own
+      (`wasmicon_<iface>_<fn>`, `tools/wasmicon-gen/src/emit.rs`), needed anyway once
+      `console.write` / `read` would have been libc's `write` / `read`
       `i2c` and `spi` declare `[static]bus.open` / `[method]bus.write` with different
       signatures and tell them apart through `#[link(wasm_import_module = ...)]`. The lint
       looks at the attribute on wasm32 but **not on host targets**, so building the guest
@@ -1234,7 +1237,13 @@ change.**
       The owner is considering: remove `log` from the HAL, give the guest a byte stream in both
       directions over the board's USB CDC port, and rebuild `log` as a library in the
       bindings. The name `console` was chosen 2026-12-06. The proposal, with eight questions
-      and a recommendation for each: docs/console-proposal.md §8. Nothing is implemented
+      and a recommendation for each: docs/console-proposal.md §8. Implemented the same day on
+      every recommendation (docs/decisions.md A-21); what is left is the owner's answers and
+      the hardware: stage 0 (does the RP2350 endpoint, with its per-buffer interrupt off, and
+      the ESP USB-Serial-JTAG hold the PC off while the input buffer is full; does a plain
+      terminal reset an ESP chip) and stage 5 (console-echo-rs on the Pico 2 W, ESP32-S3, C5
+      and P4, its trace against a host run fed the board's reads) of
+      docs/console-proposal.md §9
 
 ### Implementation (stages: docs/app-workflow.md §5)
 

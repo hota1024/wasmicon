@@ -17,7 +17,7 @@ Status: original concept (2026-09). Superseded in part; see docs/decisions.md D-
 ### Components
 
 - **Wasmicon Runtime**: a from-scratch Core Wasm interpreter, light enough to run on ESP32-S3 / RP2040
-- **Wasmicon HAL**: GPIO / SPI / I2C (plus time / log) defined in WIT. The Component Model is not used; WIT is used only as an IDL, with a limited subset of types and syntax
+- **Wasmicon HAL**: GPIO / SPI / I2C (plus time / console) defined in WIT. The Component Model is not used; WIT is used only as an IDL, with a limited subset of types and syntax
 - **Wasmicon Bindings**: Rust, AssemblyScript
 
 ### Goal
