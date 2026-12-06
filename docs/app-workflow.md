@@ -993,7 +993,8 @@ espup and the Xtensa toolchain (`ports/esp32s3/build.sh`).
   `ci.yml`). Producing release deliverables needs a job that installs espup -> §5-7
 - **The firmware manager** (adopted 2026-11-30; docs/firmware-manager.md, docs/TODO.md §8):
   `wasmicon fw` with version pins, and local builds (`fw build`) with chosen backends
-  and the JIT tier for those who need them. Not implemented yet
+  and the JIT tier for those who need them. Pins, `fw install` and `fw flash` are
+  implemented; `fw build` is not, and no release is published yet
 
 ---
 

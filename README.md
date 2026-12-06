@@ -267,7 +267,7 @@ sh tools/measure-size.sh                                   # core code size
 | [`docs/decisions.md`](docs/decisions.md) | Frozen decisions (D-NN), adopted defaults (A-NN) and pitfalls (P-NN), with stable IDs that code cites |
 | [`docs/style-guide.md`](docs/style-guide.md) | Language, comment, file-header, citation, error-string and commit conventions |
 | [`docs/app-workflow.md`](docs/app-workflow.md) | Design of the app workflow: firmware that loads apps over USB / HTTP, and the `wasmicon` CLI |
-| [`docs/firmware-manager.md`](docs/firmware-manager.md) | The `wasmicon fw` firmware manager (install, flash, pin, local builds with chosen backends and the JIT). Adopted, not implemented |
+| [`docs/firmware-manager.md`](docs/firmware-manager.md) | The `wasmicon fw` firmware manager (install, flash, pin, local builds with chosen backends and the JIT). Adopted; `fw install` / `list` / `flash` / `current` and the pin are implemented, `fw build` is not, and no release is published yet |
 | [`docs/guest-uart-proposal.md`](docs/guest-uart-proposal.md) | A `uart` resource for the guest (`wasmicon:hal/uart`): WIT draft, traces and replay, pins, the receive path per chip. Approved (docs/decisions.md A-19); implemented on the ESP32-S3 / C5 / P4 and the RP2350, not yet verified on hardware |
 | [`tools/wasmicon-cli`](tools/wasmicon-cli) | The `wasmicon` CLI: `new` / `check` / `run` / `pack` / `deploy` / `monitor` / `trace diff` / `doctor`. Also the source of truth for the guest build flags (`src/flags.rs`) |
 | [`docs/verification-report.md`](docs/verification-report.md) | What has been verified, how far, and what has not |

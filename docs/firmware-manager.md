@@ -3,7 +3,10 @@
 Created: 2026-10-29. Brought up to date with main on 2026-11-30 (the JIT tier, the boards
 added since, `picotool load -F`).
 Status: **adopted by the owner on 2026-11-30, with every question of docs/TODO.md §8-1 ...
-§8-11 decided as recommended** (docs/decisions.md A-15). Nothing here is implemented. The
+§8-11 decided as recommended** (docs/decisions.md A-15). Partly implemented: the release
+job, `fw install` / `list` / `flash` / `current`, the build ID embedded in the firmware and
+the `[firmware]` pin exist; `fw build`, the backend features and `fw list --remote` do
+not, no release has been published, and the board side has barely run on hardware. The
 remaining work and the stages live in docs/TODO.md §8 only. docs/app-workflow.md was
 changed in the places listed in §11.
 Related: docs/app-workflow.md §3.8, §4.3, §4.5, docs/device-layer.md §5.1,
@@ -108,8 +111,7 @@ set and the source. A **build ID** names all of it:
   UART0 it names `trace-uart`, which no release ships, or the RTT capture.
 - **Written form.** `0.3.1/esp32s3/trace` or `0.3.1/esp32s3/trace+jit` for a release;
   `0.3.1+local.<hash>/esp32s3/trace` for a local build, where `<hash>` covers the
-  commit and the backend set. Whether releases carry both JIT variants is
-  docs/TODO.md §8-11.
+  commit and the backend set. Releases carry both JIT variants (docs/TODO.md §8-11).
 - **The firmware reports its build name and ID** (implemented 2026-11-30). The build
   script (`ports/common/build/git.rs`) takes the build name (`0.3.1` or
   `0.3.1+local.<hash>`, at most 31 bytes) from `WASMICON_BUILD`, which the release job
@@ -145,14 +147,14 @@ variant = "notrace"   # default (docs/decisions.md A-20)
   from the source tree carries the same ID as the release), so a pin cannot tell them
   apart; docs/TODO.md §8-13.
 - **Pins name releases.** A local build exists only on the machine that built it, so
-  a pin on it cannot be reproduced elsewhere. Whether a project may pin a local build,
-  and how a teammate gets the same firmware, is docs/TODO.md §8-4.
+  a pin on it cannot be reproduced elsewhere, so a project pins releases only
+  (docs/TODO.md §8-4).
 - A global default (`~/.wasmicon/config.toml`) is the build that `fw flash` uses
   outside a project.
 
 ## 6. Reading the board's build ID
 
-Besides the pin, reading the build ID settles the JIT check: today `deploy` cannot
+Besides the pin, reading the build ID settles the JIT check: without it `deploy` cannot
 tell before writing whether the firmware has the tier an app with `[runtime] jit`
 asks for, so it prints a note and lets `deploy --monitor` fail on the boot line
 `this firmware has none` (docs/decisions.md A-14). With the build ID, `deploy` stops
@@ -176,9 +178,9 @@ the slot, with no firmware running:
 - Pico family: picotool binary info (`picotool info`), with the build name added as
   an entry.
 
-Which source to use, and what `deploy` does on a board where it cannot be read, is
-docs/TODO.md §8-6. Recommended: the flasher session, because it works in the state
-`deploy` already puts the board in.
+The CLI reads it in the flasher session, because that works in the state `deploy`
+already puts the board in, and `deploy` with a pin stops when it cannot be read
+(docs/TODO.md §8-6).
 
 ## 7. `check` reads the manifest, not a constant
 
@@ -242,7 +244,7 @@ So:
 - **One firmware per board profile and variant, with every backend.** A backend costs
   flash only, so the release does not split by backend set. The JIT costs flash only
   too (about 34 KB of text), but the owner made it a feature so an interpreter-only
-  firmware leaves it out; whether a release ships both is docs/TODO.md §8-11.
+  firmware leaves it out, and a release ships both (docs/TODO.md §8-11).
 - **Built in CI from the tag**, which needs the espup job of docs/TODO.md §5-7 for the
   ESP32-S3.
 - **The manifest** carries, per file: build ID, sha256, size, `git describe`, the axes
