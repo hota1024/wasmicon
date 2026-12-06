@@ -813,7 +813,7 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     format version 7, `check --board` refusing an app without the table, GPIO19 / 20
     reserved on the ESP32-S3, and `apps/uart-loopback-rs` with its host trace test. Not
     verified on hardware
-  - [ ] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
+  - [x] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
     §5.7). Implemented 2026-12-02 (`ports/esp-common/uart1.rs`:
     UART1 through UHCI0 and GDMA channel 0 into a ring of 130 descriptors of 32 bytes (33 of
     128 until the review of PR #37, which also lowered the UHCI idle threshold to about 2 ms so
@@ -854,8 +854,13 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     descriptors close four times as often as the 128-byte ones did, so if the hypothesis holds
     the stall rate may rise; the ring layout stays as it is until this is measured. Known limit
     of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
-    `io`, until more bytes arrive, if a descriptor before it became visible at the same poll
-  - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
+    `io`, until more bytes arrive, if a descriptor before it became visible at the same poll.
+    The paragraph above is the record from before the fix: the port's own ring of §79 no longer
+    uses esp-hal's `consume`, and the P4's stream showed no stall with it. Done 2026-12-06
+    (docs/verification-report.md §79). Still open, none of them blocking: the probe-stop run
+    (a) with a `trace-uart` build and no probe (no UART0 adapter was connected, §72), and why
+    the C5 and P4 hand a single byte over at once at 1200 baud (§76)
+  - [x] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
     - Implemented 2026-12-02 (`ports/rp2350/src/uart.rs`): UART1, DMA
       channel 11 into a 4 KiB ring in TRANS_COUNT mode `TRIGGER_SELF`, line errors from
       `UARTRIS`. The loopback trace with a GP8-GP9 jumper matches the host's at 9600 to
