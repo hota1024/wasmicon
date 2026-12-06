@@ -3893,7 +3893,32 @@ ring-wrap part of §77) ran with `wasmicon deploy --monitor --elf`, under probe-
 | ESP32-C5 | 2 | match: 1,544 lines, both | none |
 | ESP32-P4 | 3 | match: 1,544 lines, every run | none |
 
+The S3 and C5 with an external sender (same day): the CP2102N's TX on the guest UART's RX (S3
+GPIO18, C5 GPIO0) and GND, loopback jumpers off, the same `i % 251` stream at 921600 and the same
+guest as above, the board started 20 s after the sender. The S3 ran the default build at
+`8d028cb`. The C5 ran a throwaway build of it that also counts, in `RingView::pop`, the breaks in
+the ring's own bytes: inside one descriptor, and between one descriptor and the next. The probe
+reads the counters after each run (the read stops the core, which can add one break between
+descriptors at the very end).
+
+| Board | Runs of 60 s | Runs without a break | Runs with breaks |
+|---|---|---|---|
+| ESP32-S3 | 10 | 8 | 2: 383 breaks (589 bytes lost) and 25 breaks (none lost) |
+| ESP32-C5 | 10 | 9 | 1: 181 breaks, none lost |
+
+- **Where the breaks were:** in every such run, only in the first 0.5 s after the guest opened the
+  port (one S3 run: the first 10 s), then none to the end of the run, at the full rate.
+- **The C5's run with breaks:** the ring counted 181 breaks inside descriptors, the guest's count,
+  and none between descriptors. The C5 has no data cache in front of this RAM, so the bytes the
+  guest read are the bytes the DMA wrote: the stream was already broken when it reached the UART.
+- **The S3:** 12 more runs of 20 s with the counting build had no break, in the guest or in the
+  ring, so the S3's two runs are not checked the same way. They look like the C5's run.
+- **When it happened:** every run with breaks came right after a run in which the guest saw no
+  byte for its first 10 to 16 s (the sender's pause above); one such run on the C5 was clean. So
+  the sender's start, or what is left of the run before, is the likely source, as in the P4 runs.
+- **Short runs:** four runs on each board read 4.0 to 4.6 MB instead of 5.5 MB, the sender's
+  pause; there was no break and no `io` in them.
+
 What this does not say:
 
-- The S3 and C5 with an external sender.
-- Why the CP2102N's stream jumps in its first seconds.
+- Why the CP2102N's stream jumps in its first seconds, and why after a run in which it paused.
