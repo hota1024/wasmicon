@@ -913,7 +913,7 @@ This does not push §1 aside. **Stage 0 shortens the SHT40 work in §1.3** (capt
 cross-check move into the CLI). **The Phase 4 / 5 / 6 completion criteria in §1.3 do not
 change.**
 
-### Open questions (owner decisions; the text cites them as §5-1 ... §5-11)
+### Open questions (owner decisions; the text cites them as §5-1 ... §5-12)
 
 - [ ] **§5-1 Settle the behavior after a trap as "stay halted, but accept the next app"?**
       Today it is "log and halt, no restart" (docs/decisions.md A-04), and `main` enters
@@ -1230,6 +1230,11 @@ change.**
         for up to 1.9 ms and the P4's for 6-9 ms, the C5's not at all, and attaching stops
         every chip once for 15-210 ms (docs/verification-report.md §66). The receive paths
         exist (§4, stages 3 and 4); the probe-stop runs on hardware are still to do
+- [ ] **§5-12 Replace `wasmicon:hal/log` with `wasmicon:hal/console`?** (raised 2026-12-06).
+      The owner is considering: remove `log` from the HAL, give the guest a byte stream in both
+      directions over the board's USB CDC port, and rebuild `log` as a library in the
+      bindings. The name `console` was chosen 2026-12-06. The proposal, with eight questions
+      and a recommendation for each: docs/console-proposal.md §8. Nothing is implemented
 
 ### Implementation (stages: docs/app-workflow.md §5)
 
