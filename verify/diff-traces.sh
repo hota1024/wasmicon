@@ -12,11 +12,13 @@
 # (docs/decisions.md A-20); a capture of it says `trace=off` in its identity
 # line and is refused here as having no trace line.
 #
-# A serial capture also contains the boot banner and the guest's log output
-# (`[wasm] ...`). The trace is only the `> ...` / `< ...` lines of
-# docs/abi-spec.md §9, so those are extracted. Dropping the `[wasm]` lines is
-# safe because the same content appears in the trace as the log host call
-# (if they were kept, a difference in one board's banner alone would be a mismatch).
+# A serial capture also contains the boot banner and, in a build whose UART0
+# carries no trace, the guest's console output. The trace is only the `> ...` /
+# `< ...` lines of docs/abi-spec.md §9, so those are extracted. Dropping the
+# other lines is safe because the guest's bytes appear in the trace as the
+# `console.write` host call (if they were kept, a difference in one board's
+# banner alone would be a mismatch). A build that traces on UART0 writes no
+# guest bytes there, so none can pass for a trace line (docs/decisions.md A-21).
 #
 # By docs/abi-spec.md §9, time never appears in the trace and GPIO numbers
 # looked up by role are already normalized to `role:led`, so no further

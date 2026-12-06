@@ -1119,6 +1119,53 @@ fn write_bytes(out: &mut Buf<'_>, data: &[u8]) {
     }
 }
 
+/// The longest escaped `console.write` text traced whole; a longer one is
+/// cut to `CONSOLE_TRACE_HEAD` bytes and a length and CRC-32, so the line
+/// fits `LINE` on every board instead of being cut where the buffer ends.
+pub const CONSOLE_TRACE_FULL: usize = 120;
+
+/// The bytes of a long `console.write` traced before its length and CRC.
+pub const CONSOLE_TRACE_HEAD: usize = 32;
+
+// The cut form: two quotes, at most 4 characters a byte, and
+// `..len=<10 digits> crc32=<8>` (27).
+const _: () = assert!(
+    CONSOLE_TRACE_FULL + 2 <= LINE && 2 + 4 * CONSOLE_TRACE_HEAD + 27 <= LINE,
+    "a console.write trace argument must fit LINE"
+);
+
+/// Length of `data` as `Buf::escaped` writes it.
+fn escaped_len(data: &[u8]) -> usize {
+    data.iter()
+        .map(|&b| match b {
+            b'\n' | b'\r' | b'\t' | b'"' | b'\\' => 2,
+            0x20..=0x7e => 1,
+            _ => 4,
+        })
+        .sum()
+}
+
+/// The `data` of `console.write` as escaped text (docs/abi-spec.md §9):
+/// whole when its escaped form is at most `CONSOLE_TRACE_FULL` characters,
+/// otherwise its first `CONSOLE_TRACE_HEAD` bytes, then `..len=<n>
+/// crc32=<hex>` after the closing quote, as `write_bytes` folds a long list.
+fn write_console_text(out: &mut Buf<'_>, data: &[u8]) {
+    if !out.is_on() {
+        return;
+    }
+    out.byte(b'"');
+    if escaped_len(data) <= CONSOLE_TRACE_FULL {
+        out.escaped(data);
+        out.byte(b'"');
+    } else {
+        out.escaped(&data[..CONSOLE_TRACE_HEAD]);
+        out.str("\"..len=");
+        out.u32(data.len() as u32);
+        out.str(" crc32=");
+        out.hex(crc32(data), 8);
+    }
+}
+
 impl<B: Board> Resolver for Hal<B> {
     fn resolve(&mut self, module: &str, name: &str, ty: &ExternType<'_>) -> Option<Extern> {
         // AssemblyScript's env.abort is the one import outside world app
@@ -2044,12 +2091,10 @@ impl<B: Board> Resolver for Hal<B> {
             HostFn::TimeSleepUs => self.board.sleep_us(args[0] as u32),
 
             HostFn::ConsoleWrite => {
-                // Pass guest memory directly. The whole write is traced as
-                // text (docs/abi-spec.md §9), so a log line stays readable.
+                // Pass guest memory directly. Traced as text, so a log line
+                // stays readable (docs/abi-spec.md §9).
                 let data = guest_slice(mem, args[0], args[1])?;
-                a.byte(b'"');
-                a.escaped(data);
-                a.byte(b'"');
+                write_console_text(&mut a, data);
                 if !data.is_empty() {
                     self.board.console_write(data);
                 }

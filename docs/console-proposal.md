@@ -122,10 +122,15 @@ instantiate with a link error naming `log` (docs/abi-spec.md §3.1).
 < 0 [len=1 data=0x68]
 ```
 
-- **`write` traces its bytes as escaped text, in full**, the way `log` does today
-  (`HostFn::LogLog` in `ports/common/src/lib.rs`). The general `list<u8>` rule (hex; beyond
-  32 bytes the first 16 and a CRC-32) would make every log message over 32 bytes unreadable in
-  the trace. This is a change to docs/abi-spec.md §9 and needs the owner (§8 Q3).
+- **`write` traces its bytes as escaped text**, the way `log` did (`HostFn::LogLog` in
+  `ports/common/src/lib.rs`). The general `list<u8>` rule (hex; beyond 32 bytes the first 16
+  and a CRC-32) would make every log message over 32 bytes unreadable in the trace. This is a
+  change to docs/abi-spec.md §9 and needs the owner (§8 Q3).
+- **A long write is folded, not cut.** A trace argument has 160 bytes on every port (`LINE`
+  in `ports/common/src/lib.rs`), and `log` lost whatever ran past it. So text whose escaped
+  form is longer than 120 characters is traced as its first 32 bytes, escaped, then
+  `"..len=<n> crc32=<hex>` (found while implementing, 2026-12-06): a `[info]` line of about
+  110 characters still shows whole, and a longer one still compares across boards.
 - **`read` follows the general rule**: the bytes go in the result as
   `len=<n> data=<hex>`, as for `uart.port.read`.
 - `write` has no result, so its result line is a bare `<`, as for `log` today
@@ -159,7 +164,8 @@ lines.
 `wasmicon run` reads the console from stdin, and `wasmicon run --console-replay <file>` from a
 board's reads, extracted by `wasmicon trace replay --console` in the `--uart-replay` format
 (one line per read: the bytes, or `timeout`). With stdin at end of file, or not open, a read
-waits `timeout-ms` and returns `timeout`, so CI runs stay deterministic. A host read while the
+returns `timeout` at once, without waiting out `timeout-ms` (as the host's UART mock does), so
+CI runs stay deterministic and quick. A host read while the
 terminal types is real input and makes the trace depend on what was typed, as it should.
 
 ## 4. The firmware's lines on a byte stream
@@ -186,7 +192,7 @@ The ports' console queue (`LineQueue`, docs/decisions.md A-12) holds whole lines
 
 | Port | Today | Proposed |
 |---|---|---|
-| RP2350 | The console's OUT endpoint is read and dropped in `USBCTRL_IRQ` (`Console::endpoint_out`, `ports/rp2350/src/usb.rs`) | Read into a 256-byte ring in the interrupt. When the ring has no room for a packet, leave the endpoint unread, so the device NAKs and the PC waits |
+| RP2350 | The console's OUT endpoint is read and dropped in `USBCTRL_IRQ` (`Console::endpoint_out`, `ports/rp2350/src/usb.rs`) | Read into a 256-byte ring. When the ring has no room for a packet, leave the endpoint unread, so the device NAKs and the PC waits. Found while implementing: rp235x-hal 0.4.0 clears an OUT endpoint's BUFF_STATUS bit only when the packet is read, so an unread packet keeps `USBCTRL_IRQ` pending for good. So an app that reads gets the endpoint's per-buffer interrupt turned off (`EP_CONTROL.INTERRUPT_PER_BUFF`, again after every bus reset) and the endpoint is read by polling: in the interrupt, after every line, and on every read. An app that does not read keeps the old path |
 | ESP32-S3 / C5 / P4 | `TxFifo::discard_input` drops what the PC sent, at most one packet per poll (`ports/common/src/fifo_console.rs`) | Move bytes from the 64-byte receive FIFO into a 256-byte ring when the port polls (every line, every `sleep`, every `read`). When the ring is full, leave the FIFO alone, so the hardware NAKs (stage 0, §9). The P4 cannot use an interrupt (docs/TODO.md §1.3.2), so polling is the only path there anyway |
 | RP2040 | No USB console | `write` drops, `read` waits and returns `timeout` |
 | Host | stdout | stdin, or `--console-replay` (§3.4) |

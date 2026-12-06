@@ -1658,7 +1658,8 @@ change.**
         while DTR is up (bytes the console takes before a host opens the port are lost, and
         a line could end in the middle). The boot lines wait in the queue and arrive when a
         host opens the port. A line that does not fit is dropped whole and counted, and the
-        count goes out as `wasmicon: usb console dropped N lines` once there is room. The
+        count goes out as `wasmicon: usb console dropped N lines` (`N writes` since the guest
+        writes bytes, docs/decisions.md A-21) once there is room. The
         last 256 bytes are for firmware lines only, so a trap reason fits after a guest
         filled the queue with `log`. UART0 has every line.
         The queue is the only buffer (review of 2026-11-23): `usbd-serial`'s `SerialPort`
@@ -1861,7 +1862,10 @@ change.**
         lost 99 bytes in the middle at 921600 (one of seven on 2026-12-01; the firmware's
         UART0 writes wait, so the loss is on the CP2102N or host side); not seen again.
         **Not done**: the RP2040
-- [ ] **Show the `log` level** (owner decision, 2026-10-29). Every `Board::log` and the host
+- [x] **Show the `log` level** (owner decision, 2026-10-29). Done 2026-12-06 another way:
+      `log` became a library over `console.write` that writes `[<level>] <message>`
+      (docs/decisions.md A-21), the same on every board and the host. What follows is the
+      plan of the time. Every `Board::log` and the host
       port drop the `level` argument. Print it after the prefix, as in `[wasm] W: ...`, in all
       six ports. Filtering by level comes later, if at all
       - The `[wasm]` prefix stays: `wasmicon trace` and `verify/diff-traces.sh` drop the
@@ -1870,7 +1874,7 @@ change.**
         `[wasm] blink start` as lines to drop; they keep passing, but update them so they
         show the new form
       - Not an ABI change: `wit/log.wit` leaves the output to the host
-- [ ] **A line end in a guest `log` message** (§5-11; found in the review of the
+- [x] **A line end in a guest `log` message** (§5-11; found in the review of the
       `write_line` change, 2026-11-23). `Board::log` passes the guest's bytes as they are,
       so `log("a\r\n> ...")` prints a second line that starts with `>`: a false trace line
       for `verify/diff-traces.sh` and `wasmicon trace diff`, and one `write_line` that
@@ -1880,6 +1884,9 @@ change.**
         line as the trace does, which changes the firmware's output, or keep the bytes
       - Once settled, add the check: a test or `debug_assert` that no part holds a line
         end
+      - Moot since 2026-12-06 (docs/decisions.md A-21): the console carries the guest's bytes
+        as written, and they stay off every stream that carries a trace, so a `>` at the
+        start of a guest line can no longer pass for a trace line
 - [ ] **One place for the line formats** (found in the same review). `Board::log` (the
       `[wasm] ` prefix) and `Board::trace` are the same in the five `board.rs`, the trap
       reason line in the five `main.rs`, and the ESP ports' `impl Serial` (write, then one

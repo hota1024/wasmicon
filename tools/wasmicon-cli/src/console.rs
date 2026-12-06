@@ -201,11 +201,16 @@ pub fn run(opts: &Options) -> Result<bool> {
             }
             if let Some(rx) = &typed {
                 pending.extend(rx.try_iter().flatten());
+                // What the board does not take now (its input is full, so
+                // USB holds the host back) waits here; nothing is sent twice.
                 if !pending.is_empty() {
-                    if dev.write_all(&pending).is_err() {
-                        break;
+                    match dev.write(&pending) {
+                        Ok(n) => {
+                            pending.drain(..n);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+                        Err(_) => break,
                     }
-                    pending.clear();
                 }
             }
             match dev.read(&mut buf) {

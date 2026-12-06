@@ -129,11 +129,11 @@ fn banners_and_cr_are_absorbed() {
     let f = Fixtures::new("banner");
     let a = f.write(
         "a.log",
-        format!("wasmicon rp2040\n[wasm] blink start\n{TRACE}").as_bytes(),
+        format!("wasmicon rp2040\n[info] blink start\n{TRACE}").as_bytes(),
     );
     // The same trace with a different banner and log line, and CRLF line
     // endings.
-    let b_text = format!("wasmicon esp32s3\r\n[wasm] blink start\r\n{TRACE}").replace('\n', "\r\n");
+    let b_text = format!("wasmicon esp32s3\r\n[info] blink start\r\n{TRACE}").replace('\n', "\r\n");
     let b = f.write("b.log", b_text.as_bytes());
 
     assert_agree(&a, &b, true, "banner and CR");
@@ -162,7 +162,7 @@ fn nul_bytes_do_not_eat_lines() {
     let a = f.write("a.log", format!("wasmicon rp2040\n{TRACE}").as_bytes());
 
     let mut nul = Vec::new();
-    nul.extend_from_slice(b"wasmicon esp32s3\r\n\0\0[wasm] blink start\r\n");
+    nul.extend_from_slice(b"wasmicon esp32s3\r\n\0\0[info] blink start\r\n");
     nul.extend_from_slice(b"> wasmicon:hal/console@0.1.0/write(\"[info] blink start\")\r\n<\r\n");
     nul.extend_from_slice(b"\0> wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)\r\n");
     nul.extend_from_slice(b"< 0 [1]\r\n");
@@ -194,8 +194,8 @@ fn empty_traces_are_not_a_match() {
     // compared". This verdict is used as a completion criterion, so a silent
     // success is the worst way to break.
     let f = Fixtures::new("empty");
-    let a = f.write("e1.log", b"wasmicon rp2040\n[wasm] blink start\n");
-    let b = f.write("e2.log", b"wasmicon esp32s3\n[wasm] blink start\n");
+    let a = f.write("e1.log", b"wasmicon rp2040\n[info] blink start\n");
+    let b = f.write("e2.log", b"wasmicon esp32s3\n[info] blink start\n");
 
     assert!(!script_verdict(&a, &b).matched, "the script fails");
     assert!(
@@ -209,7 +209,7 @@ fn line_counts_exclude_banners() {
     let f = Fixtures::new("count");
     let a = f.write(
         "a.log",
-        format!("wasmicon rp2040\n[wasm] blink start\n{TRACE}").as_bytes(),
+        format!("wasmicon rp2040\n[info] blink start\n{TRACE}").as_bytes(),
     );
     let bytes = std::fs::read(&a).expect("cannot read");
     // 4 lines without the banner and the log line.
@@ -390,7 +390,7 @@ fn a_capture_of_a_notrace_build_says_so() {
     let off = f.write(
         "off.log",
         b"wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 git=x trace=off jit pages=4\r\n\
-          [wasm] blink start\r\n",
+          [info] blink start\r\n",
     );
     let e = cli_says_match(&a, &off).expect_err("no trace");
     assert!(

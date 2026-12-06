@@ -16,8 +16,10 @@
 //!   or power-on. Left in, `grep` treats the file as binary and returns one
 //!   line (docs/verification-report.md §8).
 //! - Keep only lines starting with `>` or `<`. Banners and the guest's
-//!   `[wasm] ...` lines differ per board, so they are dropped. That is safe
-//!   because the same content appears in the trace as the `log` host call.
+//!   console output differ per board, so they are dropped. That is safe
+//!   because the guest's bytes appear in the trace as the `console.write`
+//!   host call, and a build that traces on a stream writes no guest bytes to
+//!   it, so none can pass for a trace line (docs/decisions.md A-21).
 //!
 //! The firmware identity (`wasmicon id ...`; docs/app-workflow.md §3.8) is
 //! not compared, but a warning is printed when the two logs disagree. The
@@ -744,7 +746,7 @@ mod tests {
 
     #[test]
     fn drops_banners_and_guest_logs() {
-        let raw = b"wasmicon rp2040\n[wasm] blink start\n> a/b(1)\n< 0 [1]\n";
+        let raw = b"wasmicon rp2040\n[info] blink start\n> a/b(1)\n< 0 [1]\n";
         assert_eq!(text(&normalize(raw)), ["> a/b(1)", "< 0 [1]"]);
     }
 
@@ -761,7 +763,7 @@ mod tests {
     #[test]
     fn drops_cr_and_nul() {
         // A board's serial port emits NUL (docs/verification-report.md §8).
-        let raw = b"wasmicon esp32s3\r\n\0\0[wasm] x\r\n\0> a/b(1)\r\n< 0 [1]\r\n";
+        let raw = b"wasmicon esp32s3\r\n\0\0[info] x\r\n\0> a/b(1)\r\n< 0 [1]\r\n";
         assert_eq!(text(&normalize(raw)), ["> a/b(1)", "< 0 [1]"]);
     }
 
@@ -908,7 +910,7 @@ mod tests {
                 .expect("parsed")
                 .trace_off
         );
-        assert_eq!(IdLine::parse("[wasm] wasmicon id rp2350 trace=off"), None);
+        assert_eq!(IdLine::parse("[info] wasmicon id rp2350 trace=off"), None);
         assert_eq!(IdLine::parse("wasmicon id "), None);
     }
 

@@ -716,7 +716,7 @@ fn a_capture_from_a_firmware_without_the_trace_stops_at_its_identity_line() {
     // waiting for silence, and the report names the fix.
     let capture = b"wasmicon rp2350\r\n\
         wasmicon id rp2350 fw=0.3.1 git=abc1234 abi=wasmicon:hal@0.1.0 trace=off jit pages=4\r\n\
-        [wasm] blink start\r\n"
+        [info] blink start\r\n"
         .to_vec();
     let mut sink = Vec::new();
     let stats = monitor::stream_with(

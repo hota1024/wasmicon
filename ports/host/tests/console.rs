@@ -61,3 +61,45 @@ fn nothing_typed_times_every_read_out() {
         format!("> {t}\0\0{t}{i}")
     );
 }
+
+/// A write whose escaped text is longer than `CONSOLE_TRACE_FULL` is traced
+/// as its head, its length and its CRC-32, so the line never runs past the
+/// ports' trace buffer; one at the limit is traced whole.
+#[test]
+fn a_long_write_is_folded_in_the_trace() {
+    let wasm = wat_to_wasm("console_long.wat");
+    let opts = wasmicon_host::Options {
+        trace: true,
+        console_echo: ConsoleEcho::Quiet,
+        ..Default::default()
+    };
+    let out = match wasmicon_host::run_wasm_opts(&wasm, opts) {
+        Ok(out) => out,
+        Err(e) => panic!("execution failed: {} [{}]", e.reason(), e.kind().name()),
+    };
+    let calls: Vec<&str> = out.trace.lines().filter(|l| l.starts_with('>')).collect();
+    let c = "> wasmicon:hal/console@0.1.0/write(";
+    let a = vec![b'a'; 300];
+    assert_eq!(
+        calls[0],
+        format!(
+            "{c}\"{}\"..len=300 crc32={:08x})",
+            "a".repeat(32),
+            wasmicon_port::crc32(&a)
+        )
+    );
+    let high: Vec<u8> = (0x80..0xc0).collect();
+    let head: String = high[..32].iter().map(|b| format!("\\x{b:02x}")).collect();
+    assert_eq!(
+        calls[1],
+        format!(
+            "{c}\"{head}\"..len=64 crc32={:08x})",
+            wasmicon_port::crc32(&high)
+        )
+    );
+    assert_eq!(calls[2], format!("{c}\"{}\")", "\\r\\nx".repeat(24)));
+    for line in out.trace.lines() {
+        assert!(line.len() <= 2 * 160, "{line}");
+    }
+    assert_eq!(out.console.len(), 300 + 64 + 72, "the bytes go out whole");
+}

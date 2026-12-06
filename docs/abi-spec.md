@@ -564,7 +564,7 @@ When the port is built with its `trace` feature (off by default since 2026-12-04
   tool that keeps only trace lines skips it; `wasmicon trace diff`, `trace replay` and
   `verify/diff-traces.sh` refuse a capture that has one, and `monitor` / `deploy --monitor` report it as
   incomplete. A port that waits for its output (UART0) never writes it.
-- **The `data` of `console.write` is written as escaped text in full**, like a `string` argument (`"[info] start\r\n"`), not by the `list<u8>` rule above: a log line stays readable in the trace whatever its length.
+- **The `data` of `console.write` is written as escaped text**, like a `string` argument (`"[info] start\r\n"`), not by the `list<u8>` rule above, so a log line stays readable. When the escaped text is longer than 120 characters, only the first 32 bytes are written, escaped, followed by `"..len=<n> crc32=<8 hex digits>` (the CRC-32 of all the bytes), so the line fits the ports' trace buffer and still compares across boards.
 - For `spi.write`, `data` is the CRC-32 only (to check that pixel data matches). The same holds for the `pixels` of `display.screen.write-rect`, in either pixel format (in `indexed8` it is the CRC-32 of the indices). The `colors` of `display.screen.set-palette` follow the general `list<u8>` rule above.
 - `display.screen.width` / `height` / `format` return a value without a `result`; the trace prints that value where a status would be (`< 320`).
 - **Work a device backend does inside the host is not traced.** The SPI and GPIO traffic of a display backend is not a guest host call; only the `display` calls are. A display app therefore traces the same on every backend of the same size (docs/device-layer.md §7).
