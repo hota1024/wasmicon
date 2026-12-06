@@ -2303,10 +2303,11 @@ this manager (the owner, 2026-11-30; §4).
           refusal before flashing on an ESP board, the stop at the identity line on a
           Pico), and `deploy` without `--monitor` plus `monitor --console` showing the
           guest `log` on a `notrace` build
-    - [ ] Hardware: `deploy --monitor --elf <trace ELF>` and `monitor --board <esp> --elf`
+    - [x] Hardware: `deploy --monitor --elf <trace ELF>` and `monitor --board <esp> --elf`
           on an ESP board that runs a `notrace` build: the build ID is now read with
           `--elf` too (`espflash read-flash --after no-reset`), so this is refused before
-          flashing and the board is reset. Only the CLI's tests cover it
+          flashing and the board is reset. Done on the ESP32-P4, with a trace build
+          still captured (docs/verification-report.md §78)
     - [ ] `deploy --monitor` on a Pico, and on an ESP board with `--uart`, reads no build
           ID before writing: a `notrace` firmware is found only at its `trace=off`
           identity line, after the app is written and the board reset. `fw::current::read`

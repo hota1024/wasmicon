@@ -3795,6 +3795,21 @@ The Pico 2 W:
 - **A wrong turn on the way:** the first attempt read only noise. The probe's RX was on GP8
   (UART1 TX, the guest's 115200 output) instead of GP0.
 
+`--elf` after the review of PR #38 (2026-12-06):
+- **Change:** the build ID is now read with `--elf` too (`board_elf` in
+  `tools/wasmicon-cli/src/monitor.rs`).
+- **Board:** the Tab5's ESP32-P4, on its USB-Serial-JTAG.
+- **Firmware:** the default and `--features trace` builds of `ports/esp32p4` at `74bdb88`.
+- **Trace ELF:** the `--features trace` ELF, passed as `--elf`.
+- **App:** `apps/blink-rs`.
+
+| Firmware on the board | Command | Result |
+|---|---|---|
+| default (`notrace`) | `monitor --board esp32p4 --elf <trace ELF>` | the read names `0.1.0/esp32p4/notrace`; refused with the `--features trace` and `fw install --variant trace` fixes after `espflash reset`, in 2.5 s, before probe-rs starts; exit status 1 |
+| default (`notrace`) | `deploy --monitor --elf <trace ELF>` | the same refusal after the write plan is printed; no `espflash write-bin` runs; exit status 1 |
+| `trace` | `deploy --monitor --elf <trace ELF>` | the read names `0.1.0/esp32p4/trace`; both slots written; the RTT capture shows `trace=on` and the app's host calls |
+| `trace` | `monitor --board esp32p4 --elf <trace ELF>` | the same capture, with no write |
+
 What this does not say:
 
 - A speed comparison of the trace and notrace builds.
