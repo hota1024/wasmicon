@@ -2379,3 +2379,43 @@ this manager (the owner, 2026-11-30; §4).
           needs a read of the config slot header through the flasher, not written yet
 - [ ] (5) Backends as Cargo features with `display_drivers` derived from them; `fw build`
       (§8-9, §8-10)
+
+## 9. Sensors (`wasmicon:device/sensor`)
+
+**The design is a draft in docs/sensor-proposal.md.** The owner's direction of 2026-12-07:
+a sensor that Wasmicon supports is read through a device API, and one it does not support
+stays in the guest over the HAL. It changes docs/decisions.md D-13. Nothing is decided or
+implemented.
+
+### Open questions (owner decisions; the text cites them as §9-1 ... §9-7)
+
+- [ ] **§9-1 Change D-13 to admit supported sensors.** D-13 admits only devices that no
+      HAL interface reaches; an I2C sensor is reachable. **Recommended:** yes, with the
+      wording of docs/sensor-proposal.md §2
+- [ ] **§9-2 Shape of the interface.** (a) one `sensor` interface with `quantities` flags
+      and one `read` per measurement; (b) one interface per kind (`environment`,
+      `motion`); (c) one per chip. With (a) a new chip needs no WIT change and the gate is
+      the list of quantities. **Recommended:** (a) (docs/sensor-proposal.md §3)
+- [ ] **§9-3 Values.** `s32`, high byte first, in hundredths for temperature and humidity;
+      the `sht4x` backend uses the formulas of apps/README.md §1. **Recommended:** as written
+- [ ] **§9-4 Sharing the I2C bus with the guest.** `ports/common` counts the users of a bus
+      and only the last one closes it; a backend switches speed for its own transaction;
+      guest traffic to a configured sensor address is allowed. **Recommended:** as written
+      (docs/sensor-proposal.md §5)
+- [ ] **§9-5 Package version.** Add `sensor` to `wasmicon:device@0.1.0`, as touch was
+      (§7-3). **Recommended:** yes, while the project has no users
+- [ ] **§9-6 Trace.** `sensor.device.read` joins the read calls of docs/abi-spec.md §9 and
+      gets a replay (`trace replay --sensor`, `run --sensor-script`), as touch did; the
+      backend's I2C traffic is not traced. **Recommended:** confirm that this is not a
+      format change
+- [ ] **§9-7 Sensor backends in a release.** Every backend until the size forces a choice,
+      then the backend features of §8-9 and `fw build`. **Recommended:** as written
+
+### Implementation (not started; stages of docs/sensor-proposal.md §9)
+
+- [ ] (1) WIT, generator and bindings; whether the ESP ports can reopen an open I2C bus at
+      another speed
+- [ ] (2) Host: `mock` with a script, the trace rule, the replay, `check` / `deploy`
+      refusal, the bus count, `sensor-demo-rs`, host trace tests
+- [ ] (3) `sht4x` on the ESP32-S3 and the Pico 2 W (hardware)
+- [ ] (4) A second chip of another vendor
