@@ -40,7 +40,7 @@ fn dropped_count(line: &[u8]) -> u32 {
     let rest = std::str::from_utf8(&line[DROPPED.len()..]).expect("ASCII");
     let (n, word) = rest.split_once(' ').expect("a number and a word");
     let n: u32 = n.parse().expect("a number");
-    assert_eq!(word, if n == 1 { "line" } else { "lines" }, "{rest}");
+    assert_eq!(word, if n == 1 { "write" } else { "writes" }, "{rest}");
     n
 }
 
@@ -74,12 +74,11 @@ fn every_line_arrives_once_or_is_counted() {
                     // Each line repeats one letter, so a line glued to a
                     // cut one shows as mixed letters.
                     let body = vec![b'a' + (pushed % 26) as u8; rng.below(120) as usize];
-                    let kind = if rng.below(20) == 0 {
-                        LineKind::Firmware
+                    if rng.below(20) == 0 {
+                        q.push(&[b"L", &body], 0);
                     } else {
-                        LineKind::Log
-                    };
-                    q.push(&[b"L", &body], reserve(kind).expect("not the trace"));
+                        q.push_guest(&[&b"L"[..], &body, b"\r\n"].concat());
+                    }
                     pushed += 1;
                 }
                 40..=89 => {
@@ -158,16 +157,15 @@ fn every_line_arrives_once_or_is_counted() {
 fn the_trace_is_not_queued() {
     assert_eq!(reserve(LineKind::Trace), None);
     assert_eq!(reserve(LineKind::Firmware), Some(0));
-    assert_eq!(reserve(LineKind::Log), Some(FIRMWARE_RESERVE));
 }
 
 #[test]
-fn a_trap_reason_fits_after_the_log_filled_the_queue() {
+fn a_trap_reason_fits_after_the_guest_filled_the_queue() {
     let mut q = Box::new(LineQueue::new());
-    let line = [b'x'; 60];
-    let log = reserve(LineKind::Log).expect("queued");
+    let mut line = vec![b'x'; 60];
+    line.extend_from_slice(b"\r\n");
     for _ in 0..QUEUE_LEN {
-        q.push(&[&line], log);
+        q.push_guest(&line);
     }
     q.push(&[b"wasmicon: unreachable [trap]"], 0);
     let out = rest_of(&mut q);
@@ -190,4 +188,36 @@ fn one_dropped_line_is_singular_and_counts_never_meet() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert_eq!(dropped_count(lines[0]), 1);
     assert_eq!(lines[1], b"short");
+}
+
+#[test]
+fn the_count_and_a_firmware_line_start_a_line_after_an_open_guest_write() {
+    let mut q = Box::new(LineQueue::<512>::new());
+    q.push_guest(b"prompt> ");
+    // Does not fit with the reserve: counted.
+    q.push_guest(&[b'y'; 300]);
+    q.push(&[b"wasmicon: unreachable [trap]"], 0);
+    let mut out = Vec::new();
+    let mut packet = [0u8; PACKET];
+    loop {
+        let n = q.peek(&mut packet);
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&packet[..n]);
+        q.advance(n);
+    }
+    assert_eq!(
+        out,
+        b"prompt> \r\nwasmicon: usb console dropped 1 write\r\nwasmicon: unreachable [trap]\r\n"
+    );
+}
+
+#[test]
+fn a_guest_write_goes_out_as_written() {
+    let mut q = Box::new(LineQueue::new());
+    q.push_guest(b"no line end");
+    q.push_guest(b"");
+    q.push_guest(b", still none");
+    assert_eq!(rest_of(&mut q), b"no line end, still none");
 }

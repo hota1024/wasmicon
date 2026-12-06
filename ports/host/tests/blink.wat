@@ -13,17 +13,17 @@
   (import "wasmicon:hal/gpio@0.1.0" "[resource-drop]pin"
     (func $pin_drop (param i32)))
   (import "wasmicon:hal/time@0.1.0" "sleep-ms" (func $sleep_ms (param i32)))
-  (import "wasmicon:hal/log@0.1.0" "log" (func $log (param i32 i32 i32)))
+  (import "wasmicon:hal/console@0.1.0" "write" (func $write (param i32 i32)))
 
   (memory (export "memory") 1)
-  (data (i32.const 0) "blink start")
+  (data (i32.const 0) "blink start\0d\0a")
 
   (global $handle (mut i32) (i32.const 0))
 
   (func (export "run")
     (local $i i32)
-    ;; log(info, "blink start")
-    (call $log (i32.const 2) (i32.const 0) (i32.const 11))
+    ;; console.write("blink start\r\n")
+    (call $write (i32.const 0) (i32.const 13))
 
     ;; pin.open(index=2, mode=output, out=0x100)
     (drop (call $pin_open (i32.const 2) (i32.const 3) (i32.const 0x100)))

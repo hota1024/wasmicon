@@ -18,7 +18,7 @@ pub const PREFIX: &str = "wasmicon id ";
 /// Size of the buffer the ports build the line in. A test holds the longest
 /// line, with a build name of `MAX_BUILD` bytes and a long `git describe`,
 /// under it.
-pub const LINE_LEN: usize = 320;
+pub const LINE_LEN: usize = 336;
 
 /// Longest build name (`fw=`): what the ESP app descriptor holds, which the
 /// build script enforces (`ports/common/build/git.rs`).
@@ -65,7 +65,7 @@ pub struct Identity<'a> {
 /// Builds the line (without a newline) in `LINE_LEN` bytes.
 ///
 /// ```text
-/// wasmicon id rp2350 fw=0.1.0 git=ba2ce81-dirty abi=wasmicon:hal@0.1.0 device=wasmicon:device@0.1.0 trace=on pages=4 if=gpio,i2c,spi,time,log,board,assets,uart,display slot=v1/65536 roles=v7/4096 assets=v1/3076096
+/// wasmicon id rp2350 fw=0.1.0 git=ba2ce81-dirty abi=wasmicon:hal@0.1.0 device=wasmicon:device@0.1.0 trace=on pages=4 if=gpio,i2c,spi,time,console,board,assets,uart,display slot=v1/65536 roles=v7/4096 assets=v1/3076096
 /// ```
 pub fn describe(id: &Identity<'_>, out: &mut Buf<'_>) {
     let p = id.profile;
@@ -84,8 +84,9 @@ pub fn describe(id: &Identity<'_>, out: &mut Buf<'_>) {
         out.str(wasmicon_core::generated::DEVICE_PACKAGE);
     }
     out.str(if id.trace { " trace=on" } else { " trace=off" });
-    // Only when built in: the longest line (esp32s3-psram) has 4 bytes to
-    // spare under the bound below, not 8 for an explicit `jit=off`.
+    // Only when built in: the longest line (esp32s3-psram) keeps 16 bytes
+    // under the bound of tests/identity.rs, and an explicit `jit=off` costs
+    // 8 on every line.
     if id.jit {
         out.str(" jit");
     }
@@ -99,7 +100,7 @@ pub fn describe(id: &Identity<'_>, out: &mut Buf<'_>) {
         (i.i2c, "i2c"),
         (i.spi, "spi"),
         (i.time, "time"),
-        (i.log, "log"),
+        (i.console, "console"),
         (i.board, "board"),
         (i.assets, "assets"),
         (i.uart, "uart"),

@@ -6,12 +6,13 @@
 //! guarantees that the trace format matches (docs/abi-spec.md §9).
 
 use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
-use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_port::roles::UartPins;
 use wasmicon_port::{Board, BoardResult, Rect, UartConfig, UartTake};
@@ -77,6 +78,49 @@ pub enum UartReply {
     Timeout,
     /// Received bytes were lost.
     Io,
+}
+
+/// Where the guest's `console.write` bytes go besides `HostBoard::console_output`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConsoleEcho {
+    /// To stdout, as a terminal shows a board's console.
+    #[default]
+    Stdout,
+    /// To stderr, so stdout stays the trace (`wasmicon run --trace`): raw
+    /// guest bytes beside a trace could read as trace lines
+    /// (docs/console-proposal.md §3.3).
+    Stderr,
+    /// Only to `console_output`.
+    Quiet,
+}
+
+/// What `console.read` reads on the host (docs/console-proposal.md §3.4).
+#[derive(Clone, Debug, Default)]
+pub enum ConsoleInput {
+    /// Nothing is typed: every read times out at once.
+    #[default]
+    Nothing,
+    /// The process's stdin, read by a thread started when the app imports
+    /// `console.read`. A read waits for bytes while stdin is open, and times
+    /// out at once after its end.
+    Stdin,
+    /// A board's reads, one reply per read (`wasmicon trace replay
+    /// --console`); `UartReply::Io` never occurs.
+    Replay(Vec<UartReply>),
+}
+
+/// The console input as the board holds it.
+enum ConsoleIn {
+    Nothing,
+    /// Stdin not started yet (the app does not import `read`).
+    StdinIdle,
+    /// Bytes from the stdin thread, and whether stdin has ended.
+    Stdin(Arc<Mutex<(VecDeque<u8>, bool)>>),
+    Replay {
+        replies: Vec<UartReply>,
+        pos: usize,
+        exhausted: bool,
+    },
 }
 
 /// The mock UART behind index 1.
@@ -166,6 +210,10 @@ pub struct HostBoard {
     bus_log: Option<Vec<BusEvent>>,
     /// `uart.port` index 1.
     uart: MockUart,
+    /// Every byte of `console.write`, in order.
+    console_out: Vec<u8>,
+    console_echo: ConsoleEcho,
+    console_in: ConsoleIn,
 }
 
 impl HostBoard {
@@ -189,7 +237,38 @@ impl HostBoard {
                 rx: VecDeque::new(),
                 lost: false,
             },
+            console_out: Vec::new(),
+            console_echo: ConsoleEcho::Stdout,
+            console_in: ConsoleIn::Nothing,
         }
+    }
+
+    /// Where `console.write` bytes go besides `console_output`.
+    #[must_use]
+    pub fn with_console_echo(mut self, echo: ConsoleEcho) -> Self {
+        self.console_echo = echo;
+        self
+    }
+
+    /// What `console.read` reads.
+    #[must_use]
+    pub fn with_console_input(mut self, input: ConsoleInput) -> Self {
+        self.console_in = match input {
+            ConsoleInput::Nothing => ConsoleIn::Nothing,
+            ConsoleInput::Stdin => ConsoleIn::StdinIdle,
+            ConsoleInput::Replay(replies) => ConsoleIn::Replay {
+                replies,
+                pos: 0,
+                exhausted: false,
+            },
+        };
+        self
+    }
+
+    /// Every byte the guest wrote to the console.
+    #[must_use]
+    pub fn console_output(&self) -> &[u8] {
+        &self.console_out
     }
 
     /// Makes `uart.port` index 1 answer each read with the next reply instead
@@ -626,9 +705,103 @@ impl Board for HostBoard {
 
     // --- output ---
 
-    fn log(&mut self, _level: LogLevel, message: &[u8]) {
-        // docs/abi-spec.md §4.2: UTF-8 is not validated.
-        println!("[wasm] {}", String::from_utf8_lossy(message));
+    fn console_write(&mut self, data: &[u8]) {
+        self.console_out.extend_from_slice(data);
+        // A closed stdout or stderr is no reason to stop the guest: a board
+        // drops what no PC reads, too.
+        let _ = match self.console_echo {
+            ConsoleEcho::Stdout => {
+                let mut out = std::io::stdout().lock();
+                out.write_all(data).and_then(|()| out.flush())
+            }
+            ConsoleEcho::Stderr => std::io::stderr().lock().write_all(data),
+            ConsoleEcho::Quiet => Ok(()),
+        };
+    }
+
+    fn console_keep_input(&mut self) {
+        if !matches!(self.console_in, ConsoleIn::StdinIdle) {
+            return;
+        }
+        let shared = Arc::new(Mutex::new((VecDeque::new(), false)));
+        let feed = Arc::clone(&shared);
+        // Detached: it blocks in `read` until stdin ends or the process
+        // exits.
+        std::thread::spawn(move || {
+            let mut stdin = std::io::stdin().lock();
+            let mut buf = [0u8; 256];
+            loop {
+                let n = stdin.read(&mut buf).unwrap_or(0);
+                let Ok(mut q) = feed.lock() else { return };
+                if n == 0 {
+                    q.1 = true;
+                    return;
+                }
+                q.0.extend(&buf[..n]);
+            }
+        });
+        self.console_in = ConsoleIn::Stdin(shared);
+    }
+
+    fn console_take(&mut self, buf: &mut [u8]) -> UartTake {
+        match &mut self.console_in {
+            ConsoleIn::Nothing | ConsoleIn::StdinIdle => UartTake::Never,
+            ConsoleIn::Stdin(shared) => {
+                let Ok(mut q) = shared.lock() else {
+                    return UartTake::Never;
+                };
+                let (bytes, ended) = &mut *q;
+                let n = buf.len();
+                if bytes.len() >= n {
+                    for (b, v) in buf.iter_mut().zip(bytes.drain(..n)) {
+                        *b = v;
+                    }
+                    UartTake::Taken
+                } else if *ended {
+                    UartTake::Never
+                } else {
+                    UartTake::Waiting
+                }
+            }
+            ConsoleIn::Replay {
+                replies,
+                pos,
+                exhausted,
+            } => {
+                let read = *pos + 1;
+                let Some(reply) = replies.get(*pos) else {
+                    if !*exhausted {
+                        *exhausted = true;
+                        eprintln!(
+                            "wasmicon: console replay ran out at read {read} ({} lines); \
+                             this and every later read is timeout",
+                            replies.len()
+                        );
+                    }
+                    return UartTake::Never;
+                };
+                *pos += 1;
+                match reply {
+                    UartReply::Bytes(b) if b.len() == buf.len() => {
+                        buf.copy_from_slice(b);
+                        UartTake::Taken
+                    }
+                    // The console has no `io`: a line of another length is
+                    // consumed and read as a timeout, so the next read gets
+                    // the next line.
+                    UartReply::Bytes(b) => {
+                        eprintln!(
+                            "wasmicon: console replay read {read} asks for {} bytes, its line \
+                             has {}; replying timeout",
+                            buf.len(),
+                            b.len()
+                        );
+                        UartTake::Never
+                    }
+                    UartReply::Timeout | UartReply::Io => UartTake::Never,
+                }
+            }
+        }
     }
 
     fn trace(&mut self, line: &[u8]) {

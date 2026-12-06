@@ -690,7 +690,7 @@ fn implemented(i: &Interfaces, iface: &str) -> Option<bool> {
         "i2c" => Some(i.i2c),
         "spi" => Some(i.spi),
         "time" => Some(i.time),
-        "log" => Some(i.log),
+        "console" => Some(i.console),
         "board" => Some(i.board),
         "assets" => Some(i.assets),
         "uart" => Some(i.uart),

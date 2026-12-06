@@ -2,10 +2,10 @@
 //! readings to pixels, and a read's bus traffic on a board that answers
 //! like an XPT2046.
 
+use wasmicon_core::generated::ErrorCode;
 use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
 use wasmicon_core::generated::spi::Mode as SpiMode;
-use wasmicon_core::generated::{self, ErrorCode};
 use wasmicon_port::xpt2046::{self, Calibration, Xpt2046};
 use wasmicon_port::{Board, BoardResult, ili9341};
 
@@ -163,7 +163,7 @@ impl Board for TouchBoard {
 
     fn sleep_us(&mut self, _us: u32) {}
 
-    fn log(&mut self, _level: generated::log::Level, _message: &[u8]) {}
+    fn console_write(&mut self, _data: &[u8]) {}
 
     fn trace(&mut self, _line: &[u8]) {}
 }

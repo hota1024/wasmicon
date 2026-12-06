@@ -133,6 +133,7 @@ Options for run:
     --trace                  print every host call in the docs/abi-spec.md §9 format
     --i2c-replay <file>      recorded I2C responses (the host has no sensor)
     --uart-replay <file>     a board's UART reads to replay (default: UART 1 loops its writes back)
+    --console-replay <file>  a board's console reads to replay (default: the console reads stdin)
     --asset <name>=<file>    serve <file> as the asset <name> (repeatable; on top of [assets])
     --display-out <file>     write the mock display's picture (after the last present) as a PNG
     --display-size <W>x<H>   size of the mock display (default 320x240; the Tab5 panel is 720x1280)
@@ -292,6 +293,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
     let mut trace_on = false;
     let mut i2c_replay: Option<PathBuf> = None;
     let mut uart_replay: Option<PathBuf> = None;
+    let mut console_replay: Option<PathBuf> = None;
     let mut overrides: Vec<(String, PathBuf)> = Vec::new();
     let mut display_out: Option<PathBuf> = None;
     let mut display_size: Option<(u32, u32)> = None;
@@ -312,6 +314,10 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
             "--uart-replay" => {
                 let v = args.next().context("--uart-replay needs a file")?;
                 uart_replay = Some(PathBuf::from(v));
+            }
+            "--console-replay" => {
+                let v = args.next().context("--console-replay needs a file")?;
+                console_replay = Some(PathBuf::from(v));
             }
             "--display-out" => {
                 let v = args.next().context("--display-out needs a file")?;
@@ -400,6 +406,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
         trace: trace_on,
         i2c_replay,
         uart_replay,
+        console_replay,
         assets: assets.into_iter().collect(),
         display_out,
         display_size,

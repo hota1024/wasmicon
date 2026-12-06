@@ -111,7 +111,7 @@ Same as the Canonical ABI.
 
 Expanded into **two `i32`s**, `(ptr: i32, len: i32)`. `ptr` is a byte offset into the guest's `memory`. Same as the Canonical ABI.
 
-- `string` is a UTF-8 byte sequence. The host does **not** validate UTF-8 (the string is only used for log output).
+- `string` is a UTF-8 byte sequence. The host does **not** validate UTF-8 (strings are role and asset names, checked against their own grammar).
 - The host checks that `[ptr, ptr+len)` lies inside `memory` and **traps** if it does not (not an error code: this is a guest bug and is treated as part of Wasm memory safety).
 - `len = 0` is allowed and the host does not dereference `ptr`. A transfer length of 0 for I2C/SPI, however, returns `invalid-argument`.
 - The host **only reads** the argument buffer and never modifies it.
@@ -269,11 +269,17 @@ The generator's output must match this table. `ec` is the status `i32` of §4.4.
 | `sleep-ms` | `(param i32)` | |
 | `sleep-us` | `(param i32)` | |
 
-### `wasmicon:hal/log@0.1.0`
+### `wasmicon:hal/console@0.1.0`
 
 | Import name | Core Wasm type | Notes |
 |---|---|---|
-| `log` | `(param i32 i32 i32)` | `(level, msg-ptr, msg-len)` |
+| `write` | `(param i32 i32)` | `(data-ptr, data-len)` |
+| `read` | `(param i32 i32 i32 i32 i32) (result i32)` | `(len, timeout-ms, buf, cap, len-out) -> ec` |
+
+The board's console: a byte stream between the app and the developer's PC, on the board's own USB serial port, and on the host the terminal (docs/console-proposal.md, which replaced `wasmicon:hal/log`). The firmware writes its own lines to the same stream, always at the start of a line.
+
+- `write` has no `result`: it never waits for a PC and never fails. Bytes that do not fit the port's queue, because no PC reads or the queue is full, are dropped whole and counted; the count reaches the PC later. Empty `data` does nothing. A write of up to 512 bytes fits on every board. Beside the USB console the bytes go to UART0 where no trace shares it (§9), and on the host to stdout, or to stderr with `--trace`.
+- `read` takes exactly `len` bytes or none, as `uart.port.read` does: `len` of 0, above 32, or above `cap` is `invalid-argument` (§4.4); fewer than `len` bytes by `timeout-ms` is `timeout` and consumes nothing. There is no `io`: USB holds the PC back while the port's buffer is full. A port keeps input only for an app that imports `read`, from the moment it is instantiated; for any other app it drops what the PC sends. A port without console input (the RP2040) times every read out. On the host the console reads stdin, or a board's reads with `wasmicon run --console-replay`.
 
 ### `wasmicon:hal/board@0.1.0`
 
@@ -540,7 +546,7 @@ When the port is built with its `trace` feature (off by default since 2026-12-04
 ```
 
 - A `list<u8>` argument is a hex dump; beyond 32 bytes, the first 16 bytes plus a CRC-32.
-- **The bytes received by the read calls (`i2c.read` / `i2c.write-read` / `spi.transfer` / `assets.blob.read` / `touch.panel.read` / `uart.port.read`) are
+- **The bytes received by the read calls (`i2c.read` / `i2c.write-read` / `spi.transfer` / `assets.blob.read` / `touch.panel.read` / `uart.port.read` / `console.read`) are
   also written, in the result on success, as `len=<n> data=<same notation as arguments>`** (added 2026-10-05). Example:
   `< 0 [len=6 data=0x6421e074e970]`. This makes what the board read reproducible from the trace alone
   (`wasmicon trace replay` extracts it in the `--i2c-replay` format, `--touch` and `--uart` in the
@@ -558,6 +564,7 @@ When the port is built with its `trace` feature (off by default since 2026-12-04
   tool that keeps only trace lines skips it; `wasmicon trace diff`, `trace replay` and
   `verify/diff-traces.sh` refuse a capture that has one, and `monitor` / `deploy --monitor` report it as
   incomplete. A port that waits for its output (UART0) never writes it.
+- **The `data` of `console.write` is written as escaped text in full**, like a `string` argument (`"[info] start\r\n"`), not by the `list<u8>` rule above: a log line stays readable in the trace whatever its length.
 - For `spi.write`, `data` is the CRC-32 only (to check that pixel data matches). The same holds for the `pixels` of `display.screen.write-rect`, in either pixel format (in `indexed8` it is the CRC-32 of the indices). The `colors` of `display.screen.set-palette` follow the general `list<u8>` rule above.
 - `display.screen.width` / `height` / `format` return a value without a `result`; the trace prints that value where a status would be (`< 320`).
 - **Work a device backend does inside the host is not traced.** The SPI and GPIO traffic of a display backend is not a guest host call; only the `display` calls are. A display app therefore traces the same on every backend of the same size (docs/device-layer.md §7).
@@ -581,7 +588,7 @@ Items 2 to 5 are all implemented on their defaults and working. Whether to freez
 1. ~~How to absorb the per-board GPIO number differences ((a) or (b) of §8)~~ -> **(b) adopted (2026-09-10)**. `pin-by-role` in `wasmicon:hal/board@0.1.0`. Role names: docs/app-workflow.md §3.9.
 2. The host's behavior during `sleep-ms` (yield to other tasks, or a plain busy wait). Left to the port layer's HAL (docs/decisions.md A-03).
 3. Behavior after a trap (restart / halt / call `run` again).
-4. Whether to validate UTF-8 in the `string` of `log` (currently: no).
+4. ~~Whether to validate UTF-8 in the `string` of `log`~~ -> moot: `log` is gone, and `console.write` takes bytes (docs/console-proposal.md).
 5. Whether to keep `spi.transfer` in v0.1 (the target app does not need it; it is only useful for reading the ILI9341's ID).
 
 ---

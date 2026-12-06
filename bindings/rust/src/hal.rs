@@ -386,17 +386,110 @@ pub mod time {
     }
 }
 
-/// Debug output.
+/// The board's console: bytes to and from the developer's PC (wit/console.wit). On a board
+/// it is the board's own USB serial port; on the host, the terminal.
+pub mod console {
+    use super::Result;
+    use crate::generated::console as raw;
+
+    /// The most bytes one `read` takes.
+    pub const MAX_READ: usize = 32;
+
+    /// Sends `data` to the PC as it is. Never waits, and never fails: what no PC reads is
+    /// dropped by the host.
+    pub fn write(data: &[u8]) {
+        // SAFETY: `data.as_ptr()` and `data.len()` describe one live slice that outlives
+        // the call; the host reads at most `len` bytes from it and writes nothing.
+        unsafe { raw::write(data.as_ptr(), data.len() as u32) }
+    }
+
+    /// Reads exactly `buf.len()` bytes (1 to `MAX_READ`) the PC sent, waiting at most
+    /// `timeout_ms` milliseconds for them.
+    ///
+    /// # Errors
+    /// `Timeout` if fewer bytes arrived in time (none are consumed), `InvalidArgument` if
+    /// `buf` is empty or longer than `MAX_READ`.
+    pub fn read(buf: &mut [u8], timeout_ms: u32) -> Result<()> {
+        let mut len: u32 = 0;
+        let cap = buf.len() as u32;
+        // SAFETY: `buf.as_mut_ptr()` and `cap` describe one live mutable slice that
+        // outlives the call; the host writes at most `cap` bytes into it. `len` is a live
+        // `u32` on this stack frame; the host writes at most 4 bytes there.
+        super::check(unsafe { raw::read(cap, timeout_ms, buf.as_mut_ptr(), cap, &raw mut len) })?;
+        // The host always returns exactly the requested length (docs/abi-spec.md §7).
+        if len == cap {
+            Ok(())
+        } else {
+            Err(super::ErrorCode::Io)
+        }
+    }
+}
+
+/// Log lines on the console: `[<level>] <message>` and a line end
+/// (docs/console-proposal.md §6).
+///
+/// A line of up to `LINE_MAX` bytes goes out in one `console::write`, so it is sent or
+/// dropped whole; a longer one goes out in three (the prefix, the message, the line end),
+/// never cut. The AssemblyScript and C bindings follow the same rule, so an app traces the
+/// same in every language.
 pub mod log {
-    use crate::generated::log as raw;
+    use super::console;
 
-    pub use crate::generated::log::Level;
+    /// The longest line written in one piece, line end included.
+    pub const LINE_MAX: usize = 256;
 
-    /// Writes a message at `level`. The host appends the newline.
+    /// How important a message is.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Level {
+        /// A failure.
+        Error,
+        /// Something unexpected that the app survives.
+        Warn,
+        /// Progress.
+        Info,
+        /// Detail for debugging.
+        Debug,
+    }
+
+    impl Level {
+        /// The start of a line at this level, space included.
+        #[must_use]
+        pub const fn prefix(self) -> &'static [u8] {
+            match self {
+                Level::Error => b"[error] ",
+                Level::Warn => b"[warn] ",
+                Level::Info => b"[info] ",
+                Level::Debug => b"[debug] ",
+            }
+        }
+    }
+
+    /// Writes `message` as one line at `level`.
     pub fn write(level: Level, message: &str) {
-        // SAFETY: `message.as_ptr()` and `message.len()` describe one live UTF-8 slice that
-        // outlives the call; the host reads at most `len` bytes from it and writes nothing.
-        unsafe { raw::log(level as u32, message.as_ptr(), message.len() as u32) }
+        let prefix = level.prefix();
+        let body = message.as_bytes();
+        let len = prefix.len() + body.len() + 2;
+        if len > LINE_MAX {
+            console::write(prefix);
+            console::write(body);
+            console::write(b"\r\n");
+            return;
+        }
+        let mut line = [0u8; LINE_MAX];
+        line[..prefix.len()].copy_from_slice(prefix);
+        line[prefix.len()..len - 2].copy_from_slice(body);
+        line[len - 2..len].copy_from_slice(b"\r\n");
+        console::write(&line[..len]);
+    }
+
+    /// Writes a message at `error`.
+    pub fn error(message: &str) {
+        write(Level::Error, message);
+    }
+
+    /// Writes a message at `warn`.
+    pub fn warn(message: &str) {
+        write(Level::Warn, message);
     }
 
     /// Writes a message at `info`.
@@ -404,9 +497,9 @@ pub mod log {
         write(Level::Info, message);
     }
 
-    /// Writes a message at `error`.
-    pub fn error(message: &str) {
-        write(Level::Error, message);
+    /// Writes a message at `debug`.
+    pub fn debug(message: &str) {
+        write(Level::Debug, message);
     }
 }
 

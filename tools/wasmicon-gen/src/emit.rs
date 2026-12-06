@@ -356,7 +356,22 @@ pub fn bindings_rs(hal: &Hal) -> String {
                     let _ = writeln!(out);
                 }
                 rust_doc(&mut out, "        ", &f.docs);
-                let _ = writeln!(out, "        #[link_name = \"{}\"]", f.name);
+                // On wasm32 the import is its module and WIT name. On a host
+                // target, where guest unit tests build, a symbol has no module:
+                // a bare `write` or `read` would be libc's, and two interfaces'
+                // `[method]bus.write` would clash. So the host symbol carries the
+                // interface (never called there; the tests touch no HAL).
+                let _ = writeln!(
+                    out,
+                    "        #[cfg_attr(target_arch = \"wasm32\", link_name = \"{}\")]",
+                    f.name
+                );
+                let _ = writeln!(
+                    out,
+                    "        #[cfg_attr(not(target_arch = \"wasm32\"), link_name = \"wasmicon_{}_{}\")]",
+                    crate::lower::snake(&iface.name),
+                    f.rust_name
+                );
                 let args = f
                     .params
                     .iter()

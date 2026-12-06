@@ -97,7 +97,7 @@ impl Board for PanelBoard {
 
     fn sleep_us(&mut self, _us: u32) {}
 
-    fn log(&mut self, _level: generated::log::Level, _message: &[u8]) {}
+    fn console_write(&mut self, _data: &[u8]) {}
 
     fn trace(&mut self, _line: &[u8]) {}
 }

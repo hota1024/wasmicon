@@ -20,7 +20,13 @@
 //! closes or the cable goes reach the next reader, and a line longer than the
 //! FIFO can be cut at a session boundary. The ROM's own output can leave a
 //! fragment there too.
+//!
+//! Input moves on every poll too: into the `ConsoleIn` buffer while the app
+//! reads the console and the buffer has room, left in the receive FIFO while
+//! it has none (the peripheral then refuses the PC's packets, so the PC
+//! waits), and dropped for an app that does not read.
 
+use crate::console_in::ConsoleIn;
 use crate::line_queue::{self, FIRMWARE_RESERVE, LineQueue};
 use crate::serial::LineKind;
 
@@ -39,9 +45,12 @@ pub trait TxFifo {
     /// Hands what was put to the host as one packet; with nothing put, a
     /// zero-length packet.
     fn send(&mut self);
-    /// Drops what the host sent, so a terminal that types never stalls on a
-    /// full receive FIFO. The console carries nothing in.
-    fn discard_input(&mut self) {}
+    /// Reads up to `out.len()` bytes the host sent from the receive FIFO
+    /// and returns how many. Never waits. The default is for a FIFO that
+    /// carries nothing in.
+    fn read_input(&mut self, _out: &mut [u8]) -> usize {
+        0
+    }
 }
 
 /// The console: the FIFO and the queue it feeds. The queue is borrowed, so
@@ -52,6 +61,8 @@ pub struct FifoConsole<'q, F, const N: usize> {
     /// The last packet was full, so a short one (empty if nothing is left)
     /// must follow to end the transfer.
     full: bool,
+    /// What the host sent, for `console.read`.
+    input: ConsoleIn,
 }
 
 impl<'q, F: TxFifo, const N: usize> FifoConsole<'q, F, N> {
@@ -61,6 +72,7 @@ impl<'q, F: TxFifo, const N: usize> FifoConsole<'q, F, N> {
             fifo,
             queue,
             full: false,
+            input: ConsoleIn::new(),
         }
     }
 
@@ -73,17 +85,35 @@ impl<'q, F: TxFifo, const N: usize> FifoConsole<'q, F, N> {
         self.poll();
     }
 
+    /// Queues one guest `console.write` and moves the queue on. Never waits.
+    pub fn write_guest(&mut self, data: &[u8]) {
+        self.queue.push_guest(data);
+        self.poll();
+    }
+
+    /// Keeps what the host sends from now on (`ConsoleIn::keep`).
+    pub fn keep_input(&mut self) {
+        self.input.keep();
+    }
+
+    /// Takes exactly `out.len()` bytes the host sent, if that many are
+    /// buffered (`ConsoleIn::take`). Moves the FIFO on first.
+    pub fn take_input(&mut self, out: &mut [u8]) -> bool {
+        self.poll();
+        self.input.take(out)
+    }
+
     /// The FIFO, for a test that plays the host.
     #[doc(hidden)]
     pub fn fifo_mut(&mut self) -> &mut F {
         &mut self.fifo
     }
 
-    /// Puts the next packet into the FIFO if the host has taken the last one.
-    /// Never waits. With nothing queued and no packet owed it copies nothing
-    /// and asks the FIFO only to drop input, so it is cheap on every line.
+    /// Moves input on, then puts the next packet into the FIFO if the host
+    /// has taken the last one. Never waits. With nothing queued and no
+    /// packet owed it copies nothing, so it is cheap on every line.
     pub fn poll(&mut self) {
-        self.fifo.discard_input();
+        self.move_input();
         // Sending made room: the dropped count need not wait for a new line.
         self.queue.note_dropped(FIRMWARE_RESERVE);
         if self.queue.is_empty() && !self.full {
@@ -109,5 +139,26 @@ impl<'q, F: TxFifo, const N: usize> FifoConsole<'q, F, N> {
         // With `n == 0` this is the zero-length packet a full one owes.
         self.fifo.send();
         self.full = n == PACKET;
+    }
+
+    /// Moves what the host sent into `input` while it has room, or drops
+    /// one packet's worth when the app does not read the console.
+    fn move_input(&mut self) {
+        let mut chunk = [0u8; PACKET];
+        if !self.input.keeping() {
+            let _ = self.fifo.read_input(&mut chunk);
+            return;
+        }
+        loop {
+            let room = self.input.room().min(PACKET);
+            if room == 0 {
+                return;
+            }
+            let n = self.fifo.read_input(&mut chunk[..room]);
+            if n == 0 {
+                return;
+            }
+            self.input.push(&chunk[..n]);
+        }
     }
 }

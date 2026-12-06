@@ -313,7 +313,7 @@ fn rp2040_declares_i2c_and_spi_unimplemented() {
     let i = profile::RP2040.interfaces;
     assert!(!i.i2c, "rp2040 I2C is not implemented");
     assert!(!i.spi, "rp2040 SPI is not implemented");
-    assert!(i.gpio && i.time && i.log && i.board && i.assets);
+    assert!(i.gpio && i.time && i.console && i.board && i.assets);
 
     for p in [
         &profile::RP2350,
@@ -326,7 +326,7 @@ fn rp2040_declares_i2c_and_spi_unimplemented() {
     ] {
         let i = p.interfaces;
         assert!(
-            i.gpio && i.i2c && i.spi && i.time && i.log && i.board && i.assets,
+            i.gpio && i.i2c && i.spi && i.time && i.console && i.board && i.assets,
             "{} implements every interface",
             p.name
         );
@@ -411,7 +411,7 @@ fn the_psram_variant_is_the_esp32s3_with_a_larger_arena() {
     assert_eq!(p.scratch, 16 * 1024);
     assert!(p.roles.is_empty());
     let i = p.interfaces;
-    assert!(i.gpio && i.i2c && i.spi && i.time && i.log && i.board && i.assets);
+    assert!(i.gpio && i.i2c && i.spi && i.time && i.console && i.board && i.assets);
 }
 
 #[test]

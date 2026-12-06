@@ -84,16 +84,16 @@ prepare() {
 self_test() {
     cat > "$work/a.log" <<'SAMPLE'
 wasmicon rp2040
-[wasm] blink start
-> wasmicon:hal/log@0.1.0/log(2, "blink start")
+[info] blink start
+> wasmicon:hal/console@0.1.0/write("[info] blink start")
 <
 > wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)
 < 0 [1]
 SAMPLE
     # The same trace with a different banner and log line (as it is with a
     # different board).
-    printf 'wasmicon esp32s3\r\n[wasm] blink start\r\n' > "$work/b.log"
-    printf '> wasmicon:hal/log@0.1.0/log(2, "blink start")\r\n<\r\n' >> "$work/b.log"
+    printf 'wasmicon esp32s3\r\n[info] blink start\r\n' > "$work/b.log"
+    printf '> wasmicon:hal/console@0.1.0/write("[info] blink start")\r\n<\r\n' >> "$work/b.log"
     printf '> wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)\r\n< 0 [1]\r\n' >> "$work/b.log"
 
     normalize "$work/a.log" > "$work/a.trace"
@@ -112,15 +112,15 @@ SAMPLE
     fi
 
     # Two files without trace lines are not reported as a match.
-    printf 'wasmicon rp2040\r\n[wasm] blink start\r\n' > "$work/empty1.log"
-    printf 'wasmicon esp32s3\r\n[wasm] blink start\r\n' > "$work/empty2.log"
+    printf 'wasmicon rp2040\r\n[info] blink start\r\n' > "$work/empty1.log"
+    printf 'wasmicon esp32s3\r\n[info] blink start\r\n' > "$work/empty2.log"
     if sh "$0" "$work/empty1.log" "$work/empty2.log" > /dev/null 2>&1; then
         echo "self-test failed: two empty traces are reported as a match" >&2
         exit 1
     fi
 
     # A capture of a firmware without the trace is refused with the reason.
-    printf 'wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 trace=off pages=4\r\n[wasm] blink start\r\n' \
+    printf 'wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 trace=off pages=4\r\n[info] blink start\r\n' \
         > "$work/notrace.log"
     if sh "$0" "$work/a.log" "$work/notrace.log" > /dev/null 2> "$work/notrace.err"; then
         echo "self-test failed: a capture without the trace is reported as a match" >&2
@@ -140,8 +140,8 @@ SAMPLE
     # `grep -a` alone still passes (tr has removed the NUL, so grep does not
     # see binary data). `-a` is insurance against grep implementations that
     # treat other noise as binary; it cannot be detected here, but keep it.
-    printf 'wasmicon esp32s3\r\n\000\000[wasm] blink start\r\n' > "$work/nul.log"
-    printf '> wasmicon:hal/log@0.1.0/log(2, "blink start")\r\n<\r\n' >> "$work/nul.log"
+    printf 'wasmicon esp32s3\r\n\000\000[info] blink start\r\n' > "$work/nul.log"
+    printf '> wasmicon:hal/console@0.1.0/write("[info] blink start")\r\n<\r\n' >> "$work/nul.log"
     printf '\000> wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)\r\n< 0 [1]\r\n' >> "$work/nul.log"
     normalize "$work/nul.log" > "$work/nul.trace"
     if ! diff -u "$work/a.trace" "$work/nul.trace" > /dev/null; then

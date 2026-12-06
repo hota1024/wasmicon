@@ -74,27 +74,33 @@ pub mod gpio {
     #[link(wasm_import_module = "wasmicon:hal/gpio@0.1.0")]
     unsafe extern "C" {
         /// Opens the pin in the given mode. Fails with `busy` if it is already open.
-        #[link_name = "[static]pin.open"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[static]pin.open")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_gpio_pin_open")]
         pub fn pin_open(index: u32, mode: u32, out: *mut u32) -> u32;
 
         /// Changes the pin mode.
-        #[link_name = "[method]pin.set-mode"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]pin.set-mode")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_gpio_pin_set_mode")]
         pub fn pin_set_mode(this: u32, mode: u32) -> u32;
 
         /// Reads the current input level. Works in output mode too (returns the output value).
-        #[link_name = "[method]pin.read"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]pin.read")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_gpio_pin_read")]
         pub fn pin_read(this: u32, out: *mut u32) -> u32;
 
         /// Sets the output level. Fails with `invalid-argument` in input mode.
-        #[link_name = "[method]pin.write"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]pin.write")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_gpio_pin_write")]
         pub fn pin_write(this: u32, level: u32) -> u32;
 
         /// Inverts the output level.
-        #[link_name = "[method]pin.toggle"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]pin.toggle")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_gpio_pin_toggle")]
         pub fn pin_toggle(this: u32) -> u32;
 
         /// Releases a `pin` handle. Invalid handles are ignored (docs/abi-spec.md §5.2).
-        #[link_name = "[resource-drop]pin"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[resource-drop]pin")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_gpio_pin_drop")]
         pub fn pin_drop(this: u32);
     }
 
@@ -159,17 +165,20 @@ pub mod i2c {
     #[link(wasm_import_module = "wasmicon:hal/i2c@0.1.0")]
     unsafe extern "C" {
         /// Initializes and opens the bus.
-        #[link_name = "[static]bus.open"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[static]bus.open")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_i2c_bus_open")]
         pub fn bus_open(index: u32, speed: u32, out: *mut u32) -> u32;
 
         /// Writes `data` to the device at 7-bit address `address` (START ... STOP).
-        #[link_name = "[method]bus.write"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]bus.write")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_i2c_bus_write")]
         pub fn bus_write(this: u32, address: u32, data_ptr: *const u8, data_len: u32) -> u32;
 
         /// Reads `len` bytes from the device at 7-bit address `address` (START ... STOP).
         /// In the Wasmicon ABI the returned `list<u8>` is written into a buffer the
         /// caller provides.
-        #[link_name = "[method]bus.read"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]bus.read")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_i2c_bus_read")]
         pub fn bus_read(
             this: u32,
             address: u32,
@@ -181,7 +190,8 @@ pub mod i2c {
 
         /// Writes `data`, then reads `len` bytes after a repeated START (STOP only at the end).
         /// The usual pattern for reading a register.
-        #[link_name = "[method]bus.write-read"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]bus.write-read")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_i2c_bus_write_read")]
         pub fn bus_write_read(
             this: u32,
             address: u32,
@@ -194,7 +204,8 @@ pub mod i2c {
         ) -> u32;
 
         /// Releases a `bus` handle. Invalid handles are ignored (docs/abi-spec.md §5.2).
-        #[link_name = "[resource-drop]bus"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[resource-drop]bus")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_i2c_bus_drop")]
         pub fn bus_drop(this: u32);
     }
 
@@ -235,17 +246,20 @@ pub mod spi {
     unsafe extern "C" {
         /// Initializes and opens the bus. `frequency-hz` is rounded to the nearest
         /// value the host supports.
-        #[link_name = "[static]bus.open"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[static]bus.open")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_spi_bus_open")]
         pub fn bus_open(index: u32, frequency_hz: u32, mode: u32, out: *mut u32) -> u32;
 
         /// Sends `data` and discards the received bytes. The hot path of display drawing.
-        #[link_name = "[method]bus.write"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]bus.write")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_spi_bus_write")]
         pub fn bus_write(this: u32, data_ptr: *const u8, data_len: u32) -> u32;
 
         /// Full-duplex transfer: sends `data` and returns the same number of received bytes.
         /// In the Wasmicon ABI the returned `list<u8>` is written into a buffer the
         /// caller provides.
-        #[link_name = "[method]bus.transfer"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]bus.transfer")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_spi_bus_transfer")]
         pub fn bus_transfer(
             this: u32,
             data_ptr: *const u8,
@@ -256,7 +270,8 @@ pub mod spi {
         ) -> u32;
 
         /// Releases a `bus` handle. Invalid handles are ignored (docs/abi-spec.md §5.2).
-        #[link_name = "[resource-drop]bus"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[resource-drop]bus")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_spi_bus_drop")]
         pub fn bus_drop(this: u32);
     }
 
@@ -297,52 +312,50 @@ pub mod time {
     #[link(wasm_import_module = "wasmicon:hal/time@0.1.0")]
     unsafe extern "C" {
         /// Returns the monotonic time in microseconds since boot. The u64 does not wrap in practice.
-        #[link_name = "now-us"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "now-us")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_time_now_us")]
         pub fn now_us() -> u64;
 
         /// Blocks for `ms` milliseconds.
-        #[link_name = "sleep-ms"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "sleep-ms")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_time_sleep_ms")]
         pub fn sleep_ms(ms: u32);
 
         /// Blocks for `us` microseconds. The accuracy depends on the host's timer resolution.
-        #[link_name = "sleep-us"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "sleep-us")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_time_sleep_us")]
         pub fn sleep_us(us: u32);
     }
 }
 
-/// Debug output. The host usually writes it to the serial console.
-pub mod log {
-    #[link(wasm_import_module = "wasmicon:hal/log@0.1.0")]
+/// The board's console: a byte stream between the app and the developer's PC.
+/// On a board it is the board's own USB serial port (USB CDC), the port that
+/// `wasmicon monitor --console` reads; on the host it is the terminal.
+/// The firmware writes its own lines (the identity, the trap reason) to the same
+/// stream, always at the start of a line.
+pub mod console {
+    #[link(wasm_import_module = "wasmicon:hal/console@0.1.0")]
     unsafe extern "C" {
-        /// Writes `message` (UTF-8) to the log. The host appends the newline.
-        #[link_name = "log"]
-        pub fn log(level: u32, message_ptr: *const u8, message_len: u32);
-    }
+        /// Sends `data` to the PC. Never waits for the PC: when no PC is reading, or the
+        /// host's buffer is full, the whole of `data` is dropped and counted, and the count
+        /// is shown to the PC later. The call behaves the same either way, so an app cannot
+        /// tell whether anything was read. Bytes go out unchanged; end a line with "\r\n"
+        /// for a plain terminal. Empty `data` does nothing. A write of up to 512 bytes fits
+        /// on every board; a longer one may be dropped whole.
+        #[cfg_attr(target_arch = "wasm32", link_name = "write")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_console_write")]
+        pub fn write(data_ptr: *const u8, data_len: u32);
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    #[repr(u32)]
-    pub enum Level {
-        Error = 0,
-        Warn = 1,
-        Info = 2,
-        Debug = 3,
-    }
-
-    impl Level {
-        /// Number of cases.
-        pub const COUNT: u32 = 4;
-
-        /// Converts from a discriminant. Out of range gives `None` (docs/abi-spec.md §4.1).
-        #[must_use]
-        pub const fn from_u32(v: u32) -> Option<Self> {
-            match v {
-                0 => Some(Self::Error),
-                1 => Some(Self::Warn),
-                2 => Some(Self::Info),
-                3 => Some(Self::Debug),
-                _ => None,
-            }
-        }
+        /// Reads exactly `len` bytes (1 to 32) sent by the PC, waiting at most `timeout-ms`
+        /// milliseconds for them; 0 takes them only if they are already buffered.
+        /// When fewer than `len` bytes arrive in time, it returns `timeout` and consumes
+        /// nothing, so the bytes stay for the next read. Bytes sent before the app started
+        /// are discarded.
+        /// In the Wasmicon ABI the returned `list<u8>` is written into a buffer the caller
+        /// provides.
+        #[cfg_attr(target_arch = "wasm32", link_name = "read")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_console_read")]
+        pub fn read(len: u32, timeout_ms: u32, buf: *mut u8, cap: u32, len_out: *mut u32) -> u32;
     }
 }
 
@@ -359,7 +372,8 @@ pub mod board {
         /// and its wiring. A role name starts with a lowercase letter and is at most
         /// 16 characters of a-z, 0-9 and `-`. The assignment comes from the wiring table
         /// in the device's config slot (docs/abi-spec.md §8).
-        #[link_name = "pin-by-role"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "pin-by-role")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_board_pin_by_role")]
         pub fn pin_by_role(role_ptr: *const u8, role_len: u32, out: *mut u32) -> u32;
     }
 }
@@ -379,11 +393,13 @@ pub mod assets {
         /// successful open of an asset checks its CRC-32; a corrupt body fails with `io`,
         /// and keeps failing. The same asset may be open more than once. At most 4 blobs
         /// are open at a time; beyond that, `out-of-memory`.
-        #[link_name = "[static]blob.open"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[static]blob.open")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_assets_blob_open")]
         pub fn blob_open(name_ptr: *const u8, name_len: u32, out: *mut u32) -> u32;
 
         /// Length of the asset in bytes.
-        #[link_name = "[method]blob.len"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]blob.len")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_assets_blob_len")]
         pub fn blob_len(this: u32, out: *mut u32) -> u32;
 
         /// Reads `len` bytes starting `offset` bytes into the asset.
@@ -392,7 +408,8 @@ pub mod assets {
         /// `len` must be at least 1 and at most the caller's buffer, else
         /// `invalid-argument`. In the Wasmicon ABI the returned `list<u8>` is written
         /// into a buffer the caller provides.
-        #[link_name = "[method]blob.read"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]blob.read")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_assets_blob_read")]
         pub fn blob_read(
             this: u32,
             offset: u32,
@@ -403,7 +420,8 @@ pub mod assets {
         ) -> u32;
 
         /// Releases a `blob` handle. Invalid handles are ignored (docs/abi-spec.md §5.2).
-        #[link_name = "[resource-drop]blob"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[resource-drop]blob")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_assets_blob_drop")]
         pub fn blob_drop(this: u32);
     }
 }
@@ -418,17 +436,20 @@ pub mod uart {
     unsafe extern "C" {
         /// Initializes and opens the UART. `baud` is 1200 to 1000000; outside that range
         /// it is `invalid-argument`. Bytes received before `open` are discarded.
-        #[link_name = "[static]port.open"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[static]port.open")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_uart_port_open")]
         pub fn port_open(index: u32, baud: u32, parity: u32, stop_bits: u32, out: *mut u32) -> u32;
 
         /// Sends `data`. Returns once every byte is in the transmit FIFO, not when it has
         /// left the pin (see `flush`). Empty `data` is `invalid-argument`.
-        #[link_name = "[method]port.write"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]port.write")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_uart_port_write")]
         pub fn port_write(this: u32, data_ptr: *const u8, data_len: u32) -> u32;
 
         /// Waits until every byte written so far has left the TX pin, stop bits included.
         /// Use it before releasing the line, for example to switch an RS-485 driver.
-        #[link_name = "[method]port.flush"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]port.flush")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_uart_port_flush")]
         pub fn port_flush(this: u32) -> u32;
 
         /// Reads exactly `len` bytes (1 to 32), waiting at most `timeout-ms` milliseconds
@@ -441,7 +462,8 @@ pub mod uart {
         /// everything buffered up to then is discarded and the error is reported once.
         /// In the Wasmicon ABI the returned `list<u8>` is written into a buffer the
         /// caller provides.
-        #[link_name = "[method]port.read"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]port.read")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_uart_port_read")]
         pub fn port_read(
             this: u32,
             len: u32,
@@ -452,7 +474,8 @@ pub mod uart {
         ) -> u32;
 
         /// Releases a `port` handle. Invalid handles are ignored (docs/abi-spec.md §5.2).
-        #[link_name = "[resource-drop]port"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[resource-drop]port")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_uart_port_drop")]
         pub fn port_drop(this: u32);
     }
 
@@ -521,36 +544,60 @@ pub mod display {
         /// Opens the display.
         /// Returns `unsupported` if the board has no display at `index`, and `busy` if it
         /// is already open.
-        #[link_name = "[static]screen.open"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[static]screen.open")]
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            link_name = "wasmicon_display_screen_open"
+        )]
         pub fn screen_open(index: u32, out: *mut u32) -> u32;
 
         /// Width in pixels, after the configured orientation and scale. 0 for an invalid
         /// handle.
-        #[link_name = "[method]screen.width"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]screen.width")]
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            link_name = "wasmicon_display_screen_width"
+        )]
         pub fn screen_width(this: u32) -> u32;
 
         /// Height in pixels, after the configured orientation and scale. 0 for an invalid
         /// handle.
-        #[link_name = "[method]screen.height"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]screen.height")]
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            link_name = "wasmicon_display_screen_height"
+        )]
         pub fn screen_height(this: u32) -> u32;
 
         /// The pixel format that `write-rect` and `fill-rect` take. `rgb565` (0) for an
         /// invalid handle.
-        #[link_name = "[method]screen.format"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]screen.format")]
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            link_name = "wasmicon_display_screen_format"
+        )]
         pub fn screen_format(this: u32) -> u32;
 
         /// Fills a rectangle with one color in the pixel format: for `rgb565`, a value
         /// up to 0xffff; for `indexed8`, a palette index up to 255.
         /// Returns `invalid-argument` if the rectangle is empty or leaves the screen, or
         /// if `color` does not fit the format; nothing is drawn then.
-        #[link_name = "[method]screen.fill-rect"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]screen.fill-rect")]
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            link_name = "wasmicon_display_screen_fill_rect"
+        )]
         pub fn screen_fill_rect(this: u32, x: u32, y: u32, w: u32, h: u32, color: u32) -> u32;
 
         /// Writes `w * h` pixels, row by row, into a rectangle: two bytes each for
         /// `rgb565`, one byte each for `indexed8`.
         /// Returns `invalid-argument` if the rectangle is empty or leaves the screen, or
         /// if `pixels` is not exactly `w * h` pixels long; nothing is drawn then.
-        #[link_name = "[method]screen.write-rect"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]screen.write-rect")]
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            link_name = "wasmicon_display_screen_write_rect"
+        )]
         pub fn screen_write_rect(
             this: u32,
             x: u32,
@@ -570,17 +617,29 @@ pub mod display {
         /// and opening it again.
         /// Returns `invalid-argument` if `colors` is not exactly 512 bytes long;
         /// nothing changes then.
-        #[link_name = "[method]screen.set-palette"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]screen.set-palette")]
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            link_name = "wasmicon_display_screen_set_palette"
+        )]
         pub fn screen_set_palette(this: u32, colors_ptr: *const u8, colors_len: u32) -> u32;
 
         /// Makes everything drawn so far visible.
         /// Call it after drawing: a backend with a frame buffer may show nothing until
         /// then. A backend that draws straight to the panel returns at once.
-        #[link_name = "[method]screen.present"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]screen.present")]
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            link_name = "wasmicon_display_screen_present"
+        )]
         pub fn screen_present(this: u32) -> u32;
 
         /// Releases a `screen` handle. Invalid handles are ignored (docs/abi-spec.md §5.2).
-        #[link_name = "[resource-drop]screen"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[resource-drop]screen")]
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            link_name = "wasmicon_display_screen_drop"
+        )]
         pub fn screen_drop(this: u32);
     }
 
@@ -619,14 +678,16 @@ pub mod touch {
         /// Opens the touch panel over display `index`.
         /// Returns `unsupported` if the board has no touch panel there, and `busy` if it
         /// is already open.
-        #[link_name = "[static]panel.open"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[static]panel.open")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_touch_panel_open")]
         pub fn panel_open(index: u32, out: *mut u32) -> u32;
 
         /// Reads the points touched now, at most `max-points` of them and at most 8.
         /// Each point is 4 bytes: x, then y, each a u16 high byte first, in pixels of the
         /// display after its configured rotation and scale. An empty list means no touch.
         /// Returns `invalid-argument` if `max-points` is 0.
-        #[link_name = "[method]panel.read"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[method]panel.read")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_touch_panel_read")]
         pub fn panel_read(
             this: u32,
             max_points: u32,
@@ -636,7 +697,8 @@ pub mod touch {
         ) -> u32;
 
         /// Releases a `panel` handle. Invalid handles are ignored (docs/abi-spec.md §5.2).
-        #[link_name = "[resource-drop]panel"]
+        #[cfg_attr(target_arch = "wasm32", link_name = "[resource-drop]panel")]
+        #[cfg_attr(not(target_arch = "wasm32"), link_name = "wasmicon_touch_panel_drop")]
         pub fn panel_drop(this: u32);
     }
 }

@@ -1,13 +1,16 @@
-//! A queue of whole lines for an output that must never wait
-//! (docs/decisions.md A-11, A-18, docs/TODO.md §5-11).
+//! A queue of whole lines and whole guest writes for an output that must
+//! never wait (docs/decisions.md A-11, A-18, docs/TODO.md §5-11).
 //!
-//! The USB console of a port takes lines from `Serial::write_line` and sends
-//! them when the host reads. It must not hold the firmware up when no host
-//! reads, so a line that does not fit is dropped whole and counted, and the
-//! count goes out as a line of its own once there is room. The end of the
-//! queue is kept for the firmware's lines, so a trap reason still fits after
-//! a guest has filled it with `log`. A line leaves the queue only once the
-//! host has taken all of it (`advance`), and `restart` sends the first line
+//! The USB console of a port takes lines from `Serial::write_line` and the
+//! guest's bytes from `Serial::write_console`, and sends them when the host
+//! reads. It must not hold the firmware up when no host reads, so an entry
+//! (a line, or one guest write) that does not fit is dropped whole and
+//! counted, and the count goes out as a line of its own once there is room.
+//! The end of the queue is kept for the firmware's lines, so a trap reason
+//! still fits after a guest has filled it. A firmware line after a guest
+//! write that left its line open starts with a line end of its own
+//! (docs/console-proposal.md §4). An entry leaves the queue only once the
+//! host has taken all of it (`advance`), and `restart` sends the first entry
 //! again from its start when a session ends in the middle of it.
 //!
 //! The queue knows nothing of the peripheral: a port copies packets out with
@@ -16,7 +19,7 @@
 //! simulated host.
 
 use crate::fmt::Buf;
-use crate::serial::{LINE_END, LineKind, write_parts};
+use crate::serial::{LINE_END, LineKind, LineStart};
 
 /// The default size of the queue. The guest log and the firmware lines are
 /// short; this holds the boot lines until a host opens the port. A port short
@@ -29,32 +32,35 @@ pub const FIRMWARE_RESERVE: usize = 256;
 
 /// The room a line of `kind` must leave free, or `None` for a line the USB
 /// console does not carry: the trace stays on UART0 (docs/TODO.md §5-11).
+/// A guest write leaves `FIRMWARE_RESERVE` free.
 #[must_use]
 pub fn reserve(kind: LineKind) -> Option<usize> {
     match kind {
         LineKind::Trace => None,
         LineKind::Firmware => Some(0),
-        LineKind::Log => Some(FIRMWARE_RESERVE),
     }
 }
 
-/// Length of a queued line, before its bytes.
+/// Length of a queued entry, before its bytes.
 const HEADER: usize = 2;
 
-/// The longest dropped count: "wasmicon: usb console dropped " (30 bytes),
-/// ten digits, " lines" (6) and the line end (2).
-const NOTE_MAX: usize = 48;
+/// The longest dropped count: a line end for a guest's open line (2),
+/// "wasmicon: usb console dropped " (30 bytes), ten digits, " writes" (7)
+/// and the line end (2).
+const NOTE_MAX: usize = 51;
 
-/// A ring of whole lines, each a little-endian `u16` length and the bytes,
-/// line end included.
+/// A ring of entries, each a little-endian `u16` length and the bytes: a
+/// line with its line end, or a guest write as it was written.
 pub struct LineQueue<const N: usize = QUEUE_LEN> {
     buf: [u8; N],
     head: usize,
     len: usize,
-    /// Bytes of the first line the host has taken.
+    /// Bytes of the first entry the host has taken.
     sent: usize,
-    /// Lines dropped since the last count went out.
+    /// Entries dropped since the last count went out.
     dropped: u32,
+    /// The last guest write queued did not end its line.
+    open: LineStart,
 }
 
 impl<const N: usize> LineQueue<N> {
@@ -75,6 +81,7 @@ impl<const N: usize> LineQueue<N> {
             len: 0,
             sent: 0,
             dropped: 0,
+            open: LineStart::new(),
         }
     }
 
@@ -91,19 +98,41 @@ impl<const N: usize> LineQueue<N> {
     /// Adds `parts` and a line end, leaving `reserve` bytes free, or counts the
     /// line as dropped. A count still waiting goes in first, and only with the
     /// line, so the count stands where the gap is and two counts never meet.
+    /// After a guest write that left its line open the line starts with a
+    /// line end of its own.
     pub fn push(&mut self, parts: &[&[u8]], reserve: usize) {
-        let line = parts.iter().map(|p| p.len()).sum::<usize>() + LINE_END.len();
+        let line = LINE_END.len() + parts.iter().map(|p| p.len()).sum::<usize>() + LINE_END.len();
+        if self.room_for(line, reserve) {
+            self.note_dropped(0);
+            let lead = self.open.firmware();
+            self.put_entry(&[&[lead], parts, &[LINE_END]]);
+        }
+    }
+
+    /// Adds one guest write as it is, leaving `FIRMWARE_RESERVE` bytes free,
+    /// or counts it as dropped. Empty `data` adds nothing.
+    pub fn push_guest(&mut self, data: &[u8]) {
+        if data.is_empty() || !self.room_for(data.len(), FIRMWARE_RESERVE) {
+            return;
+        }
+        self.note_dropped(0);
+        self.put_entry(&[&[data]]);
+        self.open.guest(data);
+    }
+
+    /// Whether an entry of at most `len` bytes and a count still waiting fit
+    /// with `reserve` bytes left over; counts the entry as dropped if not.
+    fn room_for(&mut self, len: usize, reserve: usize) -> bool {
         let note = if self.dropped > 0 {
             HEADER + NOTE_MAX
         } else {
             0
         };
-        if note + HEADER + line + reserve > self.free() {
+        if note + HEADER + len + reserve > self.free() || HEADER + len > N {
             self.dropped = self.dropped.saturating_add(1);
-            return;
+            return false;
         }
-        self.note_dropped(0);
-        self.put_line(line, parts);
+        true
     }
 
     /// Queues the count of dropped lines, if any and if it fits with `reserve`
@@ -116,18 +145,25 @@ impl<const N: usize> LineQueue<N> {
         let mut note = Buf::new(&mut raw);
         note.str("wasmicon: usb console dropped ");
         note.u32(self.dropped);
-        note.str(if self.dropped == 1 { " line" } else { " lines" });
-        let len = note.as_bytes().len() + LINE_END.len();
-        self.put_line(len, &[note.as_bytes()]);
+        note.str(if self.dropped == 1 {
+            " write"
+        } else {
+            " writes"
+        });
+        let lead = self.open.firmware();
+        self.put_entry(&[&[lead, note.as_bytes(), LINE_END]]);
         self.dropped = 0;
     }
 
-    /// Writes one line of `len` bytes (`parts` and the line end), which fits.
-    fn put_line(&mut self, len: usize, parts: &[&[u8]]) {
-        // A line that fits is shorter than the queue, and `new` holds the
+    /// Writes one entry, the concatenation of `groups`, which fits.
+    fn put_entry(&mut self, groups: &[&[&[u8]]]) {
+        let len: usize = groups.iter().flat_map(|g| g.iter()).map(|p| p.len()).sum();
+        // An entry that fits is shorter than the queue, and `new` holds the
         // queue to `u16::MAX` bytes, so `u16` holds it.
         self.put(&(len as u16).to_le_bytes());
-        write_parts(parts, |b| self.put(b));
+        for part in groups.iter().flat_map(|g| g.iter()) {
+            self.put(part);
+        }
     }
 
     fn put(&mut self, bytes: &[u8]) {
@@ -146,7 +182,7 @@ impl<const N: usize> LineQueue<N> {
         out[first..].copy_from_slice(&self.buf[..n - first]);
     }
 
-    /// Length of the first line, if any.
+    /// Length of the first entry, if any.
     fn first_len(&self) -> Option<usize> {
         if self.len == 0 {
             return None;
@@ -156,7 +192,7 @@ impl<const N: usize> LineQueue<N> {
         Some(usize::from(u16::from_le_bytes(raw)))
     }
 
-    /// Copies the next bytes of the first line the host has not taken into
+    /// Copies the next bytes of the first entry the host has not taken into
     /// `out`, as many as fit. Returns how many; 0 when the queue is empty.
     #[must_use]
     pub fn peek(&self, out: &mut [u8]) -> usize {
@@ -168,7 +204,7 @@ impl<const N: usize> LineQueue<N> {
         n
     }
 
-    /// The host took `n` more bytes of the first line; the line leaves the
+    /// The host took `n` more bytes of the first entry; the entry leaves the
     /// queue once all of it is taken.
     pub fn advance(&mut self, n: usize) {
         let Some(line) = self.first_len() else { return };
@@ -180,7 +216,7 @@ impl<const N: usize> LineQueue<N> {
         }
     }
 
-    /// Sends the first line again from its start.
+    /// Sends the first entry again from its start.
     pub fn restart(&mut self) {
         self.sent = 0;
     }

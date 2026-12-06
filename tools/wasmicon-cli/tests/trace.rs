@@ -119,7 +119,7 @@ impl Fixtures {
 }
 
 /// The same trace body as the script's self-test.
-const TRACE: &str = "> wasmicon:hal/log@0.1.0/log(2, \"blink start\")\n\
+const TRACE: &str = "> wasmicon:hal/console@0.1.0/write(\"[info] blink start\")\n\
                      <\n\
                      > wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)\n\
                      < 0 [1]\n";
@@ -163,7 +163,7 @@ fn nul_bytes_do_not_eat_lines() {
 
     let mut nul = Vec::new();
     nul.extend_from_slice(b"wasmicon esp32s3\r\n\0\0[wasm] blink start\r\n");
-    nul.extend_from_slice(b"> wasmicon:hal/log@0.1.0/log(2, \"blink start\")\r\n<\r\n");
+    nul.extend_from_slice(b"> wasmicon:hal/console@0.1.0/write(\"[info] blink start\")\r\n<\r\n");
     nul.extend_from_slice(b"\0> wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)\r\n");
     nul.extend_from_slice(b"< 0 [1]\r\n");
     let b = f.write("nul.log", &nul);
@@ -219,13 +219,15 @@ fn line_counts_exclude_banners() {
 /// A trace with one timing log per frame: `frames` gives each frame's
 /// milliseconds, and `last` is the final log text.
 fn timed(frames: &[u32], last: &str) -> Vec<u8> {
-    let mut t = String::from("> wasmicon:hal/log@0.1.0/log(2, \"start\")\n<\n");
+    let mut t = String::from("> wasmicon:hal/console@0.1.0/write(\"[info] start\")\n<\n");
     for ms in frames {
         t.push_str(&format!(
-            "> wasmicon:hal/log@0.1.0/log(2, \"frame ms={ms}\")\n<\n"
+            "> wasmicon:hal/console@0.1.0/write(\"[info] frame ms={ms}\")\n<\n"
         ));
     }
-    t.push_str(&format!("> wasmicon:hal/log@0.1.0/log(2, \"{last}\")\n<\n"));
+    t.push_str(&format!(
+        "> wasmicon:hal/console@0.1.0/write(\"[info] {last}\")\n<\n"
+    ));
     t.into_bytes()
 }
 
@@ -269,14 +271,14 @@ fn ignore_takes_a_call_and_its_result_together() {
     assert!(
         t.lines
             .iter()
-            .all(|l| !l.starts_with(b"> wasmicon:hal/log@0.1.0/log(2, \"frame"))
+            .all(|l| !l.starts_with(b"> wasmicon:hal/console@0.1.0/write(\"[info] frame"))
     );
     assert_eq!(t.lines.iter().filter(|l| l.as_slice() == b"<").count(), 2);
 
     // Naming a call drops its result line too, which has no name of its own.
     let mut t = trace::normalize(
         b"> wasmicon:hal/assets@0.1.0/[method]blob.read(1, 0, 4)\n< 0 [len=4 data=0x01020304]\n\
-          > wasmicon:hal/log@0.1.0/log(2, \"x\")\n<\n",
+          > wasmicon:hal/console@0.1.0/write(\"[info] x\")\n<\n",
     );
     assert_eq!(
         trace::drop_calls(&mut t, &["blob.read".to_string()]),
@@ -340,7 +342,10 @@ fn touch_reads_extracted_from_a_trace_replay_it_exactly() {
     let script = wasmicon_host::parse_touch_script(&text).expect("the demo's script parses");
 
     let first = run_touch_demo(&wasm, script.clone());
-    assert!(first.contains(r#"log(2, "touch-demo done")"#), "{first}");
+    assert!(
+        first.contains(r#"write("[info] touch-demo done\r\n")"#),
+        "{first}"
+    );
 
     let reads = trace::touch_reads(&trace::normalize(first.as_bytes())).expect("touch reads");
     // DONE ends the app on the last line of the script, so every line was read.
@@ -360,7 +365,7 @@ fn a_capture_with_dropped_lines_is_not_a_match() {
     // with it, they must not match even when the kept lines happen to.
     let b = f.write(
         "b.log",
-        b"> wasmicon:hal/log@0.1.0/log(2, \"blink start\")\r\n<\r\n! dropped 2\r\n",
+        b"> wasmicon:hal/console@0.1.0/write(\"[info] blink start\")\r\n<\r\n! dropped 2\r\n",
     );
     assert_agree(&a, &b, false, "dropped at the end");
 
@@ -413,7 +418,7 @@ fn replay_refuses_a_capture_with_dropped_lines() {
     let f = Fixtures::new("replay-dropped");
     let log = f.write(
         "late.log",
-        b"> wasmicon:hal/log@0.1.0/log(2, \"x\")\r\n<\r\n! dropped 40\r\n",
+        b"> wasmicon:hal/console@0.1.0/write(\"[info] x\")\r\n<\r\n! dropped 40\r\n",
     );
     for uart in [false, true] {
         let e = trace::replay(&trace::ReplayOptions {
@@ -451,7 +456,10 @@ fn run_uart_loopback(wasm: &[u8], replay: Option<Vec<wasmicon_host::hal::UartRep
 fn uart_reads_extracted_from_a_trace_replay_it_exactly() {
     let wasm = build("uart-loopback-rs");
     let first = run_uart_loopback(&wasm, None);
-    assert!(first.contains(r#"log(2, "uart-loopback done")"#), "{first}");
+    assert!(
+        first.contains(r#"write("[info] uart-loopback done\r\n")"#),
+        "{first}"
+    );
 
     let reads = trace::uart_reads(&trace::normalize(first.as_bytes())).expect("uart reads");
     assert!(

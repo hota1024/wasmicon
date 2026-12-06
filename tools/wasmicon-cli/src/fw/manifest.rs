@@ -71,7 +71,7 @@ impl Facts {
             (i.i2c, "i2c"),
             (i.spi, "spi"),
             (i.time, "time"),
-            (i.log, "log"),
+            (i.console, "console"),
             (i.board, "board"),
             (i.assets, "assets"),
             (i.uart, "uart"),
