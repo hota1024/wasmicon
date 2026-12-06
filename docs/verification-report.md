@@ -3753,6 +3753,8 @@ What this does not say:
 - The S3 and the C5 with an external sender, and under polling.
 - Why the uncached-write build of `consume` read stale bytes early in some runs, and so how best to
   remove the descriptor race on the P4 (descriptors on their own cache lines, or uncached ones).
+  Answered in §79: the stale bytes came from the sender's first seconds, and the old firmware
+  shows them too.
 
 ## 78. The notrace firmware default on hardware (2026-12-05)
 
@@ -3813,3 +3815,75 @@ The Pico 2 W:
 What this does not say:
 
 - A speed comparison of the trace and notrace builds.
+
+## 79. The port's own receive ring on the ESP32-P4 (2026-12-06)
+
+Question: with `ports/esp-common/uart1.rs` on its own ring (`RxRing`) instead of esp-hal 1.2.2's
+`DmaRxStreamBuf`, does the P4 read a continuous stream with no stall and no wrong byte? And where
+did the stale bytes of §77's uncached-write build come from?
+
+The change:
+- The ring is the port's own `DmaRxBuffer`.
+- The CPU reaches its descriptors and data only through the P4's uncached alias (address +
+  0x4000_0000; `Chip::UNCACHED`, 0 on the S3 and C5), with volatile accesses.
+- It writes only the words it changes: an empty descriptor's flags and `next`, then the `next` of
+  the descriptor before it.
+- The only write-back is the one at boot, after the ring is zeroed. No cache line of the ring is
+  dirty after that, so no write-back can undo a descriptor the DMA closed (§77 result 4).
+
+Setup:
+
+- **Board:** the Tab5's ESP32-P4, its USB-Serial-JTAG on the Mac, no probe attached.
+- **Wiring:** a CP2102N's TX on M5-Bus pin 15 (GPIO7, the guest UART's RX); the GPIO6-GPIO7 jumper
+  off.
+- **Firmware:** the default (`notrace`) build of `ports/esp32p4` with this change. A throwaway build
+  also waited 20 us before handing each descriptor back and 20 us after, to widen the window.
+- **App:** the throwaway guest of §77. It reads 32 bytes at a time at 921600 baud and checks the
+  `i % 251` sequence; a `break` is a read whose bytes do not follow on, or that skips inside.
+- **Sender:** pyserial at 921600 on the Mac, writing the sequence without a pause.
+
+Results:
+
+1. **The stale bytes came from the sender's first seconds.** In §77 the board started 8 s after
+   the sender, as it did in the first runs here:
+
+   | Firmware | Runs | Runs with breaks |
+   |---|---|---|
+   | this change, default | 10 × 60 s | 2 |
+   | this change, widened | 5 × 60 s | 3 |
+   | `DmaRxStreamBuf` (the default build of `feat/notrace-default`) | 6 × 20 s | 1 (313 breaks) |
+
+   - **Same pattern on every firmware:** the breaks started within the first 25 ms, came every 10
+     to 15 ms, and stopped within about 10 s.
+   - **Not in the ring:** a throwaway build checked, in the firmware, that each descriptor's first
+     byte follows the previous descriptor's last. In a run where the guest counted 97 breaks, the
+     firmware found none, and the guest counted no byte lost between its reads: the jumps lay
+     inside the stream as it arrived.
+   - **Gone when the sender has warmed up:** with the board started 20 s after the sender, no run
+     of any build had a break (8 × 20 s default, 6 × 20 s widened, and the runs of result 2).
+
+   So §77's "the uncached-write build read wrong bytes early" was this, not that build.
+
+2. **No stall and no break with the stream warmed up** (20 s before the board starts):
+
+   | Firmware | Runs | Breaks | `io` after the first 2 ms |
+   |---|---|---|---|
+   | this change, default | 10 × 60 s | 0 | 0 |
+   | this change, widened | 5 × 60 s | 0 | 0 |
+
+   - **The `io` in the first 2 ms:** each run had 0 to 2, from the stream that was already running
+     when the guest opened the port, as in §77. The stall watchdog never fired after that.
+   - **For comparison:** §77's build that widened esp-hal's window stalled 88 to 91 times a minute.
+     Its widening was not the same as this one: that build read every descriptor uncached before
+     each write-back, while this one only waits.
+   - **Short runs:** six runs read 18 to 21% fewer bytes. In each, the guest saw no byte for its
+     first 10 to 13 s and then the full rate, and the sender wrote 7.6 to 7.7 MB in its 92 s
+     against 8.3 to 8.5 MB in the other runs. The sender paused; there was no `io` and no break.
+
+What this does not say:
+
+- The S3 and C5 on this ring: built and linted, not run (both were off USB). Their path is the same
+  code with `Chip::UNCACHED` 0.
+- `apps/uart-loopback-rs` on the P4 with this change (the jumper was off), a trace build, and
+  probe-rs polling.
+- Why the CP2102N's stream jumps in its first seconds.

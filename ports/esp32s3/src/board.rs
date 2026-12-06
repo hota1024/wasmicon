@@ -41,6 +41,7 @@
 
 use core::mem::MaybeUninit;
 
+use esp_hal::dma::{BurstConfig, DmaDescriptor, Preparation};
 use esp_hal::gpio::AnyPin;
 use esp_hal::i2c::master::{Config as HalI2cConfig, Error as HalI2cError, I2c, SoftwareTimeout};
 use esp_hal::peripherals::{DMA, GPIO, I2C0, IO_MUX, SPI2};
@@ -304,6 +305,9 @@ impl<S: Serial> EspBoard<S> {
 pub struct UartChip;
 
 impl crate::uart1::Chip for UartChip {
+    // Internal RAM is not cached on this chip.
+    const UNCACHED: usize = 0;
+
     // The watchdog is for the P4 (docs/verification-report.md §72).
     const WATCH_STALL: bool = false;
 
@@ -321,6 +325,16 @@ impl crate::uart1::Chip for UartChip {
 
     fn writeback(_addr: usize, _len: usize) {
         // Internal RAM is not cached on this chip.
+    }
+
+    fn preparation(start: *mut DmaDescriptor) -> Preparation {
+        Preparation {
+            start,
+            accesses_psram: false,
+            burst_transfer: BurstConfig::default(),
+            check_owner: None,
+            auto_write_back: true,
+        }
     }
 }
 

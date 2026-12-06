@@ -833,14 +833,16 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     The external stream (docs/verification-report.md §77) found that esp-hal 1.2.2's `peek`
     ignores the read offset in the ring's last descriptor. The port now consumes whole
     descriptors into a stage, and the loopback app reads across the ring's end. Left from §77:
-    - on the P4, the descriptor race behind the stall watchdog. §77 showed it happens (a build that
-      widens the window stalls about 90 times a minute) and that the default builds hardly hit it
-      (no stall in ten 60 s runs). esp-hal's main branch has the same `consume`. Writing the edited
-      fields uncached ended the stalls but read stale bytes early in some runs, so a fix needs
-      more work (descriptors on their own cache lines, or in uncached memory)
+    - Done: the descriptor race behind the P4's stall watchdog is fixed by the port's own
+      ring, which reaches descriptors and data only through the uncached alias
+      (docs/verification-report.md §79). The stale bytes §77 put on the uncached build came
+      from the sender's first seconds, not the firmware (§79)
+    - the S3 and C5 on the port's own ring (`RxRing`): built and linted, not yet run on a board
+      (both were off USB on 2026-12-06); repeat the §76 loopback there
     - the S3 and C5 with an external sender (the RP2350 read the Debug Probe's 86.5 KB/s with no
       break, through core halts too, §77)
-    - moving to an esp-hal release with the `peek` fix, which would let the stage go.
+    - the stage in `uart1.rs` stays with the port's own ring: a read of fewer bytes than a
+      descriptor holds keeps the rest there.
     The 9-10 KB/s under probe polling was the trace waiting for RTT room, not the DMA (§77 result
     5). The stall is false sharing of descriptors (confirmed in §77, first seen in §72). esp-hal's
     `DmaRxStreamBufView::consume` invalidates the whole descriptor array, edits the descriptor it
