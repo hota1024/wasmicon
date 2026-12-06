@@ -328,18 +328,23 @@ pub fn run(opts: &Options) -> Result<bool> {
     let common = facts.failures() + missing;
     let mut all_ok = common == 0;
     for board in boards {
+        // With a `[firmware]` pin, the pinned build's limits (docs/firmware-manager.md §7).
+        let (judged, _, note) = crate::fw::judged_profile(opts.manifest.as_ref(), board)?;
         let provided = provided_roles(board, opts.manifest.as_ref());
         let tables = Tables::of(opts.manifest.as_ref(), board);
-        let mut v = judge(&wasm, board, &facts, declared, &provided, tables);
+        let mut v = judge(&wasm, judged, &facts, declared, &provided, tables);
         if opts.manifest.as_ref().is_some_and(|m| m.jit) && v.validate.is_ok() {
             v.jit = Some(
-                instantiate_tier(&wasm, board, true)
+                instantiate_tier(&wasm, judged, true)
                     .map(|n| n.unwrap_or(0))
                     .map_err(|(_, e)| e),
             );
         }
         println!();
-        let fit_fails = print_verdict(&v, &facts, common, board, declared, &assets);
+        if let Some(n) = note {
+            println!("{}: {n}", board.name);
+        }
+        let fit_fails = print_verdict(&v, &facts, common, judged, declared, &assets);
         all_ok &= v.is_ok() && fit_fails == 0;
     }
     Ok(all_ok)

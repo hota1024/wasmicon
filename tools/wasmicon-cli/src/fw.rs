@@ -596,3 +596,85 @@ pub fn flash(opts: &Flash) -> Result<bool> {
     }
     Ok(ok)
 }
+
+/// The profile `check` and `deploy` judge an app against on `board`.
+///
+/// With a `[firmware]` pin whose manifest is installed, the pinned build's
+/// own limits (`Config`, arena, scratch) replace the CLI's constants, and
+/// its facts come along for the format checks (docs/firmware-manager.md §7).
+/// Otherwise the constants, as before; the note says which was used when a
+/// pin exists.
+///
+/// # Errors
+/// When the installed manifest cannot be read, or the pinned build speaks
+/// another ABI than this CLI.
+pub fn judged_profile(
+    project: Option<&crate::manifest::Manifest>,
+    board: &'static Profile,
+) -> Result<(&'static Profile, Option<manifest::Facts>, Option<String>)> {
+    let Some(id) = project.and_then(|m| m.pinned_build(board)) else {
+        return Ok((board, None, None));
+    };
+    let version = id.split('/').next().unwrap_or_default();
+    let Some(build) = store::manifest(version)?.and_then(|m| m.find(&id).cloned()) else {
+        return Ok((
+            board,
+            None,
+            Some(format!(
+                "the pinned {id} is not installed; judged against this wasmicon's built-in \
+                 {} profile (wasmicon fw install {version} --board {})",
+                board.name, board.name
+            )),
+        ));
+    };
+    let f = build.facts;
+    if f.abi != wasmicon_core::generated::PACKAGE {
+        bail!(
+            "the pinned {id} implements {}, but this wasmicon writes apps for {}",
+            f.abi,
+            wasmicon_core::generated::PACKAGE
+        );
+    }
+    let to_usize = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    let mut p = *board;
+    p.config.max_memory_pages = f.max_memory_pages;
+    p.config.max_value_stack = to_usize(f.max_value_stack);
+    p.config.max_control_depth = to_usize(f.max_control_depth);
+    p.config.max_locals = to_usize(f.max_locals);
+    p.config.max_table_elems = f.max_table_elems;
+    p.config.max_call_depth = to_usize(f.max_call_depth);
+    p.config.operand_stack_slots = to_usize(f.operand_stack_slots);
+    p.arena = to_usize(f.arena);
+    p.scratch = to_usize(f.scratch);
+    // One profile per board and command run; the CLI exits soon after.
+    let p: &'static Profile = Box::leak(Box::new(p));
+    Ok((
+        p,
+        Some(f),
+        Some(format!("judged against {id} (its installed manifest)")),
+    ))
+}
+
+/// Refuses a deploy whose config slot or app slot is newer than the pinned
+/// build reads: it would refuse the table, roles included
+/// (docs/firmware-manager.md §7).
+///
+/// # Errors
+/// When a format is newer than the build's.
+pub fn check_formats(f: &manifest::Facts, roles_version: u16) -> Result<()> {
+    if u32::from(roles_version) > f.roles_format {
+        bail!(
+            "this deploy writes config slot format {roles_version}, but the pinned build reads \
+             up to {}; use a newer release or drop what needs the newer format",
+            f.roles_format
+        );
+    }
+    if u32::from(wasmicon_port::slot::FORMAT_VERSION) > f.slot_format {
+        bail!(
+            "this wasmicon writes app slot format {}, but the pinned build reads {}",
+            wasmicon_port::slot::FORMAT_VERSION,
+            f.slot_format
+        );
+    }
+    Ok(())
+}

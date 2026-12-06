@@ -2284,6 +2284,18 @@ this manager (the owner, 2026-11-30; §4).
       of text each; the feature stays for local builds only), so releases split by trace
       alone. -> **Decided:** (a), as the owner described it
 
+- [ ] **§8-12 Pico release files: ELF only, or UF2 too?** Every release file is an ELF
+      (an adopted default, 2026-11-30): `picotool load` takes an ELF and keeps the binary
+      info `fw current` reads, and the CI runner has no picotool to make a UF2. A UF2
+      would let a Pico be flashed by dropping the file on its BOOTSEL drive, with no
+      tool; it needs a converter in the release job (picotool, or the CLI's own UF2
+      writer, `pack::uf2`)
+- [ ] **§8-13 Should a hand build name itself apart from the release?** A firmware built
+      from the source tree without `WASMICON_BUILD` names itself by the package version,
+      the release's own name, so a `[firmware]` pin on 0.1.0 accepts it. Naming it
+      `0.1.0+dev` would close that, but the RTT capture relies on the shared name to find
+      the installed release's ELF for a hand build (`monitor::board_elf`), which would
+      then need `--elf`. Left as it is until the owner decides
 ### Implementation (no stage has started)
 
 - [x] (1) Checks that need no decision (2026-11-30): a firmware that reaches the app slot
@@ -2309,8 +2321,6 @@ this manager (the owner, 2026-11-30; §4).
           against a stand-in release and real release files; **not run on a board,
           and no download from GitHub yet** (no release exists)
     - [ ] `fw list --remote` (the releases on GitHub)
-    - [ ] Wait for stage (4): `fw flash` without a build (the project's pin) and `fw
-          install` without a version; today both need them named
     - [x] The build name and ID embedded at build time (docs/firmware-manager.md §4):
           `picotool info` reads them from the rp2040 and rp2350 ELFs, and they sit in
           the app descriptor of the esp32s3 and esp32c5 images. Not run on a board
@@ -2348,5 +2358,23 @@ this manager (the owner, 2026-11-30; §4).
       §7); the `[firmware]` pin (§8-2, §8-5); the warning on flashing an older build over a
       newer config slot; `deploy` stops before writing a `[runtime] jit` app to a build
       without the JIT, instead of the `--monitor` check (docs/firmware-manager.md §6)
+    - [x] (2026-11-30) `[firmware] version` / `variant` in `wasmicon.toml` (releases only;
+          the JIT from `[runtime] jit`). With the pinned build's manifest installed,
+          `check` and `deploy` judge against its `Config`, arena and scratch, refuse its
+          ABI if it differs, and `deploy` refuses a config slot or app slot format newer
+          than it reads; without it they use the built-in profile and say so
+    - [x] `deploy` reads the board's build only for a pinned or JIT project (others make
+          exactly the calls of before) and stops before writing on a build other than the
+          pin, an unreadable board with a pin, or a build without the JIT for a JIT app;
+          an unreadable board without a pin keeps the note and the `--monitor` check.
+          `fw install` without a version and `fw flash` without a build take the pin;
+          the pinned variant defaults to `notrace`, as `fw install` does (A-20). With
+          the RTT capture, the read keeps the ESP chip halted as the capture's own read
+          does, and a stop restarts it. **Not run on a board**: the read before the
+          write (an extra espflash connect, which resets or halts the chip; `picotool
+          info -f`, which reboots a running rp2350 firmware into BOOTSEL and back) has
+          not been tried
+    - [ ] The warning when `fw flash` puts a build over a config slot newer than it reads:
+          needs a read of the config slot header through the flasher, not written yet
 - [ ] (5) Backends as Cargo features with `display_drivers` derived from them; `fw build`
       (§8-9, §8-10)

@@ -933,3 +933,109 @@ fn a_uart_app_without_the_table_is_not_flashed() {
         "{msg}"
     );
 }
+
+#[test]
+fn only_a_pinned_or_jit_project_reads_the_board() {
+    let dir = tmp("expect");
+    let app = dir.join("blink.wasm");
+    std::fs::write(&app, build("blink-rs")).expect("cannot write");
+    for (toml, pin, jit) in [
+        ("version = 1\n", None, false),
+        ("version = 1\n[runtime]\njit = true\n", None, true),
+        (
+            "version = 1\n[firmware]\nversion = \"0.3.1\"\n",
+            Some("0.3.1/rp2350/notrace"),
+            false,
+        ),
+    ] {
+        let manifest = dir.join("wasmicon.toml");
+        std::fs::write(&manifest, toml).expect("cannot write");
+        let mut o = opts(app.clone(), Some("rp2350"));
+        o.manifest = Some(manifest::load(&manifest).expect("loads"));
+        let plan = prepared(&o);
+        assert_eq!(plan.expect.pin.as_deref(), pin, "{toml}");
+        assert_eq!(plan.expect.jit, jit, "{toml}");
+        assert_eq!(plan.expect.reads_board(), pin.is_some() || jit, "{toml}");
+    }
+    // No manifest: as before, no read.
+    assert!(!prepared(&opts(app, Some("rp2350"))).expect.reads_board());
+}
+
+#[test]
+fn the_gate_stops_on_the_wrong_build_and_only_then() {
+    use deploy::{Expect, Gate, gate};
+    use wasmicon_cli::fw::current::BoardBuild::{Build, Predates, Unreadable};
+    let pinned = Expect {
+        pin: Some("0.3.1/rp2350/trace+jit".to_string()),
+        jit: true,
+    };
+    let jit = Expect {
+        pin: None,
+        jit: true,
+    };
+    let stops = |e: &Expect, b, want: &str| match gate(e, &b, "rp2350") {
+        Gate::Stop(why) => assert!(why.contains(want), "{why}"),
+        Gate::Go(_) => panic!("{b:?} should stop"),
+    };
+    // A pin: exactly the pinned build, read.
+    assert_eq!(
+        gate(
+            &pinned,
+            &Build("0.3.1/rp2350/trace+jit".to_string()),
+            "rp2350"
+        ),
+        Gate::Go(None)
+    );
+    stops(
+        &pinned,
+        Build("0.3.1/rp2350/trace".to_string()),
+        "wasmicon fw flash 0.3.1/rp2350/trace+jit",
+    );
+    stops(
+        &pinned,
+        Build("0.3.0/rp2350/trace+jit".to_string()),
+        "pins 0.3.1",
+    );
+    stops(
+        &pinned,
+        Predates("0.1.0/wasmicon-rp2350".to_string()),
+        "before build IDs",
+    );
+    stops(
+        &pinned,
+        Unreadable("no board".to_string()),
+        "cannot be checked",
+    );
+    // The JIT without a pin: any build with it; a firmware that cannot be
+    // read keeps the note and the `--monitor` check of before.
+    assert_eq!(
+        gate(
+            &jit,
+            &Build("0.4.0/rp2350/notrace+jit".to_string()),
+            "rp2350"
+        ),
+        Gate::Go(None)
+    );
+    stops(
+        &jit,
+        Build("0.4.0/rp2350/trace".to_string()),
+        "--variant trace+jit",
+    );
+    assert!(matches!(
+        gate(&jit, &Predates("x".to_string()), "rp2350"),
+        Gate::Go(Some(_))
+    ));
+    assert!(matches!(
+        gate(&jit, &Unreadable("x".to_string()), "rp2350"),
+        Gate::Go(Some(_))
+    ));
+    // Neither: nothing to check.
+    let none = Expect {
+        pin: None,
+        jit: false,
+    };
+    assert_eq!(
+        gate(&none, &Unreadable("x".to_string()), "rp2350"),
+        Gate::Go(None)
+    );
+}

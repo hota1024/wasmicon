@@ -475,3 +475,110 @@ fn the_board_s_build_is_read_from_picotool_info() {
     );
     assert!(current::parse_picotool_info("Program Information\n none\n").is_err());
 }
+
+/// `(module (memory (export "memory") 1) (func (export "run")))`: one page
+/// of linear memory.
+const ONE_PAGE: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02,
+    0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x10, 0x02, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00,
+    0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
+];
+
+#[test]
+fn check_judges_a_pinned_project_by_its_build_s_manifest() {
+    let dir = tmp("pinned-check");
+    let home = dir.join("home");
+    // An installed 0.3.1 whose rp2350 build has a 4 KiB arena, too small
+    // for one page of linear memory, unlike the built-in profile.
+    let store = home.join("firmware/0.3.1");
+    std::fs::create_dir_all(&store).expect("creates");
+    let e = entry("0.3.1", &profile::RP2350, Variant::ALL[2]);
+    std::fs::write(
+        store.join("e.toml"),
+        toml::to_string(&e).expect("serializes"),
+    )
+    .expect("writes");
+    let mut m = manifest::write(&store, "0.3.1").expect("writes");
+    m.builds[0].facts.arena = 4096;
+    std::fs::write(
+        store.join("manifest.toml"),
+        toml::to_string(&m).expect("serializes"),
+    )
+    .expect("writes");
+
+    let project = dir.join("app");
+    std::fs::create_dir_all(&project).expect("creates");
+    std::fs::write(project.join("app.wasm"), ONE_PAGE).expect("writes");
+    let run = |toml: &str| {
+        std::fs::write(project.join("wasmicon.toml"), toml).expect("writes");
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_wasmicon"))
+            .args(["check", "app.wasm", "--board", "rp2350"])
+            .current_dir(&project)
+            .env("WASMICON_HOME", &home)
+            .output()
+            .expect("runs");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    let (ok, out) = run("version = 1\n");
+    assert!(ok, "the built-in profile fits it: {out}");
+    let (ok, out) = run("version = 1\n[firmware]\nversion = \"0.3.1\"\n");
+    assert!(!ok, "the pinned build's arena does not: {out}");
+    assert!(out.contains("judged against 0.3.1/rp2350/notrace"), "{out}");
+    let (ok, out) = run("version = 1\n[firmware]\nversion = \"0.4.0\"\n");
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("0.4.0/rp2350/notrace is not installed"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_build_that_reads_an_older_config_format_is_refused() {
+    let dir = tmp("formats");
+    let e = entry("0.3.1", &profile::RP2350, Variant::ALL[0]);
+    std::fs::write(dir.join("e.toml"), toml::to_string(&e).expect("ser")).expect("writes");
+    let mut f = manifest::write(&dir, "0.3.1").expect("writes").builds[0]
+        .facts
+        .clone();
+    assert!(fw::check_formats(&f, 6).is_ok());
+    f.roles_format = 4;
+    let e = fw::check_formats(&f, 6).expect_err("format 6 over a build that reads 4");
+    assert!(format!("{e:#}").contains("reads up to 4"), "{e:#}");
+    assert!(fw::check_formats(&f, 3).is_ok());
+}
+
+#[test]
+fn install_without_a_version_takes_the_pin() {
+    let source = fake_release(
+        "pin-install",
+        "0.3.1",
+        &[
+            (&profile::RP2350, Variant::ALL[1]),
+            (&profile::RP2350, Variant::ALL[3]),
+        ],
+    );
+    let home = source.parent().expect("parent").join("home");
+    std::fs::create_dir_all(&home).expect("creates");
+    std::fs::write(
+        home.join("wasmicon.toml"),
+        "version = 1\n[defaults]\nboard = \"rp2350\"\n[firmware]\nversion = \"0.3.1\"\n\
+         [runtime]\njit = true\n",
+    )
+    .expect("writes");
+    let (ok, out) = wasmicon(&home, &source, &["fw", "install"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("installed 0.3.1/rp2350/notrace+jit"), "{out}");
+    assert!(
+        out.contains("wasmicon fw flash 0.3.1/rp2350/notrace+jit"),
+        "{out}"
+    );
+
+    // Without a pin, `fw flash` needs the build named.
+    std::fs::write(home.join("wasmicon.toml"), "version = 1\n").expect("writes");
+    let (ok, out) = wasmicon(&home, &source, &["fw", "flash"]);
+    assert!(!ok && out.contains("needs a build ID"), "{out}");
+}

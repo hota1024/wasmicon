@@ -34,9 +34,10 @@ Commands:
     trace diff <a> <b>       compare the traces in two serial captures
     trace replay <log>       extract the I2C responses (or the touch / UART reads) from a hardware trace
     doctor                   report which tools are installed
-    fw install <ver>         download a release's firmware for a board (see below)
+    fw install [<ver>]       download a release's firmware for a board (default: [firmware])
     fw list                  the firmware builds installed on this machine
-    fw flash <build>         flash an installed build (the only command that writes firmware)
+    fw flash [<build>]       flash an installed build (default: the [firmware] pin's); the only
+                             command that writes firmware
     fw current               read the build on the board, with no firmware running
     fw release-build <ver>   build a release's firmware files, from a source tree (CI)
     fw manifest <dir> <ver>  write manifest.toml for the files fw release-build left (CI)
@@ -86,7 +87,8 @@ Options for fw install:
                              deploy --monitor and monitor --board need a trace one)
 
 Options for fw flash and fw current:
-    --board <name>           (fw current) the board (default: [defaults] board in wasmicon.toml)
+    --board <name>           the board (default: [defaults] board in wasmicon.toml); fw flash
+                             uses it only without a build, to take the [firmware] pin's
     --port <dev>             serial port of an espflash board
     --ser <serial>           USB serial number of a Pico
 
@@ -869,22 +871,36 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                     other => bail!("unexpected argument `{other}`"),
                 }
             }
-            let version = version.context("fw install needs the version")?;
-            // Read only for what the flags leave open, as in `pack`; `all`
+            // Read only for what the arguments leave open, as in `pack`; `all`
             // still names the default variant to flash, which follows
-            // `[runtime] jit`.
-            let project = if board.is_none() || variant.as_deref().is_none_or(|v| v == "all") {
+            // `[runtime] jit` and the pin.
+            let project = if version.is_none()
+                || board.is_none()
+                || variant.as_deref().is_none_or(|v| v == "all")
+            {
                 find_manifest()?
             } else {
                 None
             };
+            // Without a version, the project's `[firmware]` pin.
+            let pin = project.as_ref().and_then(|m| m.firmware.clone());
+            let version = version
+                .or_else(|| pin.as_ref().map(|f| f.version.clone()))
+                .context("fw install needs the version, or a [firmware] pin in wasmicon.toml")?;
             let board = board
                 .or_else(|| project.as_ref().and_then(|m| m.default_board.clone()))
                 .context("no board: pass --board or set [defaults] board in wasmicon.toml")?;
             let p = pack::resolve_board(&board)?;
-            // A `[runtime] jit` project needs the `+jit` build (docs/TODO.md §8-11).
-            let default =
-                wasmicon_cli::fw::Variant::default_for(project.as_ref().is_some_and(|m| m.jit));
+            // A `[runtime] jit` project needs the `+jit` build (docs/TODO.md §8-11);
+            // a `[firmware]` pin names its variant, else the default (docs/decisions.md A-20).
+            let jit = project.as_ref().is_some_and(|m| m.jit);
+            let default = match &pin {
+                Some(f) => wasmicon_cli::fw::Variant {
+                    trace: f.trace,
+                    jit,
+                },
+                None => wasmicon_cli::fw::Variant::default_for(jit),
+            };
             let variants: Vec<wasmicon_cli::fw::Variant> = match variant.as_deref() {
                 Some("all") => wasmicon_cli::fw::Variant::ALL.to_vec(),
                 Some(v) => vec![wasmicon_cli::fw::Variant::parse(v)?],
@@ -952,7 +968,8 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                     .and_then(|m| m.default_board)
                     .context("no board: pass --board or set [defaults] board in wasmicon.toml")?,
             };
-            let id = wasmicon_cli::fw::current::read(&wasmicon_cli::fw::current::Current {
+            use wasmicon_cli::fw::current;
+            let id = current::read(&current::Current {
                 board: pack::resolve_board(&board)?,
                 port,
                 ser,
@@ -992,10 +1009,12 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
         }
         "flash" => {
             let mut id = None;
+            let mut board = None;
             let mut port = None;
             let mut ser = None;
             while let Some(a) = args.next() {
                 match a.as_str() {
+                    "--board" => board = Some(args.next().context("--board needs a value")?),
                     "--port" => {
                         port = Some(PathBuf::from(args.next().context("--port needs a value")?));
                     }
@@ -1007,11 +1026,24 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                     other => bail!("unexpected argument `{other}`"),
                 }
             }
-            wasmicon_cli::fw::flash(&wasmicon_cli::fw::Flash {
-                id: id.context("fw flash needs a build ID, as `fw list` prints it")?,
-                port,
-                ser,
-            })
+            // Without a build, the one the project's `[firmware]` pin names
+            // on its board (docs/firmware-manager.md §5).
+            let id = match id {
+                Some(id) => id,
+                None => {
+                    let project = find_manifest()?.filter(|m| m.firmware.is_some()).context(
+                        "fw flash needs a build ID (as `fw list` prints it), or a [firmware] \
+                         pin in wasmicon.toml",
+                    )?;
+                    let board = board.or_else(|| project.default_board.clone()).context(
+                        "no board: pass --board or set [defaults] board in wasmicon.toml",
+                    )?;
+                    project.pinned_build(pack::resolve_board(&board)?).context(
+                        "fw flash needs a build ID, or a [firmware] pin in wasmicon.toml",
+                    )?
+                }
+            };
+            wasmicon_cli::fw::flash(&wasmicon_cli::fw::Flash { id, port, ser })
         }
         "release-build" => {
             let mut version = None;

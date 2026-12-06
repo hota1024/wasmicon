@@ -1055,7 +1055,7 @@ fn espflash_reset_status(chip: &str, port: &Path) -> std::io::Result<std::proces
 }
 
 /// `espflash_reset_status`, reduced to whether the board was reset.
-fn espflash_reset(chip: &str, port: &Path) -> bool {
+pub(crate) fn espflash_reset(chip: &str, port: &Path) -> bool {
     espflash_reset_status(chip, port).is_ok_and(|s| s.success())
 }
 
