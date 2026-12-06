@@ -88,6 +88,8 @@ apps/                 Guests (separate workspace). Rust and AS versions of blink
                       the host mock loops it back)
                       uart-hello-rs sends hello, world once on wasmicon:hal/uart index 1 (to a USB-serial
                       adapter's RX on the board's TX pin, 115200 baud)
+                      hello-rs writes hello, world to the board's own USB console (wasmicon:hal/console):
+                      deploy it and read it with wasmicon monitor --console; no adapter, no wiring
                       console-echo-rs reads lines from the board's own USB console (wasmicon:hal/console)
                       and writes each back; talk to it with wasmicon monitor --console
 verify/               Verification tools: differential test against wasmtime, trace diff

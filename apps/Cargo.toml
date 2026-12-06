@@ -4,7 +4,7 @@
 # directory: build apps from `apps/`.
 [workspace]
 resolver = "3"
-members = ["blink-rs", "sensor-display-rs", "lcd-demo-rs", "display-demo-rs", "touch-demo-rs", "life-rs", "bench-rs", "rgb-led-rs", "assets-rs", "uart-loopback-rs", "uart-hello-rs", "console-echo-rs", "../bindings/rust"]
+members = ["blink-rs", "sensor-display-rs", "lcd-demo-rs", "display-demo-rs", "touch-demo-rs", "life-rs", "bench-rs", "rgb-led-rs", "assets-rs", "uart-loopback-rs", "uart-hello-rs", "console-echo-rs", "hello-rs", "../bindings/rust"]
 
 [workspace.package]
 version = "0.1.0"

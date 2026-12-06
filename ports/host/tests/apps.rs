@@ -1048,3 +1048,24 @@ fn uart_hello_rs_sends_hello_world() {
     );
     assert_eq!(trace, want);
 }
+
+/// `hello-rs` makes exactly one host call: `hello, world` and a line end on
+/// the console, as the README's first example promises.
+#[test]
+fn hello_rs_says_hello_on_the_console() {
+    let wasm = build_rust_app("hello-rs");
+    let opts = wasmicon_host::Options {
+        trace: true,
+        console_echo: wasmicon_host::hal::ConsoleEcho::Quiet,
+        ..Default::default()
+    };
+    let out = match wasmicon_host::run_wasm_opts(&wasm, opts) {
+        Ok(out) => out,
+        Err(e) => panic!("hello-rs failed: {} [{}]", e.reason(), e.kind().name()),
+    };
+    assert_eq!(out.console, b"hello, world\r\n");
+    assert_eq!(
+        out.trace,
+        "> wasmicon:hal/console@0.1.0/write(\"hello, world\\r\\n\")\n<\n"
+    );
+}
