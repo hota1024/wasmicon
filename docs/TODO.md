@@ -402,7 +402,17 @@ board on 2026-11-16 (docs/verification-report.md §41).
   frame times equal the Freenove board's within 0.05 ms per 35-frame window
 - [ ] **(4) `espflash reset` over the native USB leaves the chip in download mode**
   (`rst:0x15 (USB_UART_CHIP_RESET),boot:0x0`), 2 of 2 tries; the RST button boots it. So a
-  run needs one RST press after `deploy --no-run`. Cause not looked at
+  run needs one RST press after `deploy --no-run`. **Not reproduced on 2026-11-30**
+  (docs/verification-report.md §79): with the owner watching the panel, `espflash reset`
+  with `--before usb-reset` and with `--before default-reset` both restarted the app, and
+  `deploy` (no `--no-run`) started display-demo-rs without a button. Opening and closing
+  the port does nothing. What did go wrong that day: an `espflash` stopped by a signal
+  can stay inside the USB driver (state `U` or `E`) holding the port, and every later
+  `espflash` then hangs on connect until the cable is replugged. Never stop `espflash`
+  with a signal on this board. Four earlier readings of "download mode" that day were
+  not checked against the panel and are not explained; the 2026-11-16 ROM line is not
+  explained either. Left open until a run with the ROM output read shows it again or
+  not
 - The flash is 16 MB (`espflash board-info`); the profile keeps the Freenove board's 8 MiB
   layout
 - Not known yet:
@@ -638,6 +648,12 @@ Written down for when a fix becomes necessary.
   (the send procedure in apps/README.md §2 itself does not change)
 - **The text format of Wasm is not read**. The 538 `(module quote ...)` cases in the spec tests are skipped for this reason (the runner prints the breakdown of the 548 skips at run time)
 - **No linking of multiple modules**. `linking.wast` / `imports.wast` and the like are out of scope
+- **An ESP32-S3 config slot that names GPIO19/20 is refused whole by the current firmware.** The S3
+  reserves its USB-Serial-JTAG pads since docs/abi-spec.md §8 lists them; the config slot format stays
+  version 6. A table an older CLI wrote with a role, bus pin, display or touch pin on 19 or 20 fails
+  `roles::parse_body` at boot, and `Limits::settle` falls back to `Wiring::EMPTY` (no roles, default bus
+  pins). Such a board needs its app deployed again with the new CLI, which refuses those pins. No users
+  have such a table today
 - **`panic` reasons cannot reach the serial port on hardware**. The board owns the serial port and the panic handler cannot reach it. Runtime failures are caught and printed by `main`, so only bugs in the port itself end up here
 
 ---
@@ -835,10 +851,10 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     descriptors into a stage, and the loopback app reads across the ring's end. Left from §77:
     - Done: the descriptor race behind the P4's stall watchdog is fixed by the port's own
       ring, which reaches descriptors and data only through the uncached alias
-      (docs/verification-report.md §79); the loopback matches the host there on the S3, C5
+      (docs/verification-report.md §80); the loopback matches the host there on the S3, C5
       and P4, and the S3 and C5 read the external stream. The stale bytes §77 put on the
       uncached build, and the breaks in the S3 and C5 streams, came from the sender's first
-      seconds, not the firmware (§79)
+      seconds, not the firmware (§80)
     - the stage in `uart1.rs` stays with the port's own ring: a read of fewer bytes than a
       descriptor holds keeps the rest there.
     The 9-10 KB/s under probe polling was the trace waiting for RTT room, not the DMA (§77 result
@@ -855,9 +871,9 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     the stall rate may rise; the ring layout stays as it is until this is measured. Known limit
     of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
     `io`, until more bytes arrive, if a descriptor before it became visible at the same poll.
-    The paragraph above is the record from before the fix: the port's own ring of §79 no longer
+    The paragraph above is the record from before the fix: the port's own ring of §80 no longer
     uses esp-hal's `consume`, and the P4's stream showed no stall with it. Done 2026-12-06
-    (docs/verification-report.md §79). Still open, none of them blocking: the probe-stop run
+    (docs/verification-report.md §80). Still open, none of them blocking: the probe-stop run
     (a) with a `trace-uart` build and no probe (no UART0 adapter was connected, §72), and why
     the C5 and P4 hand a single byte over at once at 1200 baud (§76)
   - [x] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`

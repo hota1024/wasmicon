@@ -230,9 +230,10 @@ const PICO_BUSES: Buses = Buses {
     i2c0: Some(I2cPins { sda: 4, scl: 5 }),
 };
 
-/// Reserved pins of the ESP32-S3. 19/20 are the USB-Serial-JTAG pads (the
-/// USB console and RTT), 22..=25 do not exist, 26..=32 are SPI flash / PSRAM,
-/// 33..=37 are the octal PSRAM's extra lines, 43/44 are the trace UART0.
+/// Reserved pins of the ESP32-S3. 19/20 are the USB-Serial-JTAG pads (USB
+/// D- / D+, which carry the USB console and RTT), 22..=25 do not exist,
+/// 26..=32 are SPI flash / PSRAM, 33..=37 are the octal PSRAM's extra lines,
+/// 43/44 are the trace UART0.
 const ESP32S3_RESERVED: &[u32] = &[
     19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44,
 ];

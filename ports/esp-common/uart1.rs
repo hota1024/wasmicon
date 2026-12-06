@@ -42,7 +42,7 @@
 //!   `Chip::UNCACHED`, never through the data cache, and writes only the
 //!   words it changes. No cache line of the ring is ever dirty, so nothing
 //!   the CPU writes back can overwrite what the DMA wrote
-//!   (docs/verification-report.md §79).
+//!   (docs/verification-report.md §80).
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
