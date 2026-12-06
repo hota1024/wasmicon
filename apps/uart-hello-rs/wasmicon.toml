@@ -1,0 +1,32 @@
+# App manifest (docs/app-workflow.md §4.7).
+# Looks up no role. The guest's UART is index 1 on every board, and its pins
+# come only from [board.<name>.uart.1] (docs/abi-spec.md §8): deploy writes
+# them to the config slot. Only TX carries anything here: wire a USB-serial
+# adapter's RX to the board's TX pin below, and GND to GND. The pins are those
+# of apps/uart-loopback-rs. No default board: pass --board to deploy.
+version = 1
+
+[requirements]
+pin-roles = []
+
+# Freenove ESP32-S3-WROOM: TX on GPIO17.
+[board.esp32s3.uart.1]
+tx = 17
+rx = 18
+
+# ESP32-C5-WIFI6-KIT: TX on GPIO1.
+[board.esp32c5.uart.1]
+tx = 1
+rx = 0
+
+# Pico 2 W: TX on GP8 (header pin 11).
+[board.rp2350.uart.1]
+tx = 8
+rx = 9
+
+# M5Stack Tab5: TX on GPIO6, M5-Bus pin 16 (labeled PC_TX).
+[board.esp32p4.uart.1]
+tx = 6
+rx = 7
+
+# The RP2040 has no guest UART.

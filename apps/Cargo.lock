@@ -66,6 +66,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "uart-hello-rs"
+version = "0.1.0"
+dependencies = [
+ "wasmicon-hal",
+]
+
+[[package]]
 name = "uart-loopback-rs"
 version = "0.1.0"
 dependencies = [

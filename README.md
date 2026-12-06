@@ -86,6 +86,8 @@ apps/                 Guests (separate workspace). Rust and AS versions of blink
                       assets-as and assets-c are its AssemblyScript and C versions (same trace)
                       uart-loopback-rs writes to wasmicon:hal/uart index 1 and reads it back (TX-RX jumper;
                       the host mock loops it back)
+                      uart-hello-rs sends hello, world once on wasmicon:hal/uart index 1 (to a USB-serial
+                      adapter's RX on the board's TX pin, 115200 baud)
 verify/               Verification tools: differential test against wasmtime, trace diff
 docs/                 Spec, design, verification report, remaining work
 ```

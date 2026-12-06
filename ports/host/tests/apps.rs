@@ -893,6 +893,7 @@ fn every_app_runs_the_same_through_the_jit() {
         "lcd-demo-rs",
         "display-demo-rs",
         "uart-loopback-rs",
+        "uart-hello-rs",
     ] {
         assert_jit_agrees(&build_rust_app(pkg), pkg, &traced);
     }
@@ -1024,5 +1025,21 @@ fn uart_loopback_rs_traces_the_loopback() {
     want += &drop;
     want += &log("ring wrap: match");
     want += &log("uart-loopback done");
+    assert_eq!(trace, want);
+}
+
+/// The trace of `uart-hello-rs`: one `hello, world` line on index 1 at
+/// 115200 8N1, then the port dropped. A board gives the same trace whatever
+/// is wired to its TX pin.
+#[test]
+fn uart_hello_rs_sends_hello_world() {
+    let trace = run(&build_rust_app("uart-hello-rs"), "uart-hello-rs");
+    let uart = "> wasmicon:hal/uart@0.1.0/[";
+    // "hello, world\r\n"
+    let want = format!(
+        "{uart}static]port.open(1, 115200, 0, 0)\n< 0 [1]\n\
+         {uart}method]port.write(1, 0x68656c6c6f2c20776f726c640d0a)\n< 0\n\
+         {uart}resource-drop]port(1)\n<\n"
+    );
     assert_eq!(trace, want);
 }
