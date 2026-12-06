@@ -3986,3 +3986,79 @@ What this does not say:
 
 - Why the CP2102N's stream jumps in its first seconds, and why after a run in which it paused.
 - The stream on the S3 and the P4 with 160 descriptors (the C5 ran it).
+
+## 81. `wasmicon:hal/console` on the ESP32-S3 and the ESP32-P4 (2026-12-06)
+
+Question: stages 0 and 5 of docs/console-proposal.md §9 on the boards on the Mac. Does a full
+console input buffer hold the PC back without losing bytes? Does opening the port like a plain
+terminal reset an ESP chip? Does `apps/console-echo-rs` answer what is typed, and does its trace
+match a host run fed the board's reads?
+
+Setup:
+
+- **Boards:**
+  - the Freenove ESP32-S3 on its native USB (`usbmodem11401`)
+  - the Tab5's ESP32-P4 on its USB-C (`usbmodem14401`)
+  - nothing else on their pins
+- **Firmware:** `ports/esp32s3` and `ports/esp32p4` of `feat/console` (60714e7), built with
+  `trace` (RTT), flashed with `espflash flash` and passed to probe-rs with `--elf`.
+- **PC side:** pyserial 3.5 on macOS.
+
+Results:
+
+1. **A full input buffer holds the PC back, and nothing is lost.**
+   - **Guest:** a throwaway guest waits for a start byte and says `ready`. It then sleeps 5 s
+     without reading, reads in 32-byte reads (1-byte reads for the tail) until 3 s of silence,
+     and echoes every read.
+   - **PC side:** the PC sends a sequence of 4 KiB and of 16 KiB right after `ready`.
+
+   | Board | Bytes | Echoed equal | PC's send finished after `ready` |
+   |---|---|---|---|
+   | ESP32-S3 | 4,096 | yes | 4.85 s |
+   | ESP32-S3 | 16,384 | yes | 5.01 s |
+   | ESP32-P4 | 4,096 | yes | 4.86 s |
+   | ESP32-P4 | 16,384 | yes | 5.04 s |
+
+   - **The PC waits:** its writes finish only when the guest starts reading, so the
+     USB-Serial-JTAG refuses packets while the 256-byte buffer and the 64-byte FIFO are full.
+   - **The echo holds the sequence whole**, after the one or two start bytes the PC sent while it
+     waited for `ready`.
+
+2. **Opening the port resets the chip only when DTR is low.** Each port was opened while
+   `console-echo-rs` waited for input. A reset shows as the ROM banner (`rst:0x15
+   (USB_UART_CHIP_RESET)` on the S3, `rst:0x17 (CHIP_USB_UART_RESET)` on the P4).
+
+   | Open with | S3 | P4 |
+   |---|---|---|
+   | DTR and RTS high (pyserial's default; `cat`; `wasmicon monitor --console`) | no reset | no reset |
+   | DTR low, RTS low or high (set by pyserial before `open`) | reset | reset |
+
+   A terminal that keeps both lines high, as `cat` and the CLI do, talks to the app without
+   resetting it.
+
+3. **`console-echo-rs` answers on both boards.**
+   - **Run:** `wasmicon monitor --board <board> --elf <elf> --idle 0 --timeout 25` captured the
+     trace. Meanwhile a script typed `hello\r`, `wasmicon console\r\n`, 70 × `x` + `\r` and `quit\r`.
+   - **The console showed:**
+     - `echo: hello`, then `echo: wasmicon console`: CR LF ended one line, not two
+     - the 70-byte line, cut at 64 bytes into two echoes
+     - `[info] console-echo done`
+   - **Traces:** each board traced 230 lines, with 100 console reads, the first of them a
+     `timeout`. `wasmicon trace replay --console` turned them into a replay;
+     `wasmicon run --console-replay` with it gave `match: 230 lines` against the board on both.
+
+4. **The probe takes the console's queued output.**
+   - **Lost:** in result 3 the console showed nothing from before the script opened it. The boot
+     lines, `[info] console-echo start` and the first prompt were gone.
+   - **Kept without the probe:** after a plain `espflash reset` they were still queued a few
+     seconds later, and `cat` read them.
+   - **Lost again with the probe:** after a `probe-rs attach`, nothing was queued.
+   - **Not new:** the guest's `log` lines took the same path before this change.
+
+What this does not say:
+
+- The ESP32-C5 and the RP2350 (Pico 2 W): neither was connected. The RP2350 path, with the OUT
+  endpoint's per-buffer interrupt off, is not checked on hardware.
+- Why the probe's attach empties the USB-Serial-JTAG output.
+- A guest that computes for long without a host call while the PC types (the ESP ports move
+  input only when polled). The FIFO should hold the PC back the same way, but it was not tried.
