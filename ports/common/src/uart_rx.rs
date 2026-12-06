@@ -45,8 +45,9 @@ pub const RING_DESCS: usize = 160;
 pub const RING_LEN: usize = RING_CHUNK * RING_DESCS;
 
 // The ring holds what wit/uart.wit promises before the DMA can stop: 32
-// bursts of 4096 bytes in all, each with one partly filled descriptor.
-const _: () = assert!(RING_DESCS - 1 >= 4096_usize.div_ceil(RING_CHUNK) + 31);
+// bursts of 4096 bytes in all, each with one partly filled descriptor, and
+// one descriptor more.
+const _: () = assert!(RING_DESCS > 4096_usize.div_ceil(RING_CHUNK) + 31);
 // A descriptor's length field has 12 bits.
 const _: () = assert!(RING_CHUNK <= 4095);
 // The idle threshold's bounds: above one 12-bit frame, inside the 10-bit
