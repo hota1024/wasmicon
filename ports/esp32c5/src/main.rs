@@ -38,7 +38,7 @@ use wasmicon_port::{idle, slot, tier, Hal};
 use board::EspBoard;
 use wasmicon_port::fifo_console::{FifoConsole, TxFifo};
 use wasmicon_port::line_queue::LineQueue;
-use wasmicon_port::serial::{write_parts, LineKind, Serial, UART_BAUD};
+use wasmicon_port::serial::{write_parts, LineKind, LineStart, Serial, UART_BAUD};
 
 // Places the app descriptor that the ESP-IDF second-stage bootloader reads
 // near the start of flash. It holds the version and build time; the runtime
@@ -116,6 +116,8 @@ const MCU_CONFIG: Config = wasmicon_port::profile::ESP32C5.config;
 struct SerialPort<'a> {
     uart: Uart<'a, esp_hal::Blocking>,
     usb: FifoConsole<'static, UsbSerialJtag, USB_QUEUE_LEN>,
+    /// Whether UART0 is at the start of a line after the guest's bytes.
+    uart_line: LineStart,
     #[cfg(trace_rtt)]
     rtt: rtt_target::UpChannel,
     #[cfg(trace_rtt)]
@@ -194,10 +196,12 @@ impl TxFifo for UsbSerialJtag {
         }
     }
 
-    /// Reads and drops what the host sent, at most one packet per call.
-    fn discard_input(&mut self) {
+    /// Reads what the host sent, up to `out.len()` bytes. What is left
+    /// stays in the receive FIFO, and the host waits while it is full.
+    fn read_input(&mut self, out: &mut [u8]) -> usize {
         let r = self.dev.register_block();
-        for _ in 0..wasmicon_port::fifo_console::PACKET {
+        let mut n = 0;
+        while n < out.len() {
             if r.ep1_conf()
                 .read()
                 .serial_out_ep_data_avail()
@@ -205,8 +209,10 @@ impl TxFifo for UsbSerialJtag {
             {
                 break;
             }
-            let _ = r.ep1().read().rdwr_byte().bits();
+            out[n] = r.ep1().read().rdwr_byte().bits();
+            n += 1;
         }
+        n
     }
 }
 
@@ -258,6 +264,8 @@ impl Serial for SerialPort<'_> {
             self.usb.poll();
             return;
         }
+        let lead = self.uart_line.firmware();
+        self.write_all(lead);
         write_parts(parts, |b| self.write_all(b));
         let _ = self.uart.flush();
         self.usb.write_line(kind, parts);
@@ -265,6 +273,26 @@ impl Serial for SerialPort<'_> {
         if kind == LineKind::Firmware {
             self.rtt_line(parts);
         }
+    }
+
+    /// The USB console always; UART0 too unless it carries the trace
+    /// (`trace-uart`), which guest bytes could forge
+    /// (docs/console-proposal.md §3.3).
+    fn write_console(&mut self, data: &[u8]) {
+        if !cfg!(feature = "trace-uart") {
+            self.write_all(data);
+            let _ = self.uart.flush();
+            self.uart_line.guest(data);
+        }
+        self.usb.write_guest(data);
+    }
+
+    fn keep_input(&mut self) {
+        self.usb.keep_input();
+    }
+
+    fn take_input(&mut self, out: &mut [u8]) -> bool {
+        self.usb.take_input(out)
     }
 
     fn poll(&mut self) {
@@ -379,6 +407,7 @@ fn main() -> ! {
             },
             usb_queue,
         ),
+        uart_line: LineStart::new(),
         #[cfg(trace_rtt)]
         rtt: rtt_target::rtt_init! {
             up: {

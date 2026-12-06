@@ -8,7 +8,6 @@ use rp2040_hal::pac;
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
-use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_port::serial::{LineKind, Serial};
 use wasmicon_port::{Board, BoardResult};
@@ -35,7 +34,7 @@ const _: () = {
         !i.i2c && !i.spi,
         "set profile::RP2040.interfaces.i2c / .spi once I2C / SPI are implemented"
     );
-    assert!(i.gpio && i.time && i.log && i.board);
+    assert!(i.gpio && i.time && i.console && i.board);
 };
 
 /// SIO FUNCSEL value: software-controlled GPIO.
@@ -334,9 +333,8 @@ impl<S: Serial> Board for PicoBoard<S> {
 
     // --- Output ---
 
-    fn log(&mut self, _level: LogLevel, message: &[u8]) {
-        self.serial
-            .write_line(LineKind::Log, &[b"[wasm] ", message]);
+    fn console_write(&mut self, data: &[u8]) {
+        self.serial.write_console(data);
     }
 
     fn trace(&mut self, line: &[u8]) {

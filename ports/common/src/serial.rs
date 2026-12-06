@@ -43,6 +43,16 @@ pub trait Serial {
     /// shares it (docs/console-proposal.md §3.3). Never waits for a host.
     fn write_console(&mut self, data: &[u8]);
 
+    /// Keeps what the PC sends on the console from now on (the app imports
+    /// `console.read`). Does nothing by default: an output with no input.
+    fn keep_input(&mut self) {}
+
+    /// Takes exactly `out.len()` bytes the PC sent, if that many are
+    /// buffered, and returns whether it did. Never waits. False by default.
+    fn take_input(&mut self, _out: &mut [u8]) -> bool {
+        false
+    }
+
     /// Lets an output that sends in the background, with no interrupt of its
     /// own, move queued bytes on while the firmware waits (`sleep`, parking).
     /// Does nothing by default.

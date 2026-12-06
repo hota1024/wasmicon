@@ -28,7 +28,6 @@ use rp235x_hal::pac;
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
-use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_port::roles::{BusPins, UartPins};
 use wasmicon_port::serial::{LineKind, Serial};
@@ -1094,9 +1093,20 @@ impl<S: Serial> Board for Pico2Board<S> {
 
     // --- Output ---
 
-    fn log(&mut self, _level: LogLevel, message: &[u8]) {
-        self.serial
-            .write_line(LineKind::Log, &[b"[wasm] ", message]);
+    fn console_write(&mut self, data: &[u8]) {
+        self.serial.write_console(data);
+    }
+
+    fn console_keep_input(&mut self) {
+        crate::usb::keep_input();
+    }
+
+    fn console_take(&mut self, buf: &mut [u8]) -> UartTake {
+        if crate::usb::take_input(buf) {
+            UartTake::Taken
+        } else {
+            UartTake::Waiting
+        }
     }
 
     fn trace(&mut self, line: &[u8]) {

@@ -7,8 +7,8 @@
 //! interface, so `picotool reboot -f -u` and `picotool load -f` reach BOOTSEL
 //! without the button.
 //!
-//! The console carries the guest `log` and the firmware's own lines; the trace
-//! stays on UART0. Lines go into a queue that is sent while a host has the
+//! The console carries the guest's `console.write` bytes and the firmware's
+//! own lines; the trace stays on UART0. Lines go into a queue that is sent while a host has the
 //! port open (DTR up), so the boot lines wait for the host instead of being
 //! sent into nothing. The firmware never waits for the host: a line that does
 //! not fit is dropped whole and counted, and the count goes out as a line of
@@ -26,6 +26,18 @@
 //!
 //! USB is serviced from `USBCTRL_IRQ`, not from host calls: a guest can run a
 //! long time without one, and the host must still see enumeration.
+//!
+//! Input (docs/console-proposal.md §5): for an app that does not import
+//! `console.read`, what the host sends is read and dropped in the interrupt,
+//! so a terminal that types never stalls. Once an app imports it (`keep_input`)
+//! the bytes go into a `ConsoleIn` buffer while it has room for a packet, and
+//! a packet that does not fit stays on the endpoint, which then refuses the
+//! next one, so the host waits instead of losing bytes. An OUT packet left
+//! unread keeps its buffer-status bit set, and with it `USBCTRL_IRQ` pending
+//! for ever; so `keep_input` turns that endpoint's per-buffer interrupt off
+//! (again after every bus reset, which turns it back on) and the console reads
+//! the endpoint by polling: in the interrupt, after every line and on every
+//! `take_input`.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +53,7 @@ use usb_device::control::{Recipient, RequestType};
 use usb_device::descriptor::DescriptorWriter;
 use usb_device::device::{StringDescriptors, UsbDevice, UsbDeviceBuilder, UsbVidPid};
 use usbd_serial::{CdcAcmClass, SerialPort};
+use wasmicon_port::console_in::ConsoleIn;
 use wasmicon_port::line_queue::{self, LineQueue};
 use wasmicon_port::serial::LineKind;
 
@@ -165,6 +178,43 @@ pub fn write_line(kind: LineKind, parts: &[&[u8]]) {
     });
 }
 
+/// Queues one guest `console.write` and starts sending it. Never waits.
+pub fn write_console(data: &[u8]) {
+    critical_section::with(|cs| {
+        let mut queue = QUEUE.borrow_ref_mut(cs);
+        queue.push_guest(data);
+        if let Some(s) = STATE.borrow_ref_mut(cs).as_mut() {
+            s.console.drain(&mut queue);
+        }
+    });
+}
+
+/// Keeps what the host sends from now on, for an app that imports
+/// `console.read`.
+pub fn keep_input() {
+    critical_section::with(|cs| {
+        if let Some(s) = STATE.borrow_ref_mut(cs).as_mut() {
+            s.console.input.keep();
+            s.console.hold_out_interrupt();
+        }
+    });
+}
+
+/// Takes exactly `out.len()` bytes the host sent, if that many are buffered.
+pub fn take_input(out: &mut [u8]) -> bool {
+    critical_section::with(|cs| {
+        let mut state = STATE.borrow_ref_mut(cs);
+        let Some(s) = state.as_mut() else {
+            return false;
+        };
+        s.console.pull_input();
+        let taken = s.console.input.take(out);
+        // Taking made room: a packet held on the endpoint may come in now.
+        s.console.pull_input();
+        taken
+    })
+}
+
 #[interrupt]
 fn USBCTRL_IRQ() {
     critical_section::with(|cs| {
@@ -199,6 +249,8 @@ struct Console {
     open: bool,
     /// A bus reset cleared the endpoint: the line in progress starts over.
     lost: bool,
+    /// What the host sent, for `console.read`.
+    input: ConsoleIn,
 }
 
 impl Console {
@@ -215,6 +267,50 @@ impl Console {
             full: false,
             open: false,
             lost: false,
+            input: ConsoleIn::new(),
+        }
+    }
+
+    /// Reads what the host sent: dropped when the app does not read the
+    /// console, into `input` while it has room for a whole packet, and left
+    /// on the endpoint otherwise.
+    fn pull_input(&mut self) {
+        let mut packet = [0u8; PACKET];
+        loop {
+            if self.input.keeping() && self.input.room() < PACKET {
+                return;
+            }
+            match self.cdc.read_packet(&mut packet) {
+                Ok(n) => self.input.push(&packet[..n]),
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// Stops the console's OUT endpoint from raising its buffer status, so a
+    /// packet left unread does not keep `USBCTRL_IRQ` pending.
+    fn hold_out_interrupt(&mut self) {
+        if !self.input.keeping() {
+            return;
+        }
+        let ep = self.cdc.read_ep().address().index();
+        // rp235x-hal numbers the endpoint control registers from EP1 IN,
+        // interleaving IN and OUT, so EPn OUT is 2n - 1 (`ep_reset_all`).
+        let control = 2 * ep - 1;
+        // SAFETY: called inside a critical section (`keep_input`, or `reset`
+        // from `USBCTRL_IRQ`), the only places that touch USB, so nothing
+        // else accesses the registers meanwhile. It clears one bit of the
+        // control register of an endpoint this class owns, and the
+        // buffer-status bit of that endpoint (write 1 to clear); `ep` is 1 to
+        // 15, so `control` is within the 30 control registers and the shift
+        // within 32 bits.
+        unsafe {
+            let dpram = &*hal::pac::USB_DPRAM::ptr();
+            dpram
+                .ep_control(control)
+                .modify(|_, w| w.interrupt_per_buff().clear_bit());
+            let regs = &*hal::pac::USB::ptr();
+            regs.buff_status().write(|w| w.bits(1 << (2 * ep + 1)));
         }
     }
 
@@ -222,6 +318,7 @@ impl Console {
     /// a host has the port open. Only while DTR is up: a packet sent before
     /// that goes out to nobody.
     fn drain(&mut self, queue: &mut LineQueue) {
+        self.pull_input();
         if let Some(n) = self.taken.take() {
             queue.advance(n);
         }
@@ -276,6 +373,8 @@ impl UsbClass<Bus> for Console {
         self.full = false;
         self.open = false;
         self.lost = true;
+        // The bus reset turned the per-buffer interrupt back on.
+        self.hold_out_interrupt();
     }
 
     fn control_in(&mut self, xfer: ControlIn<Bus>) {
@@ -287,10 +386,8 @@ impl UsbClass<Bus> for Console {
     }
 
     fn endpoint_out(&mut self, addr: EndpointAddress) {
-        // The console carries nothing in: drop what the host sends.
         if addr == self.cdc.read_ep().address() {
-            let mut sink = [0u8; PACKET];
-            let _ = self.cdc.read_packet(&mut sink);
+            self.pull_input();
         }
     }
 

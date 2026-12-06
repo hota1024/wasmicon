@@ -32,7 +32,7 @@ use wasmicon_port::roles::{self, Limits, Wiring};
 use wasmicon_port::{Hal, idle, slot, tier};
 
 use board::PicoBoard;
-use wasmicon_port::serial::{LineKind, Serial, UART_BAUD, write_parts};
+use wasmicon_port::serial::{LineKind, LineStart, Serial, UART_BAUD, write_parts};
 
 /// Second-stage bootloader. Must occupy the first 256 bytes of flash.
 #[unsafe(link_section = ".boot2")]
@@ -126,12 +126,24 @@ type Uart0 = hal::uart::UartPeripheral<
 >;
 
 /// Output to UART0.
-struct Uart(Uart0);
+struct Uart(Uart0, LineStart);
 
 impl Serial for Uart {
     /// UART0 carries every kind of line.
     fn write_line(&mut self, _kind: LineKind, parts: &[&[u8]]) {
+        let lead = self.1.firmware();
+        self.0.write_full_blocking(lead);
         write_parts(parts, |b| self.0.write_full_blocking(b));
+    }
+
+    /// UART0 is the only console this board has; it takes the guest's bytes
+    /// unless it carries the trace, which they could forge
+    /// (docs/console-proposal.md §3.3).
+    fn write_console(&mut self, data: &[u8]) {
+        if !cfg!(feature = "trace") {
+            self.0.write_full_blocking(data);
+            self.1.guest(data);
+        }
     }
 }
 
@@ -181,7 +193,7 @@ fn main() -> ! {
     // reset bus-faults or reads 0 forever, and sleep never finishes.
     let _timer = hal::Timer::new(pac.TIMER, &mut pac.RESETS, &clocks);
 
-    let mut serial = Uart(uart);
+    let mut serial = Uart(uart, LineStart::new());
     serial.write_line(LineKind::Firmware, &[b"wasmicon rp2040"]);
     // Identify this firmware in one line (docs/app-workflow.md §3.8): version,
     // git, ABI and configuration, so a captured trace records which build
