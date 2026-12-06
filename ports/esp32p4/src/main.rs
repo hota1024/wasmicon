@@ -117,24 +117,24 @@ static mut SCRATCH: [u8; PROFILE.scratch] = [0; PROFILE.scratch];
 /// be too small.
 const MCU_CONFIG: Config = PROFILE.config;
 
-/// Output to UART0, and with `trace-rtt` the trace to an RTT up channel.
+/// Output to UART0, and the trace to an RTT up channel unless `trace-uart`.
 struct SerialPort<'a> {
     uart: Uart<'a, esp_hal::Blocking>,
-    #[cfg(feature = "trace-rtt")]
+    #[cfg(trace_rtt)]
     rtt: rtt_target::UpChannel,
-    #[cfg(feature = "trace-rtt")]
+    #[cfg(trace_rtt)]
     drops: wasmicon_port::serial::Drops,
 }
 
 /// Size of the RTT up channel. A line is at most `RTT_LINE_MAX` bytes and a
 /// trace line at most 322, so this holds at least 50 lines and usually
 /// hundreds: the boot lines and the trace of the second or so between the
-/// reset and the probe attaching (`wasmicon monitor --rtt`) fit, and only a
+/// reset and the probe attaching (`wasmicon monitor --board`) fit, and only a
 /// capture that starts later carries `! dropped`.
 ///
 /// It lives in `.bss`: the P4's native stack keeps about 51 KB with it, far
 /// above its peak of about 10 KB (docs/verification-report.md §64).
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 const RTT_TRACE_LEN: usize = 16 * 1024;
 
 impl SerialPort<'_> {
@@ -156,16 +156,16 @@ impl SerialPort<'_> {
 }
 
 impl Serial for SerialPort<'_> {
-    /// UART0 carries every kind of line, except the trace with `trace-rtt`,
-    /// which goes to RTT only. The firmware's own lines (identity, slot, JIT
-    /// and trap lines) go to both, so an RTT capture holds what
+    /// UART0 carries every kind of line but the trace, which goes to RTT
+    /// only (to UART0 with `trace-uart`). The firmware's own lines (identity,
+    /// slot, JIT and trap lines) go to both, so an RTT capture holds what
     /// `deploy --monitor` reads in the boot log too.
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
-        #[cfg(feature = "trace-rtt")]
+        #[cfg(trace_rtt)]
         if kind != LineKind::Log {
             self.rtt_line(parts);
         }
-        #[cfg(feature = "trace-rtt")]
+        #[cfg(trace_rtt)]
         if kind == LineKind::Trace {
             return;
         }
@@ -175,7 +175,7 @@ impl Serial for SerialPort<'_> {
     }
 }
 
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 impl SerialPort<'_> {
     /// Sends one line to RTT in a single write, through `Drops`: it waits
     /// for room only while a debugger is attached, and drops the line,
@@ -193,10 +193,10 @@ impl SerialPort<'_> {
 /// The RTT channel as `serial::Lossy`. The channel stays in `NoBlockSkip`:
 /// a write goes in whole or not at all, and `Drops` decides whether to try
 /// again.
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 struct RttOut<'a>(&'a mut rtt_target::UpChannel);
 
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 impl wasmicon_port::serial::Lossy for RttOut<'_> {
     fn try_write(&mut self, bytes: &[u8]) -> bool {
         // `write` returns less than `bytes` when `NoBlockSkip` skipped it,
@@ -220,7 +220,7 @@ impl wasmicon_port::serial::Lossy for RttOut<'_> {
 /// the bit ESP-IDF's `esp_cpu_dbgr_is_attached` reads on RISC-V.
 /// `esp_hal::debugger::debugger_connected` returns false on the ESP32-P4:
 /// esp-hal 1.2 does not list `ASSIST_DEBUG` for this chip.
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 fn debugger_attached() -> bool {
     /// `ASSIST_DEBUG` (0x3FF0_6000) + 0x74, from the `esp32p4` PAC.
     const CORE_0_DEBUG_MODE: *const u32 = 0x3FF0_6074 as *const u32;
@@ -234,13 +234,13 @@ fn debugger_attached() -> bool {
 /// Longest line sent over RTT, line end included. `Hal` formats a trace
 /// line into twice its 160-byte `LINE` (`ports/common/src/lib.rs`), so 322
 /// bytes with the line end; a longer line is cut.
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 const RTT_LINE_MAX: usize = 512;
 
 /// One line, put together before its single RTT write. A static rather than
 /// a local: lines are written from deep in a host call, where 512 bytes more
 /// would raise the stack peak. The P4's stack has room to spare, but a static keeps the peak the same as on the other ports.
-#[cfg(feature = "trace-rtt")]
+#[cfg(trace_rtt)]
 static mut RTT_LINE: [u8; RTT_LINE_MAX] = [0; RTT_LINE_MAX];
 
 /// The word-aligned chunk `pick_guest` streams the app through for its CRC.
@@ -278,7 +278,7 @@ fn main() -> ! {
         .with_rx(p.GPIO38);
     let mut serial = SerialPort {
         uart,
-        #[cfg(feature = "trace-rtt")]
+        #[cfg(trace_rtt)]
         rtt: rtt_target::rtt_init! {
             up: {
                 0: {
@@ -290,7 +290,7 @@ fn main() -> ! {
         }
         .up
         .0,
-        #[cfg(feature = "trace-rtt")]
+        #[cfg(trace_rtt)]
         drops: wasmicon_port::serial::Drops::new(),
     };
     serial.write_line(LineKind::Firmware, &[b"wasmicon ", PROFILE.name.as_bytes()]);

@@ -85,6 +85,12 @@ pub struct Current {
     pub board: &'static Profile,
     pub port: Option<PathBuf>,
     pub ser: Option<String>,
+    /// Leave an ESP chip in its bootloader after the read (`espflash
+    /// --after no-reset`) instead of restarting the firmware: `deploy
+    /// --monitor` reads the build before writing a new app, and a restart
+    /// would run the old one first. The Pico's `picotool info -f` always
+    /// reboots back into the firmware.
+    pub halt: bool,
 }
 
 /// Reads the build ID of the firmware on the board.
@@ -103,6 +109,9 @@ pub fn read(opts: &Current) -> Result<String> {
             let file = dir.join("head.bin");
             let mut cmd = Command::new("espflash");
             cmd.arg("read-flash");
+            if opts.halt {
+                cmd.args(["--after", "no-reset"]);
+            }
             if let Some(p) = &opts.port {
                 cmd.arg("--port").arg(p);
             }

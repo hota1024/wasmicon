@@ -14,6 +14,7 @@ use wasmicon_cli::{
     assets, check, console, deploy, doctor, manifest, monitor, new as new_cmd, pack,
     run as run_cmd, trace,
 };
+use wasmicon_port::profile::Profile;
 
 const USAGE: &str = "\
 wasmicon - check, run and deploy Wasmicon apps
@@ -61,9 +62,12 @@ Options for pack:
 Options for deploy:
     --board <name>           target board (default: [defaults] board in wasmicon.toml)
     --no-run                 flash only; do not reset
-    --monitor                flash, reset and capture the trace
-    --rtt <firmware.elf>     with --monitor: capture the trace over RTT with probe-rs
-                             (ESP32 boards, firmware built with trace-rtt)
+    --monitor                flash, reset and capture the trace: over RTT with probe-rs
+                             on the ESP32 boards, from UART0 on the Pico boards
+    --elf <firmware.elf>     with --monitor on an ESP32 board: the firmware's ELF
+                             (default: the installed build the board names, `fw current`)
+    --uart                   with --monitor on an ESP32 board: capture UART0 instead
+                             (a firmware built with trace-uart)
     -o <file>                where --monitor writes the capture
     --port <dev>             serial port (default: pick from /dev/cu.usb*)
     --flash-baud <n>         flashing speed for espflash boards
@@ -96,16 +100,18 @@ Options for assets write:
                              default: the one picotool finds)
 
 Options for monitor:
-    --port <dev>             serial port (default: pick from /dev/cu.usb*; the
-                             board's own USB ports are left out, the trace is on UART0)
-    --baud <n>               baud rate (default: 921600, UART0 in every port)
+    --board <name>           an ESP32 board: reset it and read the trace over RTT with
+                             probe-rs. Without it, UART0 is read (the Pico boards, and
+                             an ESP32 firmware built with trace-uart)
+    --elf <firmware.elf>     with --board: the firmware's ELF (default: the installed
+                             build the board names, `fw current`)
+    --uart                   with --board: read UART0 instead of RTT
+    --port <dev>             serial port (default: pick from /dev/cu.usb*; for UART0
+                             the board's own USB ports are left out)
+    --baud <n>               UART0 baud rate (default: 921600, UART0 in every port)
     --console                read the board's USB console instead: the log and the
                              firmware's lines, no trace. Waits for the board and
                              follows it across resets
-    --rtt <firmware.elf>     reset the board and read the trace over RTT with probe-rs
-                             instead (ESP32 boards, firmware built with trace-rtt;
-                             needs --board)
-    --board <name>           with --rtt: the board, for the chip probe-rs attaches to
     -o <file>                also write to this file besides stdout
     --idle <secs>            stop after this much silence (default: 3; 0 disables)
     --timeout <secs>         overall limit (default: none)
@@ -177,10 +183,10 @@ fn dispatch() -> Result<bool> {
         "pack" => pack::run(&parse_pack(args)?),
         "deploy" => deploy::run(&parse_deploy(args)?),
         "monitor" => match parse_monitor(args)? {
-            Monitor::Uart(o) => monitor::run(&o),
+            Monitor::Uart(o, source) => monitor::run(&o, source),
             Monitor::Console(o) => console::run(&o),
-            Monitor::Rtt { chip, elf, opts } => {
-                let target = monitor::rtt_target(chip, &elf, opts.port.as_deref())?;
+            Monitor::Rtt { board, elf, opts } => {
+                let target = monitor::rtt_target(board, elf.as_deref(), opts.port.as_deref())?;
                 monitor::report(&monitor::run_rtt(&target, &opts)?, monitor::Source::Rtt)
             }
         },
@@ -423,7 +429,8 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
     let mut ser = None;
     let mut idle = Some(monitor::DEFAULT_IDLE);
     let mut timeout = None;
-    let mut rtt: Option<PathBuf> = None;
+    let mut elf: Option<PathBuf> = None;
+    let mut uart = false;
     // The options that only shape the `--monitor` capture, by name.
     let mut capture_only: Vec<&str> = Vec::new();
 
@@ -443,11 +450,15 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
             "--board" => board = Some(args.next().context("--board needs a value")?),
             "--no-run" => no_run = true,
             "--monitor" => monitor = true,
-            "--rtt" => {
-                rtt = Some(PathBuf::from(
-                    args.next().context("--rtt needs the firmware's ELF")?,
+            "--elf" => {
+                elf = Some(PathBuf::from(
+                    args.next().context("--elf needs the firmware's ELF")?,
                 ));
-                capture_only.push("--rtt");
+                capture_only.push("--elf");
+            }
+            "--uart" => {
+                uart = true;
+                capture_only.push("--uart");
             }
             "-o" => {
                 out = Some(PathBuf::from(args.next().context("-o needs a value")?));
@@ -485,7 +496,8 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
         idle,
         timeout,
         ser,
-        rtt,
+        elf,
+        uart,
     })
 }
 
@@ -555,11 +567,12 @@ fn parse_pack(args: impl Iterator<Item = String>) -> Result<pack::Options> {
 }
 
 enum Monitor {
-    Uart(monitor::Options),
+    /// UART0, and what `report` suspects when nothing comes.
+    Uart(monitor::Options, monitor::Source),
     Console(console::Options),
     Rtt {
-        chip: &'static str,
-        elf: PathBuf,
+        board: &'static Profile,
+        elf: Option<PathBuf>,
         opts: monitor::Options,
     },
 }
@@ -568,7 +581,8 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
     let mut port: Option<PathBuf> = None;
     let mut baud = None;
     let mut use_console = false;
-    let mut rtt: Option<PathBuf> = None;
+    let mut elf: Option<PathBuf> = None;
+    let mut uart = false;
     let mut board: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     let mut idle = Some(monitor::DEFAULT_IDLE);
@@ -587,11 +601,12 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
                 );
             }
             "--console" => use_console = true,
-            "--rtt" => {
-                rtt = Some(PathBuf::from(
-                    args.next().context("--rtt needs the firmware's ELF")?,
+            "--elf" => {
+                elf = Some(PathBuf::from(
+                    args.next().context("--elf needs the firmware's ELF")?,
                 ));
             }
+            "--uart" => uart = true,
             "--board" => board = Some(args.next().context("--board needs a value")?),
             // 0 means "never stop on silence" (stop with Ctrl-C).
             "--idle" => idle = parse_secs("--idle", args.next())?,
@@ -601,16 +616,53 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
         }
     }
 
-    if let Some(elf) = rtt {
-        if use_console {
-            bail!("--rtt and --console read different things; pass one");
+    if use_console {
+        for (given, name) in [
+            (board.is_some(), "--board"),
+            (elf.is_some(), "--elf"),
+            (uart, "--uart"),
+        ] {
+            if given {
+                bail!(
+                    "--console reads the board's USB console (the log, no trace); \
+                     {name} is for the trace, pass one"
+                );
+            }
         }
+    }
+    if uart && board.is_none() {
+        bail!(
+            "--uart reads UART0 of the ESP32 board named with --board; without --board, \
+             monitor reads UART0 already"
+        );
+    }
+    // An ESP32 board traces over RTT (docs/decisions.md A-16); naming one
+    // selects that capture unless `--uart` says the firmware traces on UART0.
+    let esp_board = match board.as_deref() {
+        Some(name) => {
+            let p = pack::resolve_board(name)?;
+            if monitor::rtt_chip(p).is_none() {
+                bail!(
+                    "a Pico's trace is read from UART0 without --board (`wasmicon monitor`); \
+                     --board picks the RTT trace of an ESP32 board, and `{}` is not one",
+                    p.name
+                );
+            }
+            Some(p)
+        }
+        None => None,
+    };
+    if elf.is_some() && (esp_board.is_none() || uart) {
+        bail!("--elf is for the RTT trace: pass an ESP32 board with --board, and no --uart");
+    }
+    if let (Some(board), false) = (esp_board, uart) {
         if baud.is_some() {
-            bail!("--baud is for a USB-serial adapter; RTT has no baud rate");
+            bail!(
+                "--baud is for UART0; the RTT trace has no baud rate (pass --uart to read UART0)"
+            );
         }
-        let board = board.context("--rtt needs --board, for the chip probe-rs attaches to")?;
         return Ok(Monitor::Rtt {
-            chip: monitor::rtt_chip(&board)?,
+            board,
             elf,
             opts: monitor::Options {
                 port,
@@ -620,9 +672,6 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
                 timeout,
             },
         });
-    }
-    if board.is_some() {
-        bail!("--board is for --rtt; the UART capture reads any board");
     }
     if use_console {
         // A CDC device has no baud rate; taking one silently would suggest
@@ -637,13 +686,21 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
             timeout,
         }));
     }
-    Ok(Monitor::Uart(monitor::Options {
-        port,
-        baud: baud.unwrap_or(monitor::DEFAULT_BAUD),
-        out,
-        idle,
-        timeout,
-    }))
+    let source = if esp_board.is_some() {
+        monitor::Source::UartEsp
+    } else {
+        monitor::Source::Uart
+    };
+    Ok(Monitor::Uart(
+        monitor::Options {
+            port,
+            baud: baud.unwrap_or(monitor::DEFAULT_BAUD),
+            out,
+            idle,
+            timeout,
+        },
+        source,
+    ))
 }
 
 enum TraceCmd {
@@ -842,6 +899,8 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 board: pack::resolve_board(&board)?,
                 port,
                 ser,
+                // `fw current` leaves the firmware running.
+                halt: false,
             })?;
             let (version, ..) = wasmicon_cli::fw::parse_id(&id)?;
             let installed =

@@ -62,3 +62,37 @@ fn the_console_has_no_baud_rate() {
     let e = refused(&["monitor", "--console", "--baud", "921600"]);
     assert!(e.contains("no baud rate"), "{e}");
 }
+
+#[test]
+fn monitor_board_is_for_the_rtt_trace_of_an_esp32_board() {
+    let e = refused(&["monitor", "--board", "rp2350"]);
+    assert!(
+        e.contains("a Pico's trace is read from UART0 without --board"),
+        "{e}"
+    );
+    let e = refused(&["monitor", "--uart"]);
+    assert!(e.contains("--uart reads UART0 of the ESP32 board"), "{e}");
+    let e = refused(&["monitor", "--elf", "fw.elf"]);
+    assert!(e.contains("--elf is for the RTT trace"), "{e}");
+    let e = refused(&["monitor", "--board", "esp32c5", "--uart", "--elf", "fw.elf"]);
+    assert!(e.contains("--elf is for the RTT trace"), "{e}");
+    let e = refused(&["monitor", "--board", "esp32c5", "--baud", "115200"]);
+    assert!(e.contains("RTT trace has no baud rate"), "{e}");
+}
+
+#[test]
+fn the_console_is_not_the_trace() {
+    for opt in [
+        &["--board", "esp32c5"][..],
+        &["--elf", "fw.elf"],
+        &["--board", "esp32c5", "--uart"],
+    ] {
+        let mut args = vec!["monitor", "--console"];
+        args.extend_from_slice(opt);
+        let e = refused(&args);
+        assert!(
+            e.contains("--console reads the board's USB console"),
+            "{opt:?}: {e}"
+        );
+    }
+}

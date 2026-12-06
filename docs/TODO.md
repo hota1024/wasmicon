@@ -1109,9 +1109,17 @@ change.**
         2026-12-01; docs/decisions.md A-16)**: dropped lines get a `! dropped <n>` mark
         (docs/abi-spec.md §9), and `trace-rtt` becomes the ESP default once the mark, the
         CLI's RTT capture, the C5 and the S3 on hardware hold. Done: the mark and the CLI
-        (§57), the C5 (§58), the S3 (§59). All four hold; the switch of the default is
-        the next step. The stack it costs is measured on all three ports (§62-§64): the
-        worst peak with `trace-rtt` is about 10 KB. Before UART goes to the guest:
+        (§57), the C5 (§58), the S3 (§59). All four held, and the default switched on
+        2026-12-02 (docs/verification-report.md §68). The stack it costs is measured on
+        all three ports (§62-§64): the worst peak with the RTT trace is about 10 KB.
+        Open: a build of the source tree carries the release's build ID
+        (`0.1.0/esp32s3/trace`), so the CLI may read RTT with an installed release's ELF
+        that is not the one flashed; it says which ELF it uses, and `--elf` names another.
+        A local build could carry a mark of its own (docs/firmware-manager.md).
+        A `trace-uart` build names `.../trace` too, so neither the build ID nor the
+        `wasmicon id` line says which path a firmware's trace takes; marking it would
+        change the build ID format (docs/decisions.md A-15), an owner question.
+        Before UART goes to the guest:
         reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3), and a receive path that
         survives the probe's stops: probe-rs stops the S3's core about 12 times a second
         for up to 1.9 ms and the P4's for 6-9 ms, the C5's not at all, and attaching stops

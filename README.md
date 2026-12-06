@@ -126,6 +126,9 @@ sh bindings/c/build.sh apps/blink-c/build/blink_c.wasm apps/blink-c/src/main.c
 (cd ports/rp2040 && cargo build --release)
 (cd ports/rp2350 && cargo build --release)
 sh ports/esp32s3/build.sh build --release   # sources ~/export-esp.sh, then calls cargo
+# The ESP32 builds send the trace over RTT through the chip's USB-Serial-JTAG
+# (docs/decisions.md A-16). For the old UART0 trace, read through a USB-serial
+# adapter, add the feature trace-uart: --features trace-uart
 # The same board with its PSRAM as the arena (--board esp32s3-psram, 112 pages;
 # needs a module with 8 MiB of PSRAM, docs/app-workflow.md §4.7)
 sh ports/esp32s3/build.sh build --release --features psram
@@ -190,12 +193,26 @@ $w trace diff host.log pico.log
 - **The Pico 2 W needs no button once it runs wasmicon firmware**: `deploy` calls
   `picotool load -F`, which reboots the firmware into BOOTSEL through its picotool reset
   interface, then `picotool reboot` to start the app. For the first flash, or a board running other firmware, hold BOOTSEL while
-  plugging in USB. With the board's USB and a USB-serial adapter both plugged in,
-  `--monitor` picks the adapter: the trace is on UART0 only. `wasmicon monitor --console`
-  reads the board's USB console instead (the `log` and the firmware's lines, no trace),
-  with no adapter at all, and follows the board across resets
-- **The ESP32-S3 needs no button** (`espflash` resets it over DTR/RTS). Flashing and the trace
-  share one port, so `--monitor` delegates to `espflash monitor`
+  plugging in USB. The Pico's trace is on UART0 only, so it needs a USB-serial adapter;
+  with the board's USB and the adapter both plugged in, `--monitor` picks the adapter.
+  `wasmicon monitor --console` reads the board's USB console instead (the `log` and the
+  firmware's lines, no trace), with no adapter at all, and follows the board across resets
+- **The ESP32 boards (ESP32-S3, -C5, -P4) need no button and no adapter.** Their trace goes
+  over RTT through the chip's own USB-Serial-JTAG: the Freenove board's `USB-OTG` port, the
+  C5 kit's `USB` port, the Tab5's USB-C. `deploy --monitor` flashes through that port, resets
+  the board with `espflash` and captures the trace with `probe-rs` (install it; `wasmicon
+  doctor` lists it). probe-rs needs the firmware's ELF: by default the CLI reads the build
+  ID on the board (`wasmicon fw current`) and takes that build as installed by
+  `wasmicon fw install` (docs/firmware-manager.md §6); for a firmware you built yourself,
+  pass `--elf <file>`. `wasmicon monitor --board esp32s3` resets the board and captures the
+  same way. The `log` stays on UART0 only; the firmware's own lines (identity, slot, JIT,
+  trap) go to both UART0 and RTT
+- **The ESP32 trace on UART0** needs a firmware built with `trace-uart`. Then
+  `deploy --monitor --uart` and `monitor` (without `--board`, or with `--uart`) read UART0
+  through the USB-serial bridge or adapter (the Freenove board's `USB-UART` port), as before
+- **A capture that misses lines** (the probe attached late) holds a `! dropped <n>` line
+  (docs/abi-spec.md §9). The CLI reports it as incomplete, and `trace diff` and
+  `trace replay` refuse it
 - To start a new app: `wasmicon new <dir> --lang rust --hal bindings`
 
 **Read-only assets** (a WAD, fonts, images) go in a third slot that `deploy` never touches
