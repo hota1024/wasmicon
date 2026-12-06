@@ -3964,9 +3964,16 @@ outside the P4's uncached alias. Checked on the C5 (default build, the CP2102N's
 | 31 bursts of 129 bytes (5 descriptors each, 155 in all, 3,999 bytes), 60 ms apart, while the guest does not read; then it reads them all and checks every byte | the ring of 130: `io`, nothing kept, both of 2 runs. The ring of 160: **all 3,999 bytes, in order**, all of 3 runs |
 | The stream of above, 5 runs of 60 s | 4 runs with no break; 1 with 395 breaks (181 bytes lost) in its first 0.5 s and none after 10 s, right after a run in which the sender paused for 16 s, as in the runs above. This build does not count the ring's own bytes, so that run is not checked in the ring |
 
-Not run on the new ring: the S3 (no jumper and no sender on it) and the P4 (off USB).
+The loopback with 160 descriptors (same day, after the merge of PR #39): each port built with
+`--features trace` at `8cb0364`, jumpers as in §76 (S3 GPIO17 to GPIO18, P4 GPIO6 to GPIO7), the
+same capture and comparison as the loopback above:
+
+| Board | Runs | `trace diff` against the host | `! dropped` |
+|---|---|---|---|
+| ESP32-S3 | 2 | match: 1,544 lines, both | none |
+| ESP32-P4 | 3 | match: 1,544 lines, every run | none |
 
 What this does not say:
 
 - Why the CP2102N's stream jumps in its first seconds, and why after a run in which it paused.
-- The loopback and the stream on the S3 and the P4 with 160 descriptors.
+- The stream and the held bursts on the S3 and the P4 with 160 descriptors (the C5 ran both).
