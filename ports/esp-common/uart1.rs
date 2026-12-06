@@ -50,8 +50,8 @@ use esp_hal::Blocking;
 use wasmicon_core::generated::uart::{Parity, StopBits};
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_port::roles::UartPins;
-use wasmicon_port::UART_MAX_READ;
 use wasmicon_port::uart_rx::{rx_idle_bits, StallWatch, RING_CHUNK, RING_DESCS, RING_LEN};
+use wasmicon_port::UART_MAX_READ;
 use wasmicon_port::{Board, BoardResult, UartConfig, UartTake};
 
 /// What differs per chip: register paths of the PACs and the P4's cache.
