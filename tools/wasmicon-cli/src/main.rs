@@ -62,6 +62,8 @@ Options for deploy:
     --board <name>           target board (default: [defaults] board in wasmicon.toml)
     --no-run                 flash only; do not reset
     --monitor                flash, reset and capture the trace
+    --rtt <firmware.elf>     with --monitor: capture the trace over RTT with probe-rs
+                             (ESP32 boards, firmware built with trace-rtt)
     -o <file>                where --monitor writes the capture
     --port <dev>             serial port (default: pick from /dev/cu.usb*)
     --flash-baud <n>         flashing speed for espflash boards
@@ -100,6 +102,10 @@ Options for monitor:
     --console                read the board's USB console instead: the log and the
                              firmware's lines, no trace. Waits for the board and
                              follows it across resets
+    --rtt <firmware.elf>     reset the board and read the trace over RTT with probe-rs
+                             instead (ESP32 boards, firmware built with trace-rtt;
+                             needs --board)
+    --board <name>           with --rtt: the board, for the chip probe-rs attaches to
     -o <file>                also write to this file besides stdout
     --idle <secs>            stop after this much silence (default: 3; 0 disables)
     --timeout <secs>         overall limit (default: none)
@@ -173,6 +179,10 @@ fn dispatch() -> Result<bool> {
         "monitor" => match parse_monitor(args)? {
             Monitor::Uart(o) => monitor::run(&o),
             Monitor::Console(o) => console::run(&o),
+            Monitor::Rtt { chip, elf, opts } => {
+                let target = monitor::rtt_target(chip, &elf, opts.port.as_deref())?;
+                monitor::report(&monitor::run_rtt(&target, &opts)?, monitor::Source::Rtt)
+            }
         },
         "trace" => match parse_trace(args)? {
             TraceCmd::Diff(o) => trace::diff(&o),
@@ -413,6 +423,7 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
     let mut ser = None;
     let mut idle = Some(monitor::DEFAULT_IDLE);
     let mut timeout = None;
+    let mut rtt: Option<PathBuf> = None;
     // The options that only shape the `--monitor` capture, by name.
     let mut capture_only: Vec<&str> = Vec::new();
 
@@ -432,6 +443,12 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
             "--board" => board = Some(args.next().context("--board needs a value")?),
             "--no-run" => no_run = true,
             "--monitor" => monitor = true,
+            "--rtt" => {
+                rtt = Some(PathBuf::from(
+                    args.next().context("--rtt needs the firmware's ELF")?,
+                ));
+                capture_only.push("--rtt");
+            }
             "-o" => {
                 out = Some(PathBuf::from(args.next().context("-o needs a value")?));
                 capture_only.push("-o");
@@ -468,6 +485,7 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
         idle,
         timeout,
         ser,
+        rtt,
     })
 }
 
@@ -539,12 +557,19 @@ fn parse_pack(args: impl Iterator<Item = String>) -> Result<pack::Options> {
 enum Monitor {
     Uart(monitor::Options),
     Console(console::Options),
+    Rtt {
+        chip: &'static str,
+        elf: PathBuf,
+        opts: monitor::Options,
+    },
 }
 
 fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
     let mut port: Option<PathBuf> = None;
     let mut baud = None;
     let mut use_console = false;
+    let mut rtt: Option<PathBuf> = None;
+    let mut board: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     let mut idle = Some(monitor::DEFAULT_IDLE);
     let mut timeout = None;
@@ -562,6 +587,12 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
                 );
             }
             "--console" => use_console = true,
+            "--rtt" => {
+                rtt = Some(PathBuf::from(
+                    args.next().context("--rtt needs the firmware's ELF")?,
+                ));
+            }
+            "--board" => board = Some(args.next().context("--board needs a value")?),
             // 0 means "never stop on silence" (stop with Ctrl-C).
             "--idle" => idle = parse_secs("--idle", args.next())?,
             "--timeout" => timeout = parse_secs("--timeout", args.next())?,
@@ -570,6 +601,29 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
         }
     }
 
+    if let Some(elf) = rtt {
+        if use_console {
+            bail!("--rtt and --console read different things; pass one");
+        }
+        if baud.is_some() {
+            bail!("--baud is for a USB-serial adapter; RTT has no baud rate");
+        }
+        let board = board.context("--rtt needs --board, for the chip probe-rs attaches to")?;
+        return Ok(Monitor::Rtt {
+            chip: monitor::rtt_chip(&board)?,
+            elf,
+            opts: monitor::Options {
+                port,
+                baud: monitor::DEFAULT_BAUD,
+                out,
+                idle,
+                timeout,
+            },
+        });
+    }
+    if board.is_some() {
+        bail!("--board is for --rtt; the UART capture reads any board");
+    }
     if use_console {
         // A CDC device has no baud rate; taking one silently would suggest
         // it does something.

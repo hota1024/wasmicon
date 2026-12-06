@@ -2662,3 +2662,530 @@ So docs/TODO.md §1.3.1 (3) is done: lcd-demo-rs (§20) and life-rs both draw on
   life-rs never returns; the FPS text also depends on real time (`apps/life-rs/src/lib.rs`)
 - The FPS on the screen was not recorded, and no `trace=off` build was run
 - Whether the RTS pulse boots the board every time: it worked on the one run above
+
+## 54. The trace over RTT on the ESP32-S3, with no UART0 (2026-12-01)
+
+Question: can the trace leave UART0 for a debug path, so that UART can become a resource the guest
+uses? The owner's direction of 2026-12-01 (docs/TODO.md §5-11): UART for apps, the trace and
+debugging over JTAG / SWD, the guest `log` on the USB console. This run checks the first part on the
+ESP32-S3: does a trace sent over RTT through the chip's USB-Serial-JTAG match the host, line for line?
+
+Board: the Waveshare ESP32-S3-Touch-LCD-2 of §41 (MAC `80:b5:4e:d9:31:c8`), connected only by its
+USB-C (`cu.usbmodem11401`, the native USB). No adapter on UART0. Before the run the board held the
+USB console test guest of another workstream (`verify/usb-console/flood.wat`); it was replaced with
+the owner's consent. Firmware: `ports/esp32s3 --features lcd2,trace-rtt` at the commit that adds
+`trace-rtt`, built from `b141cf3` with the change uncommitted. `trace-rtt` sends `LineKind::Trace` to a
+4 KiB RTT up channel in `BlockIfFull` mode (`rtt-target` 0.6.2) and keeps the log and the firmware
+lines on UART0. Host: macOS, espflash 4.5.0, probe-rs 0.32.0 (Homebrew `probe-rs-tools`); `probe-rs
+list` shows the board as `ESP JTAG -- 303a:1001`. Capture: `probe-rs attach --chip esp32s3
+--no-timestamps --no-location <elf>` with stdout redirected to a file, stopped with SIGINT, diffed
+with no editing.
+
+| Run | Result |
+|---|---|
+| `display-demo-rs` (3496 B), `[board.esp32s3-lcd2.display]` st7789 cs 45 dc 42 bl 1 | `trace diff` against `wasmicon run --trace`: **match, 1,164 lines** |
+| `bench-rs` (4781 B, `led = 2`), probe attached 1 s after the reset | **match, 12,028 lines** (`--ignore "bench name="`, 32 lines of timings left out); no NUL byte, `\r\n` line ends |
+| The same, probe attached 30 s after the reset | match, 12,028 lines. The buffer filled (write offset `0xfff`, read 0) and the firmware waited until the probe read; nothing was lost |
+| Probe attached across `espflash reset` | probe-rs printed `RTT read pointer changed, re-attaching` and captured the new run from `bench start` |
+| `--target-output-file <path>` | writes the same lines as stdout, without probe-rs's own messages; diffs as a match |
+
+The cost of the probe reading, from `bench-rs` (compute items, no host call inside the timed part):
+
+| `loop`, 1,000,000 iterations | us |
+|---|---|
+| Round 0, no probe attached | 7,045,896 |
+| Round 1, probe polling (three runs) | 7,097,190 / 7,098,886 / 7,097,375 |
+| Round 0, `probe-rs read` run by hand every 3 s | 8,310,635 |
+| Round 0, probe attaching at the start of the round | 7,311,530 |
+
+`fib`, `sieve` and `life` are slower by the same 0.7-0.9 % while the probe polls. So on Xtensa the
+probe's reads stop the core for a while; a steady poll costs under 1 %, a fresh connection much more.
+
+Speed: `gpio-write` sends 56 B of trace per call (`> ...pin.write(1, 0)` and `< 0`). Round 1 took
+491-574 ms for 1,000 calls, about 98-114 KB/s of trace. UART0 at 921600 baud carries at most
+92,160 B/s, so the same items would take at least 608 ms of UART time. **This comparison is
+computed**: no UART0 capture was made on this board.
+
+Starting the firmware: `probe-rs reset --chip esp32s3` left the chip where it was twice, both times
+after espflash had left it in the download mode (`deploy --no-run`); RAM still held the previous run's
+RTT buffer, which `probe-rs attach` read back as if it were new. `espflash reset` started the firmware
+3 times out of 3 (it failed twice out of 2 in §41).
+
+### What this measurement does not say
+
+- How long one probe read stops the core. A guest receiving on UART while the trace runs needs it
+- Whether a probe-free build can trace at all: with `trace-rtt` the firmware stops once 4 KiB of trace
+  waits, so the feature is off by default
+- `probe-rs reset` from running firmware, and why `espflash reset` worked here and not in §41
+- The ESP32-P4 and the ESP32-C5 (RISC-V) and the RP2350 (no SWD probe on hand); probe-rs 0.32 lists
+  all three chips
+- GPIO19 / GPIO20 (the USB D- / D+) are not reserved on the ESP32-S3, so a guest can open them and cut
+  the probe off
+
+## 55. The trace over RTT on the ESP32-P4 (Tab5) (2026-12-01)
+
+Question: does §54 hold on the ESP32-P4, a RISC-V core whose debug access differs from the
+ESP32-S3's Xtensa?
+
+Board: the M5Stack Tab5 (ESP32-P4 rev v1.0), connected only by its USB-C (`cu.usbmodem11401`,
+USB-Serial-JTAG; `probe-rs list` shows `ESP JTAG -- 303a:1001:30:ED:A0:E2:9D:0A`). The firmware it
+held before was replaced with the owner's consent. Firmware: `ports/esp32p4 --features trace-rtt`
+at the commit that adds `trace-rtt` to this port, the same change as the ESP32-S3's (4 KiB
+`BlockIfFull` up channel, `rtt-target` 0.6.2), built from `4e9eaa3` with the change uncommitted.
+Host and capture as in §54 (espflash 4.5.0, probe-rs 0.32.0, `--chip esp32p4`, plain redirect,
+SIGINT, no editing). The firmware was started with `espflash reset` (4 times out of 4).
+
+| Run | Result |
+|---|---|
+| `display-demo-rs` on the Tab5's own panel (`driver = "tab5"`), against `wasmicon run --trace --display-size 720x1280` | **match, 4,494 lines**, no NUL byte |
+| `bench-rs` (`led = 16`), probe attached 60 s after the reset | **match, 12,028 lines** (`--ignore "bench name="`). The firmware waited for the probe as on the S3 |
+
+The cost of the probe reading, from the same `bench-rs` run (round 0 before the probe was attached,
+round 1 with it polling):
+
+| Item | Round 0, no probe (us) | Round 1, probe polling (us) | Slower by |
+|---|---|---|---|
+| `loop` | 12,185,106 | 12,489,076 | 2.5 % |
+| `fib` | 1,386,119 | 1,437,522 | 3.7 % |
+| `sieve` | 3,559,520 | 3,719,884 | 4.5 % |
+| `life` | 1,483,764 | 1,549,793 | 4.5 % |
+
+Speed: `gpio-write` took 1.00-1.03 s for 1,000 calls (56 KB of trace) in every run, about 55 KB/s,
+**below** the 92,160 B/s of UART0 at 921600 baud. The probe is the limit, not the firmware:
+
+- `--speed 40000` gave the same time (probe-rs fell back to 24,000 kHz)
+- A 16 KiB channel instead of 4 KiB gave the same time (1.016-1.030 s), so it is not the poll interval
+- `probe-rs read` of 64 KiB of RAM took 1.02 s more than 1 KiB did, about 63 KB/s: the JTAG read rate
+  itself
+
+So on the ESP32-P4 a trace over RTT runs at about 0.6 times the speed of UART0, while on the ESP32-S3
+it ran faster than UART0 (§54).
+
+### What this measurement does not say
+
+- A `trace=off` baseline on the Tab5: its UART0 is reachable only on the M5-Bus, and no adapter was
+  attached, so how much of the 1.0 s is the firmware's own work is inferred, not measured
+- `probe-rs reset` on the P4
+- Whether another probe (an external JTAG adapter on the P4's JTAG pins) reads faster
+- The ESP32-C5 and the RP2350
+
+## 56. An RTT trace that waits only while a debugger is attached, on the ESP32-P4 (2026-12-01)
+
+Question: §54 and §55 left `trace-rtt` off by default because the firmware stops once 4 KiB of trace
+waits with no probe. Can the firmware wait for room only while a debugger is attached, and drop
+otherwise, without losing a line while a probe reads?
+
+Change: each port sends a trace line to RTT in one write and sets the channel mode before it:
+`BlockIfFull` while a debugger is attached, `NoBlockSkip` otherwise. `NoBlockSkip` commits a write
+only if all of it fits, so a dropped line is dropped whole. The ESP32-S3 asks
+`esp_hal::debugger::debugger_connected()` (the OCD enable bit, through `rer`). On the ESP32-P4 that
+function always returns false: esp-hal 1.2.2 does not list `ASSIST_DEBUG` for the P4, so the call
+compiled to a constant and a counter behind it vanished from the ELF. The P4 port reads bit 1
+(`CORE_0_DEBUG_MODULE_ACTIVE`) of `ASSIST_DEBUG` + 0x74 (0x3FF0_6074) itself, the bit ESP-IDF's
+`esp_cpu_dbgr_is_attached` reads on RISC-V; `probe-rs read` showed it as `0x2` while connected.
+
+Board, host and app as in §55 (`bench-rs`, 12,060 trace lines on the host). For the first three runs
+the firmware counted, in two statics read back with `probe-rs read`, the trace lines it handled and
+those it sent with a debugger seen; the counters are not committed.
+
+| Run | Seen attached / handled | Result |
+|---|---|---|
+| No probe; counters read 70 s after `espflash reset` | 0 / 12,060 | ran to the end, no wait |
+| Probe attached 1 s after the reset | 12,056 / 12,060 | `trace diff`: **match, 12,028 lines** (`--ignore "bench name="`). The 4 lines before the probe came fit in the buffer |
+| Probe attached for 25 s, then stopped with SIGINT | 6,028 / 12,060 | ran to the end after the probe left: the bit clears on detach |
+| The committed build (no counters), probe attached 1 s after the reset | - | match, 12,028 lines |
+
+The per-line copy and check cost time: `gpio-write` took 1.11-1.21 s for 1,000 calls against
+1.00-1.03 s in §55.
+
+### What this measurement does not say
+
+- The ESP32-S3 build: it compiles (clippy) but was not run; the board was not connected
+- A probe attached late now gets only what still sits in the buffer; earlier lines are gone, and
+  nothing in the trace says so. `trace diff` reports the first missing line as a mismatch
+- A firmware that traps or parks while a probe is attached still waits for room, as before
+
+## 57. The `! dropped` mark and the CLI's RTT capture, on the ESP32-P4 (Tab5) (2026-12-01)
+
+Question: does a capture that starts late carry the `! dropped <n>` mark (docs/abi-spec.md §9), do
+`trace diff` and `verify/diff-traces.sh` report it, and does `wasmicon deploy --monitor --rtt` capture a
+whole trace by itself (docs/decisions.md A-16)?
+
+Board, host and app as in §56 (`bench-rs`, 12,060 trace lines on the host). Firmware: `ports/esp32p4
+--features trace-rtt` at the commit that adds the mark (`fc6327a`). CLI: the commit that adds `--rtt`
+(`ee63ad9`), then the fix below.
+
+| Run | Result |
+|---|---|
+| `deploy --board esp32p4 --monitor --rtt <elf> --idle 30` | flashed with the app halted, `espflash reset`, `probe-rs attach`: 12,060 trace lines, `trace diff`: **match, 12,028 lines**, no mark |
+| The same with `--idle 5` | stopped after 4 lines: `loop` runs 12 s with no host call. Not an RTT matter; a UART capture stops the same way |
+| `espflash reset`, then `probe-rs attach` 25 s later (SIGINT before) | `! dropped 5890` at line 143; 142 + 5,890 + 6,028 = 12,060. `trace diff`: `incomplete: ... is missing 5890 trace lines before trace line 143`, exit 1 |
+| The same right after a `deploy --monitor --rtt` whose probe-rs the CLI had killed | no mark and every line came, but round 0 `gpio-write` took 7.78 s: the firmware waited with no probe attached |
+
+The last row is a fault of the CLI. `capture_cmd` ended the tool with a kill, which skips probe-rs's
+clean-up and leaves the debug module active (`CORE_0_DEBUG_MODULE_ACTIVE` stays 1), even across
+`espflash reset`. So the firmware kept seeing a debugger and waited for a reader that was gone. Fixed in
+the same branch: the CLI now sends SIGINT first and kills only after 5 s. After the fix, a `deploy
+--monitor --rtt` (probe-rs printed `Received Ctrl+C, exiting`) followed by a late attach gave
+`! dropped 5890` again and round 0 `gpio-write` took 1.19 s: no wait.
+
+### What this measurement does not say
+
+- The ESP32-S3: the mark and `--rtt` are untested there
+- A probe-rs killed from outside the CLI (a closed terminal, `kill -9`) still leaves the debug module
+  active; a power cycle or a clean `probe-rs attach` and Ctrl-C clears it. Not measured which
+- `diff-traces.sh` on a capture with a mark (its self-test covers it; the run above used the CLI)
+
+## 58. The RTT trace on the ESP32-C5 (2026-12-01)
+
+Question: does the RTT trace of §56 and §57 hold on the ESP32-C5, the third condition of
+docs/decisions.md A-16?
+
+Board: the Waveshare ESP32-C5-WIFI6-KIT of §49 and §53 (ESP32-C5 rev v1.0), connected only by its
+native "USB" port (`cu.usbmodem11401`; `probe-rs list` shows `ESP JTAG -- 303a:1001:38:44:BE:AA:0B:9C`).
+The CH343 "UART" port was not connected. The firmware it held was replaced with the owner's consent.
+Firmware: `ports/esp32c5 --features trace-rtt` at the commit that adds `trace-rtt` to this port, the
+same code as the S3 and P4 ports. On the C5, `esp_hal::debugger::debugger_connected()` reads the
+debug-module bit: esp-hal's build script sets `soc_has_assist_debug` for the C5 and not for the P4
+(the `output` of its build script in each port's target directory). App: `bench-rs` (`led = 2`).
+Host and CLI as in §57.
+
+| Run | Result |
+|---|---|
+| `deploy --board esp32c5 --monitor --rtt <elf> --idle 30` | 12,060 trace lines, `trace diff`: **match, 12,028 lines**, no mark |
+| `espflash reset`, then `probe-rs attach` 25 s later | `! dropped 5890` at line 143; `trace diff` reports the capture as incomplete |
+
+The cost of the probe reading (the late run: round 0 before the probe came, round 1 with it):
+
+| Item | Round 0, no probe (us) | Round 1, probe polling (us) | Slower by |
+|---|---|---|---|
+| `loop` | 10,200,099 | 10,222,879 | 0.2 % |
+| `fib` | 1,173,272 | 1,170,289 | -0.3 % |
+| `sieve` | 3,021,996 | 3,031,497 | 0.3 % |
+| `life` | 1,243,905 | 1,247,398 | 0.3 % |
+
+Within noise: in the first run, with the probe there from the start, round 0 `loop` took 10,241,385 us
+and round 1 10,145,941 us.
+
+Speed: `gpio-write` took 0.73-0.79 s for 1,000 calls (56 KB), about 71-77 KB/s: 0.8 times UART0 at
+921600 baud, between the S3 (§54, faster than UART0) and the P4 (§55, 0.6 times).
+
+### What this measurement does not say
+
+- How long a single probe read stops the core
+- A UART0 capture on this board for the same run, so the speed comparison is computed
+
+## 59. The RTT trace on the Freenove ESP32-S3, and where its buffer lives (2026-12-01)
+
+Question: the last condition of docs/decisions.md A-16: does the debugger-aware RTT trace (§56, §57)
+hold on the ESP32-S3, whose debugger check reads the Xtensa OCD enable bit instead of the RISC-V
+debug-module bit?
+
+Board: a Freenove ESP32-S3-WROOM (MAC `3c:0f:02:f5:04:6c`, rev v0.2), connected only by its `USB-OTG`
+port (`probe-rs list`: `ESP JTAG -- 303a:1001:3C:0F:02:F5:04:6C`). Firmware: `ports/esp32s3 --features
+trace-rtt`, the plain `esp32s3` profile (arena in DRAM). App: `bench-rs` (`led = 2`). Host and CLI as in
+§57.
+
+**First try: the firmware never started.** `deploy --monitor --rtt` captured 0 bytes. The strapping
+register read `0x8` (SPI flash boot) and the forced-download bit was 0, so the chip was not in the
+download mode; the RTT control block held stack-like bytes. The plain profile gives the arena all of
+DRAM and the native stack what is left: 17,472 B without `trace-rtt`, 13,116 B with it, since the 4 KiB
+channel went to `.bss` right below the stack. The runtime needs about 17 KB, so the stack ran over the
+control block at boot. The LCD-2 run of §54 used the `psram` build, whose arena is in PSRAM, so it did
+not show.
+
+Fix: the channel, its control block (`section_cb`) and the 512-byte line buffer, formerly a local on the
+stack, go to esp-hal's `.dram2_uninit`: `dram2_seg` (0x3FCD_B700..0x3FCE_D710), the RAM the ROM
+bootloader used, free at run time and unused by this port (§22). The stack is then 17,260 B. RTC FAST
+memory was tried first: the firmware started and filled the channel, but probe-rs 0.32 does not list
+0x600F_E000 as RAM for the ESP32-S3 (`probe-rs chip info esp32s3`) and never read it.
+
+| Run (after the fix) | Result |
+|---|---|
+| `deploy --board esp32s3 --monitor --rtt <elf> --idle 30` | 12,060 trace lines, `trace diff`: **match, 12,028 lines**, no mark. `gpio-write` 0.46-0.48 s for 1,000 calls, about 117-121 KB/s |
+| `espflash reset`, then `probe-rs attach` 20 s later | `! dropped 5894` at line 143; `trace diff` reports the capture as incomplete. Round 0 ran with no probe at the speed of §54 (`loop` 7,045,919 us against 7,045,896): no wait |
+
+`espflash reset` over the `USB-OTG` port started the firmware every time here (4 times), unlike the
+download-mode stops of docs/TODO.md §1.3 on another Freenove board.
+
+### What this measurement does not say
+
+- A larger app on the plain profile: the stack is 212 B smaller than without `trace-rtt`. bench-rs
+  ran; lcd-demo-rs, life-rs and the DOOM port were not run with `trace-rtt`
+- No link-time check stops a build whose stack falls below what the runtime needs, as the ESP32-P4
+  port has (`ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM`)
+
+## 60. What `trace-rtt` costs in flash and RAM (2026-12-01)
+
+Question: how much larger is a `trace-rtt` firmware than the UART0 one, in the flash image and in RAM?
+
+Builds of `ports/esp32s3` (plain profile), `ports/esp32p4` and `ports/esp32c5` at the commit of §59,
+release, sizes from `espflash save-image` (the image espflash writes) and the ELF (`size -A`, `nm`):
+
+| Port | Image, UART0 trace | Image, `trace-rtt` | Larger by |
+|---|---|---|---|
+| ESP32-S3 | 232,144 B | 234,800 B | 2,656 B (1.1 %) |
+| ESP32-P4 | 200,736 B | 203,168 B | 2,432 B (1.2 %) |
+| ESP32-C5 | 163,264 B | 166,144 B | 2,880 B (1.8 %) |
+
+A build with no trace (`--no-default-features`) is within 112 B of the UART0 one: the trace is formatted
+behind a run-time flag, so its code stays. All three images are far below the 16 MB of flash the app
+slot starts after.
+
+RAM: the channel (4 KiB), its control block and the 512 B line buffer, about 4.6 KB, plus about 200 B
+of other statics. Where they go decides what they cost, since on the S3 and the C5 the native stack is
+what the arena and the statics leave of main RAM:
+
+| Port | RTT buffers in | Native stack, UART0 → `trace-rtt` |
+|---|---|---|
+| ESP32-S3 | `dram2_seg` (§59) | 17,472 B → 17,260 B |
+| ESP32-P4 | `.bss` | 67,624 B → 63,284 B |
+| ESP32-C5 | `.bss` | 20,100 B → **15,764 B** |
+
+The C5 had the problem §59 found on the S3: below the ~17 KB the runtime needs. bench-rs ran in §58,
+but nothing larger was tried. Fixed as on the S3: the C5 port puts the three in `.dram2_uninit`, next to
+`SCRATCH` (8 KiB of its 64 KiB); the stack is 19,908 B. The P4 keeps them in `.bss`: its stack stays far
+above the 32 KiB floor its port sets.
+
+A floor now guards the S3 and the C5 as well: `ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM = "17000"` in
+each port's `.cargo/config.toml` makes the link fail below 17,000 B. Every feature set of both ports
+links (S3: default, `trace-rtt`, `lcd2`, `lcd2,trace-rtt`, `psram`, `psram,trace-rtt`, `hw-probe`,
+`trace-rtt,hw-probe`, `read-stats`, `psram-direct-read`, no default features; C5: default, `trace-rtt`,
+`hw-probe`, `trace-rtt,hw-probe`, no default features). Raised to 18,000 (S3) and 20,000 (C5) through the
+environment, the link failed with `Main stack is smaller than ... bytes.`
+
+### What this measurement does not say
+
+- The runtime's real stack peak. 17,000 B is a floor below the 17,472 B the S3 has run large apps with,
+  not a measured need; the guard catches a loss of kilobytes, not of a few hundred bytes
+- The C5 with the buffers in `dram2` on hardware: the board was not connected
+
+## 61. The native stack's peak on the ESP32-S3 (2026-12-01)
+
+Question: how much of its native stack does the ESP32-S3 firmware really use? The floor of §60
+(17,000 B) rested on what large apps had run with, not on a measured need.
+
+Tool: `stack-stats` (ESP32-S3, ESP32-C5 and ESP32-P4 ports) fills the stack from the word above esp-hal's
+guard (`__stack_chk_guard`, 60 B above the bottom; a store to it trips esp-hal's watchpoint) up to 512 B
+below `main`'s frame with `0xA5A5A5A5` at the start of `main` (`ports/common/src/stack.rs`).
+`verify/stack-peak.sh <chip> <elf>` reads the stack through the probe and reports the bytes from the
+lowest changed word up to `_stack_start`. `main`'s own frame and the 512 B count as used, so the figure
+errs high.
+
+Board: the Freenove ESP32-S3 of §59, `USB-OTG` only. Firmware: `ports/esp32s3` (plain profile) with
+`stack-stats`, and with `stack-stats,trace-rtt`. Each app was deployed with `--no-run`, started with
+`espflash reset`, and read 40 s later (life-rs never returns; it was read while running). No probe was
+attached during the runs, so `trace-rtt` dropped its lines.
+
+| App | UART0 trace: used of 17,408 B painted | `trace-rtt`: used of 17,196 B painted |
+|---|---|---|
+| bench-rs | 12,064 B | 14,848 B |
+| lcd-demo-rs | 12,064 B | 14,848 B |
+| life-rs (running) | 12,064 B | 14,848 B |
+| display-demo-rs | 12,064 B | 14,848 B |
+| sensor-display-rs (no sensor) | 12,064 B | 14,848 B |
+| touch-demo-rs (no touch panel) | 12,064 B | 14,848 B |
+
+The figure does not depend on the app: bench-rs read 12,064 B 3 s after the reset too. The deepest
+frame holds the guest module itself (`00 61 73 6d 01 00 00 00` at 0x3FCD7DCC in the `trace-rtt` build),
+so the peak is the boot-time read of the app slot, where `esp-storage` puts its 4 KiB sector buffer on
+the stack (docs/TODO.md §1.4); every host call of these apps stays above it. The stack between holds
+unused painted runs, so the frames are sparse rather than deep.
+
+So the native stack has 5,408 B to spare in the UART0 build (17,472 − 12,064) and 2,412 B in the
+`trace-rtt` build (17,260 − 14,848). The floor of 17,000 B leaves at least 2,152 B over the larger peak.
+
+### What this measurement does not say
+
+- Why the `trace-rtt` build reaches 2,784 B deeper on the same path. The builds inline differently; the
+  frames were not attributed to functions
+- The ESP32-C5 and the ESP32-P4: their ports have `stack-stats`, but were not measured
+- Apps this table does not list (the assets apps, the AssemblyScript and C apps, the DOOM port), and
+  error paths such as a trap
+- The `psram` and `lcd2` profiles, whose stacks are far larger
+
+## 62. The native stack's peak without esp-storage's sector buffer (2026-12-01)
+
+Question: §61 found the deepest frame of the ESP32-S3 firmware in the boot-time read of the app slot.
+How far does the peak fall when no flash read puts a 4 KiB buffer on the stack?
+
+Two changes, in all three ESP ports (S3, C5, P4):
+
+1. The reads in `main.rs` (app slot, config slot, assets directory) went through `FlashStorage::read`,
+   which puts a 4 KiB sector buffer on the stack on every call. They now go through the port's
+   `read_flash`, which the guest's asset reads already used: a word-aligned request straight into the
+   destination, anything else through a 256-byte window. The CRC pass over the slot reads into a
+   word-aligned 512-byte chunk.
+2. `read_flash` called `FlashStorage::read_nor`, documented to take its 4 KiB fallback only for an
+   unaligned destination. The disassembly shows it reserves the buffer in its frame either way
+   (`entry a1, 4144`). `read_flash` now reads whole words with `esp_storage::ll::spiflash_read` (the
+   ROM routine `read_nor` calls for an aligned request), in 4 KiB calls as `read_nor` does, with its own
+   bounds and alignment checks.
+
+Board, tools and method as in §61 (Freenove ESP32-S3, plain profile, `stack-stats`, read 40 s after
+`espflash reset`), plus `assets-rs` (its assets written with `wasmicon assets write`), whose asset reads
+run inside host calls.
+
+| App | UART0 trace: §61 → after 1 → after 1 and 2 | `trace-rtt`: §61 → after 1 → after 1 and 2 |
+|---|---|---|
+| bench-rs, lcd-demo-rs, life-rs | 12,064 → 8,880 → **5,632 B** | 14,848 → 11,936 → **9,040 B** |
+| assets-rs | (not run) → 11,056 → **6,560 B** | (not run) → 14,112 → **9,968 B** |
+
+With change 1 alone, `read_nor`'s frame still made `assets-rs` the deepest. After both, the stack has
+10,724 B to spare in the UART0 build (17,284 − 6,560) and 7,292 B in the `trace-rtt` build (17,260 −
+9,968), against 5,408 B and 2,412 B in §61. `assets-rs` captured over RTT with `deploy --monitor --rtt`
+matches the host (30 lines, with its asset reads).
+
+`main`'s own frame is 3,840 B in the UART0 build and 7,248 B in the `trace-rtt` build, and that
+3,408 B is most of the gap between the two builds on every path. Not the RTT write path: marking it
+`#[inline(never)]` left `main`'s frame unchanged, and both builds have the same set of functions. Why
+`main` grows is not known.
+
+### What this measurement does not say
+
+- The C5 and P4 ports: the same two changes compile there (fmt, clippy with every feature set), but
+  were not run on hardware after them
+- The `psram` and `lcd2` builds, where a read into PSRAM goes through the window (§33): unchanged
+  in kind, but not run
+- What grows `main`'s frame by 3,408 B with `trace-rtt`
+
+## 63. The new flash reads on the ESP32-C5 and the ESP32-S3 `psram` build (2026-12-01)
+
+Question: §62 changed every flash read of the ESP ports but ran only the plain ESP32-S3 build. Do the
+C5 and the S3 `psram` build (whose reads into PSRAM go through the window) still boot, read their
+assets and trace as the host does, and where does the C5's stack peak?
+
+Boards: the Freenove ESP32-S3 of §59 and the ESP32-C5 of §58, both on USB at once (native ports only).
+Firmware at the commit of §62 (`5931eb6`). Captures with `deploy --monitor --rtt --port <board>`, which
+picks the probe behind that port (`ba6e999`); `verify/stack-peak.sh` with `PROBE_RS_PROBE` set. The
+UART0 builds were started with `espflash reset` and read 40 s later.
+
+| Board, build | App | Trace (RTT) | Stack used of painted |
+|---|---|---|---|
+| S3 `psram,trace-rtt,stack-stats` (`esp32s3-psram`) | assets-rs | match, 30 lines | 9,984 of 312,716 B |
+| | bench-rs | match, 12,028 lines | 9,056 B |
+| C5 `stack-stats` (UART0 trace) | bench-rs, lcd-demo-rs | (not captured) | 5,456 of 19,848 B |
+| | assets-rs | (not captured) | 6,356 B |
+| C5 `trace-rtt,stack-stats` | bench-rs | match, 12,028 lines | 8,792 of 19,844 B |
+| | lcd-demo-rs | **match, 14,352 lines** | 8,792 B |
+| | assets-rs | match, 30 lines | 9,668 B |
+
+No capture carried a `! dropped` mark. The C5's peaks follow the S3's of §62 within a few hundred
+bytes; its stack is 19,908 B, so 10,240 B are left in the worst case (`trace-rtt`, assets-rs).
+
+### What this measurement does not say
+
+- The ESP32-P4: not connected
+- The S3 `lcd2` build (the LCD-2 board was not connected); it shares the `psram` build's read path
+
+## 64. The new flash reads on the ESP32-P4 (Tab5) (2026-12-01)
+
+Question: the last board of §62's change: does the P4 port still boot, read its assets and trace as the
+host does, and where does its stack peak?
+
+Board: the Tab5 of §55, on USB with the S3 and the C5 of §63 (`--port` and `PROBE_RS_PROBE` name it).
+Firmware: `ports/esp32p4` with `stack-stats`, and with `stack-stats,trace-rtt`, at `a517d8e`. Method as
+in §63 (UART0 builds read 45 s after `espflash reset`).
+
+| App | UART0 trace: used of 67,372 B painted | `trace-rtt`: trace over RTT | `trace-rtt`: used of 63,220 B painted |
+|---|---|---|---|
+| bench-rs | 5,920 B | match, 12,028 lines | 9,752 B |
+| lcd-demo-rs | 5,920 B | **match, 14,352 lines** | 9,752 B |
+| assets-rs | 6,804 B | match, 30 lines | 10,116 B |
+| display-demo-rs (the Tab5's panel) | 6,588 B | match, 4,494 lines | 9,900 B |
+
+No capture carried a `! dropped` mark. The peaks sit within 500 B of the S3's and the C5's (§62, §63);
+the P4's stack (63,284 B with `trace-rtt`) is far larger than any of them.
+
+So the reads of §62 hold on all three ESP ports: every board booted every app from its slot, the
+assets apps read their assets, and the RTT traces match the host.
+
+### What this measurement does not say
+
+- The `psram` build of the P4 port
+
+## 65. The new flash reads on the ESP32-P4 `psram` build (2026-12-01)
+
+Question: the one P4 build §64 left out: does `ports/esp32p4 --features psram` (the `esp32p4-psram`
+profile, arena in PSRAM) boot, read its assets and trace as the host does with the reads of §62?
+
+Board: the Tab5 of §64. Firmware: `ports/esp32p4 --features psram,trace-rtt,stack-stats` at `74593ac`.
+Assets written with `wasmicon assets write --board esp32p4-psram`. Method as in §64.
+
+| App | Trace over RTT | Stack used of 362,228 B painted |
+|---|---|---|
+| bench-rs | match, 12,028 lines | 9,656 B |
+| lcd-demo-rs | match, 14,352 lines | 9,656 B |
+| assets-rs | match, 30 lines | 10,020 B |
+| display-demo-rs | match, 4,494 lines | 9,804 B |
+
+No capture carried a `! dropped` mark.
+
+## 66. How long a probe's RTT reads stop the core (2026-12-01)
+
+Question: a guest that receives on UART while the trace runs over RTT loses bytes if the core stops for
+longer than the UART's receive FIFO lasts. How long, and how often, does a probe polling RTT stop each
+chip's core?
+
+Guest: a throwaway app (1,792 B, not committed) that calls `time.now-us` in a tight loop and logs, once a
+second, the loop count, the longest gap between two reads and how many gaps passed 50, 200 and 1,000 us.
+`time` is not traced, so only the one `log` a second goes to RTT. Firmware: each port with `trace-rtt`
+at `74593ac`. The board was started with `espflash reset`; `probe-rs attach` came 10 s later and read
+for 34 s (window 10 holds the attach).
+
+| Board | No probe: longest gap | Attach (window 10): longest gap | Probe polling: gaps over 200 us a second, longest | Reads a second, no probe → polling |
+|---|---|---|---|---|
+| ESP32-S3 (Xtensa) | 21 us | 209,678 us | 11-12, 1.05-1.90 ms | 48,633 → 48,175-48,367 (-0.6 %) |
+| ESP32-C5 (RISC-V) | 30 us | 29,710 us | **0**, 30 us | 33,671-33,928, unchanged |
+| ESP32-P4 (RISC-V) | 38 us | 14,660 us | 12-13, 6.0-9.0 ms (every one over 1 ms) | 26,712-26,757 → 25,188-25,372 (-5 %) |
+
+So probe-rs stops the core about a dozen times a second on the S3 (up to 1.9 ms each) and on the P4 (6
+to 9 ms each), and not at all on the C5, where its reads go around the core; attaching stops every chip
+once, for 15 to 210 ms. This matches the compute cost of §54, §55 and §58.
+
+For a guest UART on the S3 or the P4 this means: at 115,200 baud a 128-byte receive FIFO fills in about
+11 ms, so the P4's 9 ms stops come close; at 921,600 baud it fills in 1.4 ms, so both chips' stops
+overrun it unless the UART is read by DMA or an interrupt that the stop does not hold up. The attach
+stop overruns any FIFO.
+
+### What this measurement does not say
+
+- Whether interrupts run during these stops (a halted core runs none), so whether an interrupt-driven
+  UART loses bytes too; only the guest's view of time was measured
+- Whether a lower probe-rs poll rate or another probe changes the stops
+
+## 67. The fixes of the review of PR #32, on the three ESP boards (2026-12-01)
+
+Question: do the fixes of the `/code-review` of PR #32 (commits `1cacc2d` ... `2296c23`) hold on hardware:
+the RTT wait that stops for a reader that has gone, the firmware lines over RTT, the 16 KiB channel, the
+aligned-head flash reads, and the CLI's checks before flashing?
+
+Boards: the Freenove ESP32-S3, the ESP32-C5 and the Tab5 of §63 and §64, all on USB at once. Firmware:
+each port with `trace-rtt,stack-stats` at those commits; the CLI built from them.
+
+| Check | S3 | C5 | P4 |
+|---|---|---|---|
+| `deploy --monitor --rtt`, bench-rs | match, 12,028 lines | match | match |
+| lcd-demo-rs | match, 14,352 lines | match | match |
+| assets-rs (assets written first) | match, 30 lines | match | match |
+| The capture holds the `wasmicon id` line (firmware lines over RTT) | yes | yes | yes |
+| Stack used, worst of the three apps | 9,984 of 17,196 B | 9,668 of 19,844 B | 10,116 of 50,420 B |
+| A `[runtime] jit = true` app on a firmware without the JIT, over RTT | exit 1, "the app asks for the JIT, but the firmware ... has none" | same | same |
+| bench-rs capture cut by `--timeout` while lines streamed, a probe attached 60 s later | no line of round 1 or `bench done` came: the firmware had run to the end | same | same |
+
+The P4's stack is 50,420 B painted (about 51 KB) with the 16 KiB channel in `.bss`, against 63 KB before.
+`verify/stack-peak.sh` on a C5 firmware built without `stack-stats` now fails with "no painted word"
+(exit 1) instead of reporting the whole stack as used.
+
+A misreading on the way: the first check of the cut capture used lcd-demo-rs and read, 40 s later, lines
+that ended in `< 0` and `! dropped 1` alternating, and took them for a firmware still running. They were
+the buffer's last lines from before the app finished: once the channel was nearly full, a long trace
+line no longer fit and was dropped while the next short `< 0` and its mark still did. bench-rs settles
+it, since a firmware that had stopped would have gone on with round 1 when the probe came back.
+
+### What this measurement does not say
+
+- A CH343 port given to `--rtt`: none was attached; the refusal is covered by tests only
+- A debugger attached but not reading (gdb): the one-second limit and the stalled output are covered by
+  the tests in `ports/common/tests/serial.rs` only
+- The S3 `lcd2` build (board not attached)
