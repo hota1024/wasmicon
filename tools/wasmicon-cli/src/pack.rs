@@ -357,6 +357,16 @@ pub fn describe_buses(w: &Wiring) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Describes the pins of the guest's UART as the boot banner does
+/// (`uart1=tx=17 rx=18`).
+#[must_use]
+pub fn describe_uart(u: roles::UartPins) -> String {
+    let mut line = [0u8; 32];
+    let mut out = wasmicon_port::fmt::Buf::new(&mut line);
+    u.encode(&mut out);
+    format!("uart1={}", String::from_utf8_lossy(out.as_bytes()))
+}
+
 /// Describes the touch entry as the boot banner does (`tab5`,
 /// `xpt2046 cs=16 irq=17 x-min=200 ...`).
 #[must_use]

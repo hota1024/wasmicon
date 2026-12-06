@@ -12,10 +12,18 @@
 # ESP32-S3 has no job: it needs the Xtensa toolchain that espup installs, which is not
 # available on the runner. Check it locally with
 #   sh ports/esp32s3/build.sh clippy --release -- -D warnings
+#   sh ports/esp32s3/build.sh clippy --release --features trace -- -D warnings
+#   sh ports/esp32s3/build.sh clippy --release --features trace,jit -- -D warnings
 #   sh ports/esp32s3/build.sh clippy --release --features hw-probe -- -D warnings
 #   sh ports/esp32s3/build.sh clippy --release --features lcd2 -- -D warnings
-# (the second keeps src/probe.rs, used only for hardware triage, from rotting;
-# the third builds the Waveshare ESP32-S3-Touch-LCD-2 firmware).
+# (the default build has no trace, docs/decisions.md A-20, so the second and third
+# check the trace builds; the fourth keeps src/probe.rs, used only for hardware triage,
+# from rotting; the fifth builds the Waveshare ESP32-S3-Touch-LCD-2 firmware).
+#
+# Every port job lints the four variants a release ships (docs/firmware-manager.md §4):
+# the default build (`notrace`), `jit`, `trace` and `trace,jit`, and builds the default
+# and `trace`. The P4 job also lints and builds its `psram` profile with and without
+# `trace`.
 name: ci
 
 on:
@@ -104,6 +112,10 @@ jobs:
       - run: cargo clippy --release -- -D warnings
       - run: cargo clippy --release --features jit -- -D warnings
       - run: cargo build --release
+      # The trace builds; the default one has none (docs/decisions.md A-20).
+      - run: cargo clippy --release --features trace -- -D warnings
+      - run: cargo clippy --release --features trace,jit -- -D warnings
+      - run: cargo build --release --features trace
 
   # RP2350 port. Only checks that the thumbv8m build passes (no hardware in CI).
   rp2350:
@@ -120,6 +132,10 @@ jobs:
       - run: cargo clippy --release -- -D warnings
       - run: cargo clippy --release --features jit -- -D warnings
       - run: cargo build --release
+      # The trace builds; the default one has none (docs/decisions.md A-20).
+      - run: cargo clippy --release --features trace -- -D warnings
+      - run: cargo clippy --release --features trace,jit -- -D warnings
+      - run: cargo build --release --features trace
 
   # ESP32-C5 port. RISC-V, so upstream Rust builds it (no espup needed).
   # Only checks that the riscv32imac build passes (no hardware in CI).
@@ -137,6 +153,14 @@ jobs:
       - run: cargo clippy --release -- -D warnings
       - run: cargo clippy --release --features jit -- -D warnings
       - run: cargo build --release
+      # The trace build over RTT; the default one, above, has none and is the
+      # release's `notrace` variant (docs/decisions.md A-20). Then the trace on
+      # UART0 instead of RTT (docs/decisions.md A-16).
+      - run: cargo clippy --release --features trace -- -D warnings
+      - run: cargo clippy --release --features trace,jit -- -D warnings
+      - run: cargo build --release --features trace
+      - run: cargo clippy --release --features trace-uart -- -D warnings
+      - run: cargo build --release --features trace-uart
 
   # ESP32-P4 port. RISC-V like the C5; the build also links in pre-v3.x and
   # the local esp-sync copy, so a change upstream that breaks them shows here.
@@ -155,13 +179,24 @@ jobs:
       - run: cargo clippy --release -- -D warnings
       - run: cargo clippy --release --features jit -- -D warnings
       - run: cargo build --release
+      # The trace build over RTT; the default one, above, has none and is the
+      # release's `notrace` variant (docs/decisions.md A-20). Then the trace on
+      # UART0 instead of RTT (docs/decisions.md A-16).
+      - run: cargo clippy --release --features trace -- -D warnings
+      - run: cargo clippy --release --features trace,jit -- -D warnings
+      - run: cargo build --release --features trace
+      - run: cargo clippy --release --features trace-uart -- -D warnings
+      - run: cargo build --release --features trace-uart
       # The `esp32p4-psram` firmware: the arena in PSRAM, and the Tab5 panel's
-      # frame buffer after it.
+      # frame buffer after it. Without and with the trace, as the release
+      # ships it.
       - run: cargo clippy --release --features psram -- -D warnings
       - run: cargo build --release --features psram
+      - run: cargo clippy --release --features trace,psram -- -D warnings
+      - run: cargo build --release --features trace,psram
 
   # ESP32-S3 is not built in CI: it needs the Xtensa toolchain from espup.
-  # Check it locally with the two commands in the file header (the same combination as the
+  # Check it locally with the commands in the file header (the same combination as the
   # rp2350 job, plus the hw-probe triage feature).
 
   # Differential test against wasmtime: the same .wasm must produce the same trace in

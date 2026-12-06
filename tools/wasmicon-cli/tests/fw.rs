@@ -211,26 +211,48 @@ fn install_takes_the_board_s_build_and_checks_its_hash() {
         &[
             (&profile::RP2350, Variant::ALL[0]),
             (&profile::RP2350, Variant::ALL[1]),
+            (&profile::RP2350, Variant::ALL[2]),
             (&profile::ESP32C5, Variant::ALL[0]),
         ],
     );
     let home = source.parent().expect("parent").join("home");
     std::fs::create_dir_all(&home).expect("creates");
 
+    // The default variant has no trace (docs/decisions.md A-20), and the
+    // output says how to get one that has.
     let (ok, out) = wasmicon(
         &home,
         &source,
         &["fw", "install", "0.3.1", "--board", "rp2350"],
     );
     assert!(ok, "{out}");
-    assert!(out.contains("installed 0.3.1/rp2350/trace"), "{out}");
+    assert!(out.contains("installed 0.3.1/rp2350/notrace "), "{out}");
+    assert!(
+        out.contains("fw flash 0.3.1/rp2350/notrace\n") && out.contains("--variant trace "),
+        "{out}"
+    );
     let (ok, out) = wasmicon(&home, &source, &["fw", "list"]);
     assert!(ok, "{out}");
-    assert!(out.contains("0.3.1/rp2350/trace "), "{out}");
-    assert!(
-        !out.contains("trace+jit"),
-        "only the default variant: {out}"
+    assert!(out.contains("0.3.1/rp2350/notrace "), "{out}");
+    assert!(!out.contains("/trace"), "only the default variant: {out}");
+
+    // The trace variant on request.
+    let (ok, out) = wasmicon(
+        &home,
+        &source,
+        &[
+            "fw",
+            "install",
+            "0.3.1",
+            "--board",
+            "rp2350",
+            "--variant",
+            "trace",
+        ],
     );
+    assert!(ok, "{out}");
+    assert!(out.contains("fw flash 0.3.1/rp2350/trace\n"), "{out}");
+    assert!(!out.contains("sends no trace"), "{out}");
 
     // The JIT variant on request.
     let (ok, out) = wasmicon(
@@ -266,12 +288,122 @@ fn install_takes_the_board_s_build_and_checks_its_hash() {
     let (ok, out) = wasmicon(&home, &source, &["fw", "flash", "0.3.1/rp2350/trace"]);
     assert!(!ok && out.contains("does not match its manifest"), "{out}");
 
-    // Not installed yet: the error names the install.
+    // Not installed yet: the error names the install, with the variant,
+    // which is not the default one.
     let (ok, out) = wasmicon(&home, &source, &["fw", "flash", "0.3.1/esp32c5/trace"]);
     assert!(
-        !ok && out.contains("fw install 0.3.1 --board esp32c5"),
+        !ok && out.contains("fw install 0.3.1 --board esp32c5 --variant trace`"),
         "{out}"
     );
+    // A version with no manifest in the store at all: the same message
+    // (`fw::installed_build`, which the RTT capture's ELF lookup shares).
+    let (ok, out) = wasmicon(&home, &source, &["fw", "flash", "0.9.9/esp32c5/trace"]);
+    assert!(
+        !ok && out.contains("`0.9.9/esp32c5/trace` is not installed")
+            && out.contains("fw install 0.9.9 --board esp32c5"),
+        "{out}"
+    );
+}
+
+#[test]
+fn install_all_names_the_default_and_the_trace_build_to_flash() {
+    let builds: Vec<(&profile::Profile, Variant)> = Variant::ALL
+        .iter()
+        .map(|v| (&profile::RP2350, *v))
+        .collect();
+    let source = fake_release("install-all", "0.3.1", &builds);
+    let home = source.parent().expect("parent").join("home");
+    std::fs::create_dir_all(&home).expect("creates");
+
+    // Every variant is installed, so the trace one is not asked for again;
+    // the output names it to flash instead.
+    let args = [
+        "fw",
+        "install",
+        "0.3.1",
+        "--board",
+        "rp2350",
+        "--variant",
+        "all",
+    ];
+    let (ok, out) = wasmicon(&home, &source, &args);
+    assert!(ok, "{out}");
+    assert!(out.contains("fw flash 0.3.1/rp2350/notrace\n"), "{out}");
+    assert!(
+        out.contains("notrace sends no trace; for deploy --monitor and trace diff flash\n  0.3.1/rp2350/trace\n"),
+        "{out}"
+    );
+    assert!(!out.contains("as well"), "{out}");
+
+    // With `--board`, a `[runtime] jit` project is still read for the
+    // variant to flash.
+    std::fs::write(
+        home.join("wasmicon.toml"),
+        "version = 1\n[runtime]\njit = true\n",
+    )
+    .expect("writes");
+    let (ok, out) = wasmicon(&home, &source, &args);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("fw flash 0.3.1/rp2350/notrace+jit\n")
+            && out.contains("trace diff flash\n  0.3.1/rp2350/trace+jit\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_trace_fix_names_a_release_only_when_it_is_installed() {
+    // A build by hand carries the port's package version, which names no
+    // release; only the store tells it from one (`fw::installed_release`).
+    // `trace diff` gives the fix for a `trace=off` capture without a board.
+    let source = fake_release(
+        "fix-release",
+        "0.3.1",
+        &[(&profile::RP2350, Variant::ALL[2])],
+    );
+    let home = source.parent().expect("parent").join("home");
+    std::fs::create_dir_all(&home).expect("creates");
+    let (ok, out) = wasmicon(
+        &home,
+        &source,
+        &["fw", "install", "0.3.1", "--board", "rp2350"],
+    );
+    assert!(ok, "{out}");
+    let traced = home.join("a.log");
+    std::fs::write(&traced, "> a/b(1)\n< 0\n").expect("writes");
+    let diff = |fw: &str| {
+        let off = home.join("off.log");
+        std::fs::write(
+            &off,
+            format!("wasmicon id rp2350 fw={fw} git=x trace=off pages=4\n[wasm] hi\n"),
+        )
+        .expect("writes");
+        let (ok, out) = wasmicon(
+            &home,
+            &source,
+            &[
+                "trace",
+                "diff",
+                traced.to_str().expect("utf-8"),
+                off.to_str().expect("utf-8"),
+            ],
+        );
+        assert!(!ok, "{out}");
+        out
+    };
+    let out = diff("0.3.1");
+    assert!(
+        out.contains("install and flash its trace build: `wasmicon fw install 0.3.1 --board rp2350 --variant trace`"),
+        "{out}"
+    );
+    for name in ["0.1.0", "0.3.1+local.1a2b"] {
+        let out = diff(name);
+        assert!(
+            out.contains("build the port with `trace`: `cd ports/rp2350")
+                && out.contains("`wasmicon fw install <version> --board rp2350 --variant trace`"),
+            "{name}: {out}"
+        );
+    }
 }
 
 #[test]
@@ -284,7 +416,15 @@ fn a_download_that_does_not_match_is_not_kept() {
     let (ok, out) = wasmicon(
         &home,
         &source,
-        &["fw", "install", "0.3.1", "--board", "rp2350"],
+        &[
+            "fw",
+            "install",
+            "0.3.1",
+            "--board",
+            "rp2350",
+            "--variant",
+            "trace",
+        ],
     );
     assert!(!ok && out.contains("does not match the manifest"), "{out}");
     let (_, out) = wasmicon(&home, &source, &["fw", "list"]);

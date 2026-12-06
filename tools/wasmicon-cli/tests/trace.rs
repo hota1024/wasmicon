@@ -350,3 +350,120 @@ fn touch_reads_extracted_from_a_trace_replay_it_exactly() {
     let again = wasmicon_host::parse_touch_script(&written).expect("the written script parses");
     assert_eq!(run_touch_demo(&wasm, again), first);
 }
+
+#[test]
+fn a_capture_with_dropped_lines_is_not_a_match() {
+    let f = Fixtures::new("dropped");
+    let a = f.write("a.log", TRACE.as_bytes());
+    // The same calls, but the port dropped two lines before the second call
+    // and wrote its mark there. Without the mark both would still differ;
+    // with it, they must not match even when the kept lines happen to.
+    let b = f.write(
+        "b.log",
+        b"> wasmicon:hal/log@0.1.0/log(2, \"blink start\")\r\n<\r\n! dropped 2\r\n",
+    );
+    assert_agree(&a, &b, false, "dropped at the end");
+
+    let bytes = std::fs::read(&b).expect("cannot read");
+    let t = trace::normalize(&bytes);
+    assert_eq!(t.lines.len(), 2);
+    assert_eq!(t.dropped, vec![(3, 2)]);
+
+    // A mark in both captures at the same place is still not a match.
+    let c = f.write("c.log", &bytes);
+    assert_agree(&b, &c, false, "dropped in both");
+}
+
+#[test]
+fn a_capture_of_a_notrace_build_says_so() {
+    // The default build has no trace (docs/decisions.md A-20); its
+    // identity line says `trace=off`. `trace diff` and `trace replay` name
+    // that and the fix instead of "check that the capture was not cut
+    // short".
+    let f = Fixtures::new("notrace");
+    let a = f.write("a.log", TRACE.as_bytes());
+    let off = f.write(
+        "off.log",
+        b"wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 git=x trace=off jit pages=4\r\n\
+          [wasm] blink start\r\n",
+    );
+    let e = cli_says_match(&a, &off).expect_err("no trace");
+    assert!(
+        e.contains("its firmware says `trace=off`")
+            && e.contains("--variant trace+jit`")
+            && e.contains("--features trace,jit`"),
+        "{e}"
+    );
+    assert!(!script_verdict(&a, &off).matched, "the script fails too");
+    for uart in [false, true] {
+        let e = trace::replay(&trace::ReplayOptions {
+            log: off.clone(),
+            out: None,
+            touch: false,
+            uart,
+        })
+        .expect_err("refused");
+        assert!(format!("{e:#}").contains("`trace=off`"), "{e:#}");
+    }
+}
+
+#[test]
+fn replay_refuses_a_capture_with_dropped_lines() {
+    // Reads lost with the dropped lines would shift every later read.
+    let f = Fixtures::new("replay-dropped");
+    let log = f.write(
+        "late.log",
+        b"> wasmicon:hal/log@0.1.0/log(2, \"x\")\r\n<\r\n! dropped 40\r\n",
+    );
+    for uart in [false, true] {
+        let e = trace::replay(&trace::ReplayOptions {
+            log: log.clone(),
+            out: None,
+            touch: false,
+            uart,
+        })
+        .expect_err("refused");
+        assert!(format!("{e:#}").contains("! dropped"), "{e:#}");
+    }
+}
+
+fn run_uart_loopback(wasm: &[u8], replay: Option<Vec<wasmicon_host::hal::UartReply>>) -> String {
+    let opts = wasmicon_host::Options {
+        trace: true,
+        uart_replay: replay,
+        ..Default::default()
+    };
+    match wasmicon_host::run_wasm_opts(wasm, opts) {
+        Ok(out) => out.trace,
+        Err(e) => panic!(
+            "uart-loopback-rs failed: {} [{}]",
+            e.reason(),
+            e.kind().name()
+        ),
+    }
+}
+
+/// A trace replays on the host: the UART reads extracted from it
+/// (`trace replay --uart`), replayed with `run --uart-replay`, give the same
+/// trace, timeouts and the overrun included. A board's trace with a TX-RX
+/// jumper has the same lines, so the same holds for one.
+#[test]
+fn uart_reads_extracted_from_a_trace_replay_it_exactly() {
+    let wasm = build("uart-loopback-rs");
+    let first = run_uart_loopback(&wasm, None);
+    assert!(first.contains(r#"log(2, "uart-loopback done")"#), "{first}");
+
+    let reads = trace::uart_reads(&trace::normalize(first.as_bytes())).expect("uart reads");
+    assert!(
+        reads.contains(&wasmicon_host::hal::UartReply::Timeout),
+        "{reads:?}"
+    );
+    assert!(
+        reads.contains(&wasmicon_host::hal::UartReply::Io),
+        "{reads:?}"
+    );
+
+    let written = trace::format_uart_replay(&reads, "a test");
+    let again = wasmicon_host::parse_uart_replay(&written).expect("the written replay parses");
+    assert_eq!(run_uart_loopback(&wasm, Some(again)), first);
+}

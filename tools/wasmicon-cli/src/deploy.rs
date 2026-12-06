@@ -54,6 +54,12 @@ pub struct Options {
     /// `--ser`: the USB serial number of the Pico to write (`None` = the one
     /// picotool finds; it refuses when it finds several).
     pub ser: Option<String>,
+    /// `--elf`: the firmware's ELF for the RTT capture of an ESP32 board
+    /// (`None` = the installed build the board names, `fw current`).
+    pub elf: Option<PathBuf>,
+    /// `--uart`: capture UART0 on an ESP32 board instead of RTT (a firmware
+    /// built with `trace-uart`).
+    pub uart: bool,
 }
 
 /// Everything decided before flashing. The only side effect is writing the
@@ -88,6 +94,10 @@ pub struct Plan {
     /// The bus pins written alongside (`spi0=sck=1 ...`), if the table
     /// moves any (docs/abi-spec.md §8).
     pub buses: Option<String>,
+    /// The pins of the guest's UART written alongside (`uart1=tx=17 rx=18`),
+    /// if the table gives them and the app imports `uart`
+    /// (docs/abi-spec.md §8).
+    pub uart: Option<String>,
 }
 
 /// One file handed to the flasher.
@@ -113,6 +123,9 @@ pub struct Mode {
     pub hand_off: bool,
     /// Flashing and the trace share one serial port.
     pub shared_port: bool,
+    /// Capture the trace over RTT (`monitor::run_rtt`), the default for an
+    /// ESP32 board (docs/decisions.md A-16).
+    pub rtt: bool,
 }
 
 impl Mode {
@@ -122,7 +135,12 @@ impl Mode {
         // A board with a shared port leaves the capture to the same tool
         // (docs/verification-report.md §10).
         let shared_port = matches!(flasher, Flasher::Espflash { .. });
-        let hand_off = opts.monitor && !opts.no_run && shared_port;
+        // An ESP32 board traces over RTT (docs/decisions.md A-16), captured
+        // by `monitor::run_rtt`, which resets by itself; `--uart` hands the
+        // UART0 capture to espflash as before.
+        let capture = opts.monitor && !opts.no_run;
+        let rtt = capture && shared_port && !opts.uart;
+        let hand_off = capture && shared_port && opts.uart;
         Mode {
             // `--no-run` must not run the app either. `espflash write-bin`
             // does `--after hard-reset` by default, and `deploy` follows
@@ -130,9 +148,10 @@ impl Mode {
             // without this the app runs right after flashing while the output
             // says "runs on the next reset" (a lie). Nobody wants that before
             // attaching a probe or on a board wired to a motor.
-            keep_halted: hand_off || opts.no_run,
+            keep_halted: hand_off || rtt || opts.no_run,
             hand_off,
             shared_port,
+            rtt,
         }
     }
 }
@@ -171,9 +190,8 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
             opts.path.display()
         );
     }
-    let display = opts.manifest.as_ref().and_then(|m| m.display(board));
-    let touch = opts.manifest.as_ref().and_then(|m| m.touch(board));
-    let verdict = check::judge(&wasm, board, &facts, declared, &provided, display, touch);
+    let tables = check::Tables::of(opts.manifest.as_ref(), board);
+    let verdict = check::judge(&wasm, board, &facts, declared, &provided, tables);
     if !verdict.is_ok() {
         bail!(
             "check failed ({} failures on {}); see `wasmicon check {} --board {}`",
@@ -203,9 +221,11 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
     check_flash_baud(opts.flash_baud, slot.flasher)?;
     check_ser(opts.ser.as_deref(), slot.flasher)?;
     // The wiring table (docs/app-workflow.md §3.9). The firmware has no
-    // default table, so it is written every time.
+    // default table, so it is written every time. The UART line only for an
+    // app that imports `uart`: it needs format version 7, which an older
+    // firmware refuses whole, roles and all.
     let wiring = match &opts.manifest {
-        Some(m) => m.wiring(board)?,
+        Some(m) => m.wiring(board, facts.per_iface.contains_key("uart"))?,
         None => Wiring::EMPTY,
     };
     let regions = pack::regions(&app, board, &wiring)?;
@@ -224,6 +244,7 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         display: pack::describe_display(&wiring),
         touch: pack::describe_touch(&wiring),
         buses: pack::describe_buses(&wiring),
+        uart: wiring.uart1.map(pack::describe_uart),
     })
 }
 
@@ -299,6 +320,12 @@ pub const BUS_FIRMWARE_NOTE: &str = "  note: bus lines need a firmware whose `wa
      `roles=v6` or later;\n        an older one boots with no roles. Flash the firmware first \
      if it predates them";
 
+/// Printed under `uart:`. A firmware built before the UART line refuses the
+/// whole table (`roles format version not supported`) and runs with no roles.
+pub const UART_FIRMWARE_NOTE: &str = "  note: the uart line needs a firmware whose `wasmicon id` line \
+     says `roles=v7` or later;\n        an older one boots with no roles. Flash the firmware first \
+     if it predates it";
+
 pub fn run(opts: &Options) -> Result<bool> {
     let plan = prepare(opts)?;
 
@@ -316,6 +343,10 @@ pub fn run(opts: &Options) -> Result<bool> {
     if let Some(b) = &plan.buses {
         println!("  buses: {b}");
         println!("{}", BUS_FIRMWARE_NOTE);
+    }
+    if let Some(u) = &plan.uart {
+        println!("  uart: {u}");
+        println!("{}", UART_FIRMWARE_NOTE);
     }
     if let Some(d) = &plan.display {
         println!("  display: {d}");
@@ -337,10 +368,36 @@ pub fn run(opts: &Options) -> Result<bool> {
                 "deploy --monitor checks the boot log for it"
             }
         );
-        println!("       build one: {}", jit_build_command(plan.board));
+        println!(
+            "       build one: {}",
+            if opts.monitor && !opts.no_run {
+                jit_trace_build_command(plan.board, opts.uart)
+            } else {
+                jit_build_command(plan.board)
+            }
+        );
     }
 
     let mode = Mode::of(opts, plan.slot.flasher);
+    // Settled before anything is flashed, like every other bad option: the
+    // app is flashed halted for the RTT capture, so a failure after the
+    // write would leave the board parked in its bootloader.
+    let rtt = if mode.rtt {
+        Some(monitor::rtt_target(
+            plan.board,
+            opts.elf.as_deref(),
+            opts.port.as_deref(),
+            plan.jit,
+        )?)
+    } else {
+        if opts.elf.is_some() {
+            bail!("--elf is for the RTT capture of an ESP32 board (--monitor without --uart)");
+        }
+        if opts.uart && !mode.shared_port {
+            bail!("--uart is for an ESP32 board; a Pico's trace is always on UART0");
+        }
+        None
+    };
 
     // With `--monitor` on a board whose trace has its own port, open the port
     // and set the baud rate before anything is flashed: the app starts right
@@ -359,8 +416,10 @@ pub fn run(opts: &Options) -> Result<bool> {
     // espflash picks a port on each call (and asks, on a terminal), so pick
     // it once here.
     let port = match (opts.port.clone(), plan.writes.len(), plan.slot.flasher) {
+        // The RTT capture flashes through the port it resets and reads through.
+        _ if rtt.is_some() => rtt.as_ref().map(|t| t.port.clone()),
         (None, 2.., Flasher::Espflash { .. }) => Some(
-            monitor::choose(&monitor::ports(), None)
+            monitor::choose_flash(&monitor::ports())
                 .context("the espflash calls must reach one board")?,
         ),
         (p, ..) => p,
@@ -384,6 +443,30 @@ pub fn run(opts: &Options) -> Result<bool> {
         return Ok(true);
     }
 
+    if let Some(target) = &rtt {
+        println!("-> resetting and capturing the trace over RTT:");
+        let taken = monitor::run_rtt(
+            target,
+            &monitor::Options {
+                port: None,
+                baud: monitor::DEFAULT_BAUD,
+                out: opts.out.clone(),
+                idle: opts.idle,
+                timeout: opts.timeout,
+                source: monitor::Source::Rtt,
+            },
+        );
+        if taken.is_err() {
+            eprintln!(
+                "  the board may be parked in the bootloader (flashed with --after no-reset).\n  \
+                 press RST or run deploy again"
+            );
+        }
+        // The firmware's own lines go to RTT too, so the boot log's JIT line
+        // is there to judge.
+        return judge_capture(&plan, &taken?, monitor::Source::Rtt);
+    }
+
     // Only espflash hands off, so the chip name is there.
     if let (true, Flasher::Espflash { chip }) = (mode.hand_off, plan.slot.flasher) {
         // `espflash monitor` resets through DTR/RTS and then reads. The port
@@ -401,6 +484,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                 out: opts.out.clone(),
                 idle: opts.idle,
                 timeout: opts.timeout,
+                source: monitor::Source::UartEsp,
             },
         );
         if taken.is_err() {
@@ -413,15 +497,33 @@ pub fn run(opts: &Options) -> Result<bool> {
                  press EN or run deploy again"
             );
         }
-        return judge_capture(&plan, &taken?);
+        return judge_capture(&plan, &taken?, monitor::Source::UartEsp);
     }
 
     // Both flashers have started the app by now (`write-bin` resets,
     // `picotool reboot` runs it).
     let Some(session) = session else {
         println!("-> running. To capture the trace:");
-        println!("    wasmicon monitor -o app.log   # then reset the board");
+        if mode.shared_port {
+            // An ESP32 board traces over RTT (docs/decisions.md A-16).
+            println!(
+                "    wasmicon monitor --board {} -o app.log   # resets the board",
+                plan.board.name
+            );
+        } else {
+            println!("    wasmicon monitor -o app.log   # then reset the board");
+        }
         println!("  next time, deploy --monitor does both in one step");
+        // The default build has no trace (docs/decisions.md A-20); the app
+        // runs on it all the same, so this is only said.
+        println!(
+            "  both need a firmware built with the trace (`wasmicon fw install` with `--variant {}`)",
+            crate::fw::Variant {
+                trace: true,
+                jit: plan.jit
+            }
+            .name()
+        );
         return Ok(true);
     };
 
@@ -434,9 +536,12 @@ pub fn run(opts: &Options) -> Result<bool> {
             out: opts.out.clone(),
             idle: opts.idle,
             timeout: opts.timeout,
+            source: monitor::Source::UartPico,
         },
     )?;
-    judge_capture(&plan, &stats)
+    // Only a Pico board gets here: an ESP32 board shares its port (RTT or
+    // the espflash hand-off above).
+    judge_capture(&plan, &stats, monitor::Source::UartPico)
 }
 
 /// Judges a `--monitor` capture: usable, and for a `[runtime] jit` app, run
@@ -447,14 +552,14 @@ pub fn run(opts: &Options) -> Result<bool> {
 ///
 /// # Errors
 /// As `monitor::report`.
-pub fn judge_capture(plan: &Plan, stats: &monitor::Stats) -> Result<bool> {
-    let usable = monitor::report(stats)?;
+pub fn judge_capture(plan: &Plan, stats: &monitor::Stats, source: monitor::Source) -> Result<bool> {
+    let usable = monitor::report(stats, source, plan.jit)?;
     if plan.jit && stats.no_jit {
         eprintln!(
             "  the app asks for the JIT, but the firmware on {} has none, so it ran interpreted.\n  \
              Build and flash a firmware with the tier, then deploy again:\n    {}",
             plan.board.name,
-            jit_build_command(plan.board)
+            jit_trace_build_command(plan.board, source != monitor::Source::Rtt)
         );
         return Ok(false);
     }
@@ -462,21 +567,25 @@ pub fn judge_capture(plan: &Plan, stats: &monitor::Stats) -> Result<bool> {
 }
 
 /// The command that builds a firmware with the JIT tier for `board`, from
-/// the repository root. A profile that is a firmware variant names the
-/// port's feature for it (`esp32s3-psram` is `ports/esp32s3` with `psram`).
+/// the repository root (`fw::build_command`).
 #[must_use]
 pub fn jit_build_command(board: &Profile) -> String {
-    let (dir, variant) = crate::fw::port_of(board);
-    let features = match variant {
-        Some(v) => format!("jit,{v}"),
-        None => "jit".to_string(),
-    };
-    // The ESP32-S3 builds through its wrapper (docs/decisions.md P-10).
-    if dir == "esp32s3" {
-        format!("sh ports/esp32s3/build.sh build --release --features {features}")
-    } else {
-        format!("cd ports/{dir} && cargo build --release --features {features}")
-    }
+    crate::fw::variant_build_command(
+        board,
+        crate::fw::Variant {
+            trace: false,
+            jit: true,
+        },
+    )
+}
+
+/// `jit_build_command` with the trace too, for what `deploy --monitor`
+/// prints: the default build has none (docs/decisions.md A-20). `uart`: the
+/// capture reads UART0, which an ESP32 board traces on with `trace-uart`
+/// (`fw::trace_build_command`).
+#[must_use]
+pub fn jit_trace_build_command(board: &Profile, uart: bool) -> String {
+    crate::fw::trace_build_command(board, true, uart)
 }
 
 /// Prints what is about to be written. The byte counts are what reaches

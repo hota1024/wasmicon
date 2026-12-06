@@ -74,6 +74,16 @@ pub enum HostFn {
     AssetsBlobRead,
     /// `[resource-drop]blob` in `wasmicon:hal/assets@0.1.0`
     AssetsBlobDrop,
+    /// `[static]port.open` in `wasmicon:hal/uart@0.1.0`
+    UartPortOpen,
+    /// `[method]port.write` in `wasmicon:hal/uart@0.1.0`
+    UartPortWrite,
+    /// `[method]port.flush` in `wasmicon:hal/uart@0.1.0`
+    UartPortFlush,
+    /// `[method]port.read` in `wasmicon:hal/uart@0.1.0`
+    UartPortRead,
+    /// `[resource-drop]port` in `wasmicon:hal/uart@0.1.0`
+    UartPortDrop,
     /// `[static]screen.open` in `wasmicon:device/display@0.1.0`
     DisplayScreenOpen,
     /// `[method]screen.width` in `wasmicon:device/display@0.1.0`
@@ -135,25 +145,30 @@ impl HostFn {
             21 => Some(Self::AssetsBlobLen),
             22 => Some(Self::AssetsBlobRead),
             23 => Some(Self::AssetsBlobDrop),
-            24 => Some(Self::DisplayScreenOpen),
-            25 => Some(Self::DisplayScreenWidth),
-            26 => Some(Self::DisplayScreenHeight),
-            27 => Some(Self::DisplayScreenFormat),
-            28 => Some(Self::DisplayScreenFillRect),
-            29 => Some(Self::DisplayScreenWriteRect),
-            30 => Some(Self::DisplayScreenSetPalette),
-            31 => Some(Self::DisplayScreenPresent),
-            32 => Some(Self::DisplayScreenDrop),
-            33 => Some(Self::TouchPanelOpen),
-            34 => Some(Self::TouchPanelRead),
-            35 => Some(Self::TouchPanelDrop),
+            24 => Some(Self::UartPortOpen),
+            25 => Some(Self::UartPortWrite),
+            26 => Some(Self::UartPortFlush),
+            27 => Some(Self::UartPortRead),
+            28 => Some(Self::UartPortDrop),
+            29 => Some(Self::DisplayScreenOpen),
+            30 => Some(Self::DisplayScreenWidth),
+            31 => Some(Self::DisplayScreenHeight),
+            32 => Some(Self::DisplayScreenFormat),
+            33 => Some(Self::DisplayScreenFillRect),
+            34 => Some(Self::DisplayScreenWriteRect),
+            35 => Some(Self::DisplayScreenSetPalette),
+            36 => Some(Self::DisplayScreenPresent),
+            37 => Some(Self::DisplayScreenDrop),
+            38 => Some(Self::TouchPanelOpen),
+            39 => Some(Self::TouchPanelRead),
+            40 => Some(Self::TouchPanelDrop),
             _ => None,
         }
     }
 }
 
 /// All imports of the HAL and the device layer (docs/abi-spec.md §7).
-pub static IMPORTS: [ImportDesc; 36] = [
+pub static IMPORTS: [ImportDesc; 41] = [
     ImportDesc {
         module: "wasmicon:hal/gpio@0.1.0",
         name: "[static]pin.open",
@@ -297,6 +312,36 @@ pub static IMPORTS: [ImportDesc; 36] = [
         name: "[resource-drop]blob",
         sig: "i:",
         host_fn: HostFn::AssetsBlobDrop,
+    },
+    ImportDesc {
+        module: "wasmicon:hal/uart@0.1.0",
+        name: "[static]port.open",
+        sig: "iiiii:i",
+        host_fn: HostFn::UartPortOpen,
+    },
+    ImportDesc {
+        module: "wasmicon:hal/uart@0.1.0",
+        name: "[method]port.write",
+        sig: "iii:i",
+        host_fn: HostFn::UartPortWrite,
+    },
+    ImportDesc {
+        module: "wasmicon:hal/uart@0.1.0",
+        name: "[method]port.flush",
+        sig: "i:i",
+        host_fn: HostFn::UartPortFlush,
+    },
+    ImportDesc {
+        module: "wasmicon:hal/uart@0.1.0",
+        name: "[method]port.read",
+        sig: "iiiiii:i",
+        host_fn: HostFn::UartPortRead,
+    },
+    ImportDesc {
+        module: "wasmicon:hal/uart@0.1.0",
+        name: "[resource-drop]port",
+        sig: "i:",
+        host_fn: HostFn::UartPortDrop,
     },
     ImportDesc {
         module: "wasmicon:device/display@0.1.0",
@@ -593,6 +638,66 @@ pub mod log {
                 1 => Some(Self::Warn),
                 2 => Some(Self::Info),
                 3 => Some(Self::Debug),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// UART (asynchronous serial port).
+/// Eight data bits, LSB first, no flow control. The host receives in the background
+/// into a buffer of its own, so bytes that arrive between calls are kept. The buffer
+/// holds at least 4096 bytes, or 32 bursts separated by an idle line, whichever fills
+/// first; past that, received bytes are lost and the next `read` returns `io`.
+pub mod uart {
+    /// Parity bit.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[repr(u32)]
+    pub enum Parity {
+        /// No parity bit.
+        None = 0,
+        /// Even parity.
+        Even = 1,
+        /// Odd parity.
+        Odd = 2,
+    }
+
+    impl Parity {
+        /// Number of cases.
+        pub const COUNT: u32 = 3;
+
+        /// Converts from a discriminant. Out of range gives `None` (docs/abi-spec.md §4.1).
+        #[must_use]
+        pub const fn from_u32(v: u32) -> Option<Self> {
+            match v {
+                0 => Some(Self::None),
+                1 => Some(Self::Even),
+                2 => Some(Self::Odd),
+                _ => None,
+            }
+        }
+    }
+
+    /// Number of stop bits.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[repr(u32)]
+    pub enum StopBits {
+        /// One stop bit.
+        One = 0,
+        /// Two stop bits.
+        Two = 1,
+    }
+
+    impl StopBits {
+        /// Number of cases.
+        pub const COUNT: u32 = 2;
+
+        /// Converts from a discriminant. Out of range gives `None` (docs/abi-spec.md §4.1).
+        #[must_use]
+        pub const fn from_u32(v: u32) -> Option<Self> {
+            match v {
+                0 => Some(Self::One),
+                1 => Some(Self::Two),
                 _ => None,
             }
         }

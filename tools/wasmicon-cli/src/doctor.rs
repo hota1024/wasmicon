@@ -125,7 +125,11 @@ pub fn run() -> Result<bool> {
     }
     match &probe_rs {
         Some(v) => line("probe-rs", &strip_name("probe-rs", v), true),
-        None => line("probe-rs", "missing (optional; for a debugger)", false),
+        None => line(
+            "probe-rs",
+            "missing (needed to read the trace of the ESP32 boards over RTT)",
+            false,
+        ),
     }
 
     println!();

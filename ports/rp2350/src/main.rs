@@ -16,7 +16,11 @@
 //! (round to nearest, flush-to-zero off), so the results are IEEE-conformant.
 //! f64 stays soft-float; the DCP is not used (see Cargo.toml).
 //!
-//! SPI0 and I2C0 are implemented by driving the registers directly.
+//! SPI0 and I2C0 are implemented by driving the registers directly. The
+//! guest's UART (`wasmicon:hal/uart` index 1) is UART1 on the pins of the
+//! config slot's `@uart1=` line, only FUNCSEL UART1 pins (TX GP4/8/20, RX
+//! GP5/9/21); received bytes go to a DMA ring (`uart`,
+//! docs/guest-uart-proposal.md §5.3).
 //!
 //! Hardware results: docs/verification-report.md §6, §11.
 
@@ -25,6 +29,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 mod board;
+mod uart;
 mod usb;
 
 // On panic the firmware only halts. It cannot print the reason: the serial
@@ -222,7 +227,9 @@ fn main() -> ! {
     }
 
     // SAFETY: from here on Pico2Board has exclusive use of SIO / IO_BANK0 /
-    // PADS_BANK0 / TIMER0 / SPI0 / I2C0 and of the SPI0 / I2C0 bits of RESETS.
+    // PADS_BANK0 / TIMER0 / SPI0 / I2C0 / UART1, of the SPI0 / I2C0 / UART1 /
+    // DMA bits of RESETS, and of DMA channel `uart::DMA_CH`. Nothing else
+    // here uses the DMA or enables its interrupts (USB has its own DPRAM).
     // The Pins taken above are only the UART's GP0/GP1, which are reserved and
     // overlap neither a role-assignable GPIO nor a bus pin: the defaults
     // (GP16/18/19 and GP4/GP5) or any pin the config slot may move a bus to
@@ -249,7 +256,12 @@ fn main() -> ! {
     // the board holds them (the contract of Pico2Board::new above).
     unsafe { hal.board_mut().set_bus_pins(buses) };
     // The display entry selects the display backend (docs/device-layer.md §5.2).
-    let mut hal = hal.with_roles(wiring.roles).with_display(wiring.display);
+    // The UART pins passed the same check as the roles (`roles::Limits::settle`);
+    // without them the guest's `uart.port.open(1, ...)` is `unsupported`.
+    let mut hal = hal
+        .with_roles(wiring.roles)
+        .with_display(wiring.display)
+        .with_uart(wiring.uart1);
     // Assets come only from the assets slot (docs/app-workflow.md §3.10). The
     // slot is memory-mapped, so the board keeps the slice and the guest's
     // reads copy out of it in place.

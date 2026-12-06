@@ -334,6 +334,20 @@ fn rp2040_declares_i2c_and_spi_unimplemented() {
 }
 
 #[test]
+fn the_guest_uart_is_on_only_where_a_port_receives() {
+    // A board port turns it on with its receive path (docs/TODO.md §4): the
+    // ESP32-S3, C5 and P4 firmwares (and their variants) through a UHCI DMA
+    // ring, the RP2350 through a DMA ring. The RP2040 stays without one until
+    // it is evaluated (docs/decisions.md A-19); there `open` is `unsupported`
+    // and `check --board` says so. The host mock is a loopback or replays a
+    // board's reads.
+    for p in profile::PROFILES {
+        let has = matches!(p.name, "host" | "rp2350") || p.name.starts_with("esp32");
+        assert_eq!(p.interfaces.uart, has, "{}", p.name);
+    }
+}
+
+#[test]
 fn every_board_has_an_assets_slot_to_the_end_of_flash() {
     // Right after the config slot (docs/app-workflow.md §3.10), so it never
     // moves when the app is replaced, and as large as the flash allows. The

@@ -7,6 +7,11 @@
 #   sh verify/diff-traces.sh pico.log esp32s3.log
 #   sh verify/diff-traces.sh --self-test
 #
+# Both captures must come from firmware built with the trace (`--features
+# trace`, or the release's `trace` variant). The default build has none
+# (docs/decisions.md A-20); a capture of it says `trace=off` in its identity
+# line and is refused here as having no trace line.
+#
 # A serial capture also contains the boot banner and the guest's log output
 # (`[wasm] ...`). The trace is only the `> ...` / `< ...` lines of
 # docs/abi-spec.md §9, so those are extracted. Dropping the `[wasm]` lines is
@@ -48,10 +53,27 @@ prepare() {
     src=$1
     dst=$2
     label=$3
+    # `! dropped <n>` (docs/abi-spec.md §9): the port dropped trace lines,
+    # so the capture is not the whole trace and its first missing line would
+    # read as a firmware difference.
+    if LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -q -E '^! dropped '; then
+        echo "$label ($src): incomplete, the port dropped trace lines:" >&2
+        LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -E '^! dropped ' | head -5 >&2
+        echo "  capture again from the reset (wasmicon monitor --board <board>)" >&2
+        exit 1
+    fi
     normalize "$src" > "$dst"
     n=$(wc -l < "$dst" | tr -d ' ')
     if [ "$n" -eq 0 ]; then
         echo "$label ($src): no trace line found" >&2
+        # The firmware's identity line says when it was built without the
+        # trace (docs/decisions.md A-20).
+        if LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -q -E '^wasmicon id .* trace=off( |$)'; then
+            echo "  the firmware says trace=off: it was built without the trace (the default build)." >&2
+            echo "  Flash a trace build (wasmicon fw install <version> --board <board> --variant trace," >&2
+            echo "  then wasmicon fw flash; or build the port with --features trace) and capture again" >&2
+            exit 1
+        fi
         echo "  lines starting with '> ' / '< ' (docs/abi-spec.md §9) are required; check" >&2
         echo "  that the capture was not cut short and that no timestamp prefixes each line" >&2
         exit 1
@@ -97,6 +119,18 @@ SAMPLE
         exit 1
     fi
 
+    # A capture of a firmware without the trace is refused with the reason.
+    printf 'wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 trace=off pages=4\r\n[wasm] blink start\r\n' \
+        > "$work/notrace.log"
+    if sh "$0" "$work/a.log" "$work/notrace.log" > /dev/null 2> "$work/notrace.err"; then
+        echo "self-test failed: a capture without the trace is reported as a match" >&2
+        exit 1
+    fi
+    if ! grep -q 'variant trace' "$work/notrace.err"; then
+        echo "self-test failed: a trace=off capture does not name the fix" >&2
+        exit 1
+    fi
+
     # Every line survives NUL mixed in (docs/verification-report.md §8; see
     # the comment on `normalize` above). A heredoc cannot hold NUL, so printf
     # builds the file.
@@ -112,6 +146,15 @@ SAMPLE
     normalize "$work/nul.log" > "$work/nul.trace"
     if ! diff -u "$work/a.trace" "$work/nul.trace" > /dev/null; then
         echo "self-test failed: NUL drops lines (normalize needs \\000 in tr -d)" >&2
+        exit 1
+    fi
+
+    # A capture with a `! dropped` mark is never a match, even against
+    # itself.
+    cp "$work/a.log" "$work/dropped.log"
+    printf '! dropped 2\r\n' >> "$work/dropped.log"
+    if sh "$0" "$work/dropped.log" "$work/dropped.log" > /dev/null 2>&1; then
+        echo "self-test failed: a capture with dropped lines is reported as a match" >&2
         exit 1
     fi
 

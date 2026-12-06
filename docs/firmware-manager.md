@@ -88,6 +88,24 @@ set and the source. A **build ID** names all of it:
 | Backends | every backend of the port | the chosen set |
 | Source | the tag | a commit; a dirty tree has no build ID (§8) |
 
+- **What `trace` means per board family.** On the RP2350 / RP2040 the trace goes to
+  UART0. On the ESP32-S3, -C5 and -P4 it goes over RTT through the chip's
+  USB-Serial-JTAG, read with probe-rs (docs/decisions.md A-16); the RTT capture of
+  `deploy --monitor` and `monitor --board` takes the firmware's ELF from the installed
+  build the board names (§6). The ESP feature `trace-uart` keeps the trace on UART0 for a
+  board read through a USB-serial adapter. It is not a variant: its build ID still says
+  `trace`, so the ID does not tell the two apart.
+- **The default variant is `notrace`** (the owner, 2026-12-04; docs/decisions.md A-20):
+  Wasmicon puts speed first. A port built with its default features is that variant, and
+  `fw install` takes it when no `--variant` is named (`notrace+jit` for a `[runtime] jit`
+  project). `trace` is for the determinism check (docs/decisions.md D-10) and debugging:
+  `deploy --monitor` and `monitor --board` refuse a `notrace` build before anything is
+  flashed and name `fw install --variant trace`. A release still ships all four variants
+  (§9), built the same way. The fix keeps the JIT the firmware or the app's
+  `[runtime] jit` has (`trace+jit`); it names the board's release only when that release
+  is installed, since a build by hand carries the port's package version, which names no
+  release, and then the build of the port comes first; for a capture of an ESP32 board's
+  UART0 it names `trace-uart`, which no release ships, or the RTT capture.
 - **Written form.** `0.3.1/esp32s3/trace` or `0.3.1/esp32s3/trace+jit` for a release;
   `0.3.1+local.<hash>/esp32s3/trace` for a local build, where `<hash>` covers the
   commit and the backend set. Whether releases carry both JIT variants is
@@ -111,7 +129,7 @@ set and the source. A **build ID** names all of it:
 ```toml
 [firmware]
 version = "0.3.1"
-variant = "trace"     # default
+variant = "notrace"   # default (docs/decisions.md A-20)
 ```
 
 - Optional. Without it, `deploy` behaves as today.
@@ -139,11 +157,12 @@ before writing and names `wasmicon fw install` / `fw flash` of the `+jit` varian
 `deploy` and `fw current` need the build ID of the firmware on the board. The
 identity line cannot give it on every board today:
 
-- It is printed once, at boot, on the trace UART. `info` over USB is stage 2
-  (docs/app-workflow.md §3.8) and does not exist yet.
+- It is printed once, at boot: on UART0, and on the ESP32 boards on the RTT trace
+  channel too. `info` over USB is stage 2 (docs/app-workflow.md §3.8) and does not
+  exist yet.
 - On the Pico family the trace UART is UART0 behind a separate USB-serial adapter,
   and the firmware does not run while the board is in BOOTSEL for `picotool`.
-- On the ESP32-S3 reading it means a reset, which runs the old app once.
+- On the ESP32 boards reading it means a reset, which runs the old app once.
 
 The alternative is to read the firmware image in the flasher session that writes
 the slot, with no firmware running:

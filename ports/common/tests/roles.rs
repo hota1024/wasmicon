@@ -5,13 +5,13 @@
 //! adds the display entry (docs/device-layer.md §5.2), version 3 the touch
 //! entry (docs/device-layer.md §11.3), version 4 the display `scale`
 //! (docs/TODO.md §6-10), version 5 the ST7789 entry, version 6 the bus
-//! lines (docs/abi-spec.md §8).
+//! lines, version 7 the pins of the guest's UART (docs/abi-spec.md §8).
 
 use wasmicon_port::fmt::Buf;
 use wasmicon_port::profile;
 use wasmicon_port::roles::{
     self, Bus, BusError, Buses, DisplayConfig, I2cPins, Limits, PinFault, PinMux, RoleMap,
-    RolesError, Signal, SpiPins, TouchConfig, Wiring,
+    RolesError, Signal, SpiPins, TouchConfig, UartError, UartFault, UartPins, UartSignal, Wiring,
 };
 
 /// Pico 2 W constraints (GP0/1 are the UART, GP4/5 and 16/18/19 are buses).
@@ -165,6 +165,7 @@ fn at_most_max_roles_entries() {
         buses: wasmicon_port::roles::Buses::NONE,
         fixed_bus_pins: &[],
         mux: wasmicon_port::roles::PinMux::Fixed,
+        uart: None,
     };
     let mut map = RoleMap::EMPTY;
     for i in 0..roles::MAX_ROLES as u32 {
@@ -287,6 +288,27 @@ fn at_most_max_roles_entries() {
     roles::describe(&Ok(back), &mut out);
     let len = out.as_bytes().len();
     assert!(len < roles::DESCRIBE_LEN, "{len} bytes with the bus lines");
+
+    // And the UART line at three-digit pins on top of that.
+    let wide = Limits {
+        gpio_count: 256,
+        ..moved
+    };
+    let wu = Wiring {
+        uart1: Some(UartPins { tx: 254, rx: 255 }),
+        ..wb
+    };
+    assert_eq!(wu.version(), 7);
+    let n = roles::encode_body(&wu, &mut body);
+    assert!(n < roles::MAX_BODY, "{n} bytes with the uart line");
+    let back = roles::parse_body(&body[..n], 7, &wide)
+        .unwrap_or_else(|e| panic!("cannot parse: {}", e.reason()));
+    assert_eq!(back.uart1, wu.uart1);
+    let mut line = [0u8; roles::DESCRIBE_LEN];
+    let mut out = Buf::new(&mut line);
+    roles::describe(&Ok(back), &mut out);
+    let len = out.as_bytes().len();
+    assert!(len < roles::DESCRIBE_LEN, "{len} bytes with the uart line");
 }
 
 /// The Freenove ESP32-S3 board: SPI2 on 12/11/13, I2C0 on 8/9, GPIO48 on
@@ -1263,4 +1285,194 @@ fn the_binding_does_not_hide_a_bad_table() {
     img[last] ^= 1;
     img.extend_from_slice(&roles::binding_bytes(7));
     assert!(roles::parse_bound(&img, &pico(), Some(7)).err() == Some(RolesError::BadCrc));
+}
+
+/// The S3 wiring of apps/uart-loopback-rs.
+const S3_UART: UartPins = UartPins { tx: 17, rx: 18 };
+
+fn parse_v(text: &str, version: u16, limits: &Limits<'_>) -> Result<Wiring, RolesError> {
+    roles::parse_body(text.as_bytes(), version, limits)
+}
+
+#[test]
+fn a_uart_line_reads_back_as_version_7() {
+    let w = Wiring {
+        roles: roles::from_table(&[("led", 2)], &s3()).unwrap_or_else(|e| panic!("{}", e.reason())),
+        uart1: Some(S3_UART),
+        ..Wiring::EMPTY
+    };
+    assert_eq!(w.version(), 7);
+    let img = image_of(&w);
+    assert_eq!(u16::from_le_bytes([img[4], img[5]]), 7);
+    let body = &img[roles::HEADER_LEN..];
+    assert_eq!(body, b"led=2\n@uart1=tx=17 rx=18\n");
+    let back = roles::parse(&img, &s3()).unwrap_or_else(|e| panic!("{}", e.reason()));
+    assert_eq!(back.uart1, Some(S3_UART));
+    assert_eq!(back.roles.get(b"led"), Some(2));
+    // The boot line names it.
+    let mut line = [0u8; roles::DESCRIBE_LEN];
+    let mut out = Buf::new(&mut line);
+    roles::describe(&Ok(back), &mut out);
+    assert_eq!(out.as_bytes(), b"wasmicon: roles led=2 uart1=tx=17 rx=18");
+    // Without it the version stays where it was, and no pins come out.
+    let older = Wiring { uart1: None, ..w };
+    assert_eq!(older.version(), 1);
+    assert_eq!(
+        roles::parse(&image_of(&older), &s3())
+            .ok()
+            .and_then(|w| w.uart1),
+        None
+    );
+}
+
+#[test]
+fn version_6_tables_still_read_and_refuse_a_uart_line() {
+    // A table a version-6 CLI wrote: bus lines, no UART.
+    let v6 = "lcd-cs=10\n@spi0=sck=1 mosi=2 miso=3\n@i2c0=sda=4 scl=5\n";
+    let w = parse_v(v6, 6, &s3()).unwrap_or_else(|e| panic!("{}", e.reason()));
+    assert_eq!(w.uart1, None);
+    assert_eq!(w.roles.get(b"lcd-cs"), Some(10));
+    // A UART line needs version 7, and appears once.
+    let line = "@uart1=tx=17 rx=18\n";
+    assert!(parse_v(line, 6, &s3()).err() == Some(RolesError::BadUart));
+    assert!(parse_v(line, 7, &s3()).is_ok());
+    assert!(parse_v(&format!("{line}{line}"), 7, &s3()).err() == Some(RolesError::BadUart));
+}
+
+#[test]
+fn a_malformed_uart_line_is_bad_uart() {
+    for text in [
+        "@uart1=tx=17\n",
+        "@uart1=rx=18\n",
+        "@uart1=tx=17 rx=18 cts=19\n",
+        "@uart1=tx=17 rx=x\n",
+        "@uart1=tx=17 tx=18\n",
+        "@uart1=\n",
+    ] {
+        assert!(
+            parse_v(text, 7, &s3()).err() == Some(RolesError::BadUart),
+            "{text}"
+        );
+    }
+    // Only uart 1 has a line: `@uart0=` is not a role name either.
+    assert!(parse_v("@uart0=tx=17 rx=18\n", 7, &s3()).is_err());
+}
+
+#[test]
+fn a_uart_check_names_the_pin_and_the_cause() {
+    let fails = |limits: &Limits<'_>, tx, rx| limits.with_uart(Some(&UartPins { tx, rx })).err();
+    let pin = |signal, pin, fault| Some(UartError::Pin { signal, pin, fault });
+    let s3 = s3();
+    assert_eq!(fails(&s3, 17, 18), None);
+    assert_eq!(
+        fails(&s3, 49, 18),
+        pin(UartSignal::Tx, 49, UartFault::OutOfRange)
+    );
+    assert_eq!(
+        fails(&s3, 17, 43),
+        pin(UartSignal::Rx, 43, UartFault::Reserved)
+    );
+    // GPIO19 / 20 carry the USB console and RTT on the S3.
+    assert_eq!(
+        fails(&s3, 19, 18),
+        pin(UartSignal::Tx, 19, UartFault::Reserved)
+    );
+    assert_eq!(
+        fails(&s3, 17, 20),
+        pin(UartSignal::Rx, 20, UartFault::Reserved)
+    );
+    // A default bus pin, and the MOSI of `spi.bus` index 1, which never moves.
+    assert_eq!(fails(&s3, 8, 18), pin(UartSignal::Tx, 8, UartFault::BusPin));
+    assert_eq!(
+        fails(&s3, 17, 48),
+        pin(UartSignal::Rx, 48, UartFault::BusPin)
+    );
+    assert_eq!(
+        fails(&s3, 17, 17),
+        pin(UartSignal::Rx, 17, UartFault::Shared)
+    );
+    // The bus pins in effect: a moved bus frees its default pins and takes others.
+    let moved = s3
+        .with_buses(&Buses {
+            spi0: None,
+            i2c0: Some(I2cPins { sda: 17, scl: 21 }),
+        })
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(fails(&moved, 8, 9), None);
+    assert_eq!(
+        fails(&moved, 17, 18),
+        pin(UartSignal::Tx, 17, UartFault::BusPin)
+    );
+    // The Pico 2 W: UART1 only at its FUNCSEL pins, no UART-aux pins.
+    let pico = pico();
+    assert_eq!(fails(&pico, 8, 9), None);
+    assert_eq!(fails(&pico, 20, 21), None);
+    assert_eq!(
+        fails(&pico, 4, 9),
+        pin(UartSignal::Tx, 4, UartFault::BusPin)
+    );
+    assert_eq!(
+        fails(&pico, 9, 8),
+        pin(UartSignal::Tx, 9, UartFault::NotRoutable)
+    );
+    assert_eq!(
+        fails(&pico, 6, 7),
+        pin(UartSignal::Tx, 6, UartFault::NotRoutable)
+    );
+    assert_eq!(
+        fails(&pico, 8, 11),
+        pin(UartSignal::Rx, 11, UartFault::NotRoutable)
+    );
+    assert_eq!(
+        fails(&pico, 24, 25),
+        pin(UartSignal::Tx, 24, UartFault::Reserved)
+    );
+    // The RP2040 has no guest UART and the host mock no pins.
+    for limits in [Limits::of(&profile::RP2040), Limits::of(&profile::HOST)] {
+        assert_eq!(fails(&limits, 8, 9), Some(UartError::Fixed));
+        assert!(parse_v("@uart1=tx=8 rx=9\n", 7, &limits).err() == Some(RolesError::BadUart));
+    }
+}
+
+#[test]
+fn no_role_or_backend_may_take_a_uart_pin() {
+    // Whatever the order of the lines: the UART line is read first.
+    for text in [
+        "led=17\n@uart1=tx=17 rx=18\n",
+        "@uart1=tx=17 rx=18\nled=18\n",
+    ] {
+        assert!(
+            parse_v(text, 7, &s3()).err() == Some(RolesError::UartPin),
+            "{text}"
+        );
+    }
+    let lcd = "@display=ili9341 spi=0 cs=10 dc=14 rst=17 rotation=90\n@uart1=tx=17 rx=18\n";
+    assert!(parse_v(lcd, 7, &s3()).err() == Some(RolesError::UartPin));
+    // A UART line on a moved bus's pin, or on a default bus pin.
+    assert!(
+        parse_v("@i2c0=sda=17 scl=21\n@uart1=tx=17 rx=18\n", 7, &s3()).err()
+            == Some(RolesError::BadUart)
+    );
+    assert!(parse_v("@uart1=tx=12 rx=18\n", 7, &s3()).err() == Some(RolesError::BadUart));
+    // And a role may use the UART's pins when the table has no UART line.
+    assert!(parse_v("led=17\n", 7, &s3()).is_ok());
+}
+
+#[test]
+fn settle_hands_the_uart_pins_only_with_the_table_they_were_checked_in() {
+    let w = parse_v("led=2\n@uart1=tx=17 rx=18\n", 7, &s3())
+        .unwrap_or_else(|e| panic!("{}", e.reason()));
+    let (result, wiring, _) = s3().settle(Ok(w));
+    assert!(result.is_ok());
+    assert_eq!(wiring.uart1, Some(S3_UART));
+    // A wiring with pins the board refuses is refused whole: no roles, no UART.
+    let bad = Wiring {
+        uart1: Some(UartPins { tx: 43, rx: 18 }),
+        ..w
+    };
+    let (result, wiring, pins) = s3().settle(Ok(bad));
+    assert!(result.err() == Some(RolesError::BadUart));
+    assert_eq!(wiring.uart1, None);
+    assert!(wiring.roles.is_empty());
+    assert_eq!(pins, s3().default_bus_pins());
 }

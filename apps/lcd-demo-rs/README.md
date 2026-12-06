@@ -118,12 +118,15 @@ but the defaults are used.
 the right), so `VCC` and `LED` can be fed from different pins. Unlike the
 Pico, there is no single-pin constraint.
 
-Serial (trace and log) is UART0: GPIO43=TX / GPIO44=RX, 921600 8N1. On the
-Freenove board the USB-C port labeled `USB-UART` connects to it through a
-USB-serial bridge, so one cable does both flashing and trace capture (no
-separate USB-serial adapter). The other port, `USB-OTG`, is native USB and
-this firmware prints nothing there (flashing alone works through
-USB-Serial-JTAG).
+The trace goes over RTT through the chip's USB-Serial-JTAG: the USB-C port
+labeled `USB-OTG` (native USB). One cable on that port does flashing, the
+reset and trace capture; `wasmicon` reads the trace with probe-rs. The
+firmware prints nothing on that port's serial interface.
+
+The log and the firmware's lines go to UART0: GPIO43=TX / GPIO44=RX, 921600
+8N1. The other USB-C port, `USB-UART`, connects to it through a USB-serial
+bridge. A firmware built with the `trace-uart` feature sends the trace there
+too, as all firmware did before docs/decisions.md A-16.
 
 The bridge chip varies between boards. The official schematic has a CP2102N
 (`/dev/cu.usbserial-*` on macOS), but the board at hand has a CH343 (VID
@@ -152,8 +155,9 @@ app=apps/target/wasm32-unknown-unknown/release/lcd_demo_rs.wasm
 ### Raspberry Pi Pico 2 (W)
 
 ```bash
-# 1. Build the firmware (it does not depend on apps/)
-(cd ports/rp2350 && cargo build --release)
+# 1. Build the firmware with the trace (it does not depend on apps/). The
+#    default build has none (docs/decisions.md A-20)
+(cd ports/rp2350 && cargo build --release --features trace)
 
 # 2. Hold BOOTSEL while plugging in USB, then flash the firmware.
 #    Without -x the board stays in BOOTSEL, so step 3 can flash right after
@@ -171,23 +175,37 @@ unchanged, only the slot needs reflashing (step 3 only).
 ### Freenove ESP32-S3-WROOM board
 
 ```bash
-# 1. Build and flash the firmware (build.sh sources ~/export-esp.sh)
-sh ports/esp32s3/build.sh build --release
+# 1. Build and flash the firmware with the trace (build.sh sources
+#    ~/export-esp.sh). The default build has none (docs/decisions.md A-20)
+sh ports/esp32s3/build.sh build --release --features trace
 espflash flash --non-interactive \
   ports/esp32s3/target/xtensa-esp32s3-none-elf/release/wasmicon-esp32s3
 
-# 2. Flash the demo to the slot and capture the trace in the same command
-$w deploy "$app" --board esp32s3 --monitor -o esp32s3.log
+# 2. Flash the demo to the slot and capture the trace over RTT in the same
+#    command. A firmware built by hand is not installed, so name its ELF
+$w deploy "$app" --board esp32s3 --monitor -o esp32s3.log \
+  --elf ports/esp32s3/target/xtensa-esp32s3-none-elf/release/wasmicon-esp32s3
 ```
 
-`espflash` connects to the `USB-UART` port of the Freenove board. If several USB
-serial devices are visible, pass `--port` (the name depends on the bridge
-chip; see "Wiring" above).
+Connect the `USB-OTG` port of the Freenove board. The capture needs
+`probe-rs` (`wasmicon doctor` lists it). With a release firmware flashed by
+`wasmicon fw flash`, leave out `--elf`: the CLI reads the build on the board
+and takes its installed ELF. That firmware must be the `trace` variant
+(`wasmicon fw install <version> --board esp32s3 --variant trace`); the default
+`notrace` one is refused before anything is flashed. If several boards are connected, pass `--port`
+with the `USB-OTG` port; the CLI refuses a USB-serial bridge port for the RTT
+capture.
 
-Sometimes the reset over USB does not happen and the app does not run (hit on
-2026-10-07; docs/verification-report.md §12 "Where the ESP32-S3 got stuck").
-Then flash through the `USB-OTG` side, capture the trace on the `USB-UART`
-side, and start the board with its EN (`RST`) button.
+With a firmware built with `--features trace-uart`, capture UART0 instead:
+connect the `USB-UART` port and add `--uart` (the device name depends on the
+bridge chip; see "Wiring" above).
+
+On 2026-10-07 one board stayed in download mode after flashing through
+`USB-OTG`, and the reset over USB did not start the app
+(docs/verification-report.md §12 "Where the ESP32-S3 got stuck"). On another
+Freenove board `espflash reset` over `USB-OTG` started the firmware every time
+(docs/verification-report.md §59). If the app does not run, start the board
+with its EN (`RST`) button.
 
 A NUL byte in a captured log fails `wasmicon trace diff` and
 `verify/diff-traces.sh`. NULs come from line noise at reset or power-on; left
@@ -195,17 +213,18 @@ in, `grep` treats the file as binary and returns a single line.
 
 ### Faster without tracing
 
-The default `trace` feature writes every host call to the UART. This demo
-makes about 7,200 host calls; at the earlier 115200 baud it took about a minute
-to finish drawing (you can watch the screen fill from the top). UART0 runs at
-921600 since 2026-11-23, about eight times faster to print.
+The `trace` feature writes every host call out: to UART0 on the Pico, over RTT
+on the ESP32-S3. This demo makes about 7,200 host calls; at the earlier 115200
+baud of UART0 it took about a minute to finish drawing (you can watch the
+screen fill from the top). UART0 runs at 921600 since 2026-11-23, about eight
+times faster to print.
 
-To just see the picture, build the firmware without it (the app need not be
-reflashed):
+To just see the picture, build the firmware without it, the default build (the
+app need not be reflashed), or flash the release's `notrace` variant:
 
 ```bash
-(cd ports/rp2350 && cargo build --release --no-default-features)
-sh ports/esp32s3/build.sh build --release --no-default-features
+(cd ports/rp2350 && cargo build --release)
+sh ports/esp32s3/build.sh build --release
 ```
 
 For the first bring-up, though, keep tracing on. When SPI is not working, the
@@ -272,11 +291,13 @@ this order:
 `ports/esp32s3` also runs on hardware (docs/verification-report.md §7). In
 the order the problems were actually hit in docs/verification-report.md §7:
 
-1. Not even the banner `wasmicon esp32s3` appears: wrong UART port. The
-   Freenove board has two USB-C ports, and the trace comes out of the `USB-UART`
-   side (USB-serial bridge to GPIO43/44). The `USB-OTG` side is native USB
-   and this firmware prints nothing there. The device name depends on the
-   bridge chip, so check with `ls /dev/cu.usb*`
+1. Not even the banner `wasmicon esp32s3` appears: wrong port. The Freenove
+   board has two USB-C ports. The RTT trace (`deploy --monitor`,
+   `monitor --board esp32s3`) is read through the `USB-OTG` side; the firmware
+   prints nothing on that port's serial interface. UART0 (the log, the
+   firmware's lines, and the trace of a `trace-uart` firmware) comes out of
+   the `USB-UART` side (USB-serial bridge to GPIO43/44). The device name
+   depends on the bridge chip, so check with `ls /dev/cu.usb*`
 2. `spi open failed`: `spi_open` returned `unsupported`. That happens only
    when the requested frequency is outside the producible range (below
    78.125 kHz or above 80 MHz with APB at 80 MHz). `SPI_HZ` is 16 MHz, so

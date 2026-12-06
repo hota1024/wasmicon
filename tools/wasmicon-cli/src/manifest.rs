@@ -15,6 +15,7 @@
 //! [defaults]
 //! board = "rp2350"
 //! i2c-replay = "fixtures/sht4x.txt"
+//! uart-replay = "fixtures/uart.txt"
 //!
 //! [board.rp2350.roles]   # the wiring on the desk; deploy writes it to the config slot
 //! lcd-cs = 17
@@ -41,6 +42,10 @@
 //! [board.esp32s3.i2c.0]   # likewise i2c.bus 0
 //! sda = 4
 //! scl = 5
+//!
+//! [board.esp32s3.uart.1]  # the guest's UART pins; no firmware has a default
+//! tx = 17                 # (docs/abi-spec.md §8)
+//! rx = 18
 //!
 //! [assets]               # read-only data the app opens; assets write flashes it
 //! "font.psf" = "assets/terminus-12.psf"
@@ -83,7 +88,7 @@ use wasmicon_port::assets;
 use wasmicon_port::profile::{self, Profile};
 use wasmicon_port::roles::{
     self, Bus, BusError, Buses, DisplayConfig, I2cPins, Limits, MAX_SCALE, PinFault, RoleMap,
-    Signal, SpiPins, TouchConfig, Wiring,
+    Signal, SpiPins, TouchConfig, UartError, UartFault, UartPins, UartSignal, Wiring,
 };
 
 /// The `version` this CLI can read.
@@ -131,6 +136,7 @@ struct RawRequirements {
 struct RawDefaults {
     board: Option<String>,
     i2c_replay: Option<PathBuf>,
+    uart_replay: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Default)]
@@ -151,6 +157,18 @@ struct RawBoard {
     /// `[board.<name>.i2c.<index>]`: bus index -> pins.
     #[serde(default)]
     i2c: BTreeMap<String, toml::Value>,
+    /// `[board.<name>.uart.<index>]`: UART index -> pins.
+    #[serde(default)]
+    uart: BTreeMap<String, toml::Value>,
+}
+
+/// `[board.<name>.uart.1]` (docs/abi-spec.md §8). Both pins: the guest's UART
+/// has no default pins on any firmware.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUart {
+    tx: u32,
+    rx: u32,
 }
 
 /// `[board.<name>.spi.0]` (docs/abi-spec.md §8). All three pins: an SPI bus
@@ -222,6 +240,9 @@ pub struct Manifest {
     /// File used when `--i2c-replay` is absent (already resolved against
     /// `dir`).
     pub default_i2c_replay: Option<PathBuf>,
+    /// File used when `--uart-replay` is absent (already resolved against
+    /// `dir`).
+    pub default_uart_replay: Option<PathBuf>,
     /// Per-board wiring tables (`deploy` writes them to the config slot;
     /// docs/app-workflow.md §3.9). Checked against the board's constraints
     /// (range, reserved pins, bus pins, duplicates) at load time.
@@ -239,6 +260,13 @@ pub struct Manifest {
     /// config slot with the roles. Checked against the board at load time;
     /// the roles and the backends are checked against the pins in effect.
     pub board_buses: BTreeMap<String, Buses>,
+    /// Per-board pins of the guest's UART (`[board.<name>.uart.1]`), written
+    /// to the config slot with the roles for an app that imports `uart`
+    /// (`wiring`). Checked against the board and the
+    /// bus pins in effect at load time; the roles and the backends are
+    /// checked against them. Without one, `uart.port.open(1, ...)` is
+    /// `unsupported` on that board.
+    pub board_uart: BTreeMap<String, UartPins>,
     /// Asset name -> file (already resolved against `dir`): what `run` serves
     /// to the guest and `assets write` puts in the board's assets slot
     /// (docs/app-workflow.md §3.10). Names are checked at load time; the
@@ -279,13 +307,24 @@ impl Manifest {
             .unwrap_or(Buses::NONE)
     }
 
-    /// The board's limits with this file's bus pins in effect.
+    /// The pins of the guest's UART, if `[board.<wiring>.uart.1]` exists.
+    #[must_use]
+    pub fn uart(&self, board: &'static Profile) -> Option<UartPins> {
+        self.board_uart.get(board.wiring).copied()
+    }
+
+    /// The board's limits with this file's bus and UART pins in effect.
     ///
     /// # Errors
-    /// When the bus pins violate the board's constraints (already checked
-    /// by `load`).
+    /// When the bus or UART pins violate the board's constraints (already
+    /// checked by `load`).
     pub fn limits(&self, board: &'static Profile) -> Result<Limits<'static>> {
-        bus_limits(board, &self.buses(board))
+        let uart = self.uart(board);
+        uart_limits(
+            board,
+            &bus_limits(board, &self.buses(board))?,
+            uart.as_ref(),
+        )
     }
 
     /// The board's display entry, if `[board.<wiring>.display]` exists.
@@ -300,17 +339,22 @@ impl Manifest {
         self.board_touch.get(board.wiring).copied()
     }
 
-    /// What `deploy` writes to the board's config slot: the roles and the
-    /// display and touch entries.
+    /// What `deploy` writes to the board's config slot: the roles, the
+    /// display and touch entries, the bus pins and, for an app that imports
+    /// `uart` (`uses_uart`), the UART pins. Without them the table keeps the
+    /// lowest format version its entries need (`Wiring::version`): the UART
+    /// line needs version 7, and a firmware that reads only up to 6 would
+    /// refuse the whole table, the roles of an app that has no UART included.
     ///
     /// # Errors
     /// As `role_map`.
-    pub fn wiring(&self, board: &'static Profile) -> Result<Wiring> {
+    pub fn wiring(&self, board: &'static Profile, uses_uart: bool) -> Result<Wiring> {
         Ok(Wiring {
             roles: self.role_map(board)?,
             display: self.display(board),
             touch: self.touch(board),
             buses: self.buses(board),
+            uart1: self.uart(board).filter(|_| uses_uart),
         })
     }
 }
@@ -644,6 +688,91 @@ fn bus_error(e: BusError, over: &Buses, board: &'static Profile) -> anyhow::Erro
     }
 }
 
+/// Turns `[board.<name>.uart.*]` into the pins of the guest's UART. Only
+/// index 1 exists: index 0 belongs to the firmware on every board
+/// (docs/abi-spec.md §7).
+fn build_uart(
+    uart: &BTreeMap<String, toml::Value>,
+    board: &'static Profile,
+) -> Result<Option<UartPins>> {
+    let name = board.wiring;
+    let mut out = None;
+    for (index, raw) in uart {
+        if index != "1" {
+            bail!("[board.{name}.uart.{index}]: only uart `1` is the guest's");
+        }
+        let raw: RawUart = raw.clone().try_into().with_context(|| {
+            format!("[board.{name}.uart.1]: needs `tx` and `rx` and nothing else")
+        })?;
+        out = Some(UartPins {
+            tx: raw.tx,
+            rx: raw.rx,
+        });
+    }
+    Ok(out)
+}
+
+/// The limits with the UART pins in effect, checked by the firmware's own
+/// check (`Limits::with_uart`). Says which pin fails and why, which the
+/// firmware's `BadUart` does not.
+///
+/// # Errors
+/// What `uart_error` says about pins the firmware would refuse.
+fn uart_limits(
+    board: &'static Profile,
+    limits: &Limits<'static>,
+    uart: Option<&UartPins>,
+) -> Result<Limits<'static>> {
+    limits
+        .with_uart(uart)
+        .map_err(|e| uart_error(e, board, limits))
+}
+
+/// The message for UART pins the firmware would refuse.
+fn uart_error(e: UartError, board: &'static Profile, limits: &Limits<'_>) -> anyhow::Error {
+    let name = board.wiring;
+    match e {
+        UartError::Fixed => anyhow::anyhow!(
+            "[board.{name}.uart.1]: the `{}` firmware gives the guest no uart pins",
+            board.name
+        ),
+        UartError::Pin { signal, pin, fault } => {
+            let at = format!("[board.{name}.uart.1] {} = {pin}", signal.key());
+            match fault {
+                UartFault::OutOfRange => anyhow::anyhow!(
+                    "{at}: out of range (the board has GPIO `0` to `{}`)",
+                    limits.gpio_count.min(256) - 1
+                ),
+                UartFault::Reserved => anyhow::anyhow!("{at}: the pin is reserved"),
+                UartFault::NotRoutable => {
+                    // Only pins that pass `with_uart` here: routable, not
+                    // reserved and not a bus pin in effect.
+                    let can: Vec<String> = (0..limits.gpio_count)
+                        .filter(|&n| {
+                            limits.mux.routes_uart(signal, n)
+                                && !limits.reserved.contains(&n)
+                                && !limits.is_bus_pin(n)
+                        })
+                        .map(|n| format!("`{n}`"))
+                        .collect();
+                    anyhow::anyhow!(
+                        "{at}: the `{}` cannot route uart `1` `{}` there (it can: {})",
+                        board.name,
+                        signal.key(),
+                        can.join(", ")
+                    )
+                }
+                UartFault::BusPin => anyhow::anyhow!(
+                    "{at}: a spi / i2c bus uses it (move the bus, or pick another pin)"
+                ),
+                UartFault::Shared => {
+                    anyhow::anyhow!("{at}: `{}` uses it too", UartSignal::Tx.key())
+                }
+            }
+        }
+    }
+}
+
 /// Searches upward from `dir` for `wasmicon.toml`.
 ///
 /// # Errors
@@ -706,6 +835,7 @@ pub fn load(path: &Path) -> Result<Manifest> {
     let mut board_display = BTreeMap::new();
     let mut board_touch = BTreeMap::new();
     let mut board_buses = BTreeMap::new();
+    let mut board_uart = BTreeMap::new();
     for (board, b) in raw.board {
         let Some(p) = profile::by_name(&board) else {
             bail!(
@@ -738,6 +868,14 @@ pub fn load(path: &Path) -> Result<Manifest> {
         let limits = bus_limits(p, &buses)?;
         if !buses.is_none() {
             board_buses.insert(board.clone(), buses);
+        }
+        // Then the UART pins, against the bus pins in effect.
+        let uart = build_uart(&b.uart, p)
+            .with_context(|| format!("`{}`: invalid uart entry", path.display()))?;
+        let limits = uart_limits(p, &limits, uart.as_ref())
+            .with_context(|| format!("`{}`: invalid uart entry", path.display()))?;
+        if let Some(u) = uart {
+            board_uart.insert(board.clone(), u);
         }
         // The board's constraints (range, reserved pins, bus pins,
         // duplicates) are checked here. The firmware repeats the check at
@@ -785,10 +923,12 @@ pub fn load(path: &Path) -> Result<Manifest> {
         pin_roles,
         default_board: raw.defaults.board,
         default_i2c_replay: raw.defaults.i2c_replay.map(|p| dir.join(p)),
+        default_uart_replay: raw.defaults.uart_replay.map(|p| dir.join(p)),
         board_roles,
         board_display,
         board_touch,
         board_buses,
+        board_uart,
         assets: assets_table,
         jit: raw.runtime.jit,
     })
@@ -907,6 +1047,50 @@ status-led = 2
             ("dup", "[board.rp2350.roles]\na = 15\nb = 15\n", "share"),
             ("range", "[board.rp2350.roles]\nx = 30\n", "out of range"),
             ("board", "[board.nope.roles]\nx = 2\n", "unknown board"),
+        ] {
+            let e = parse(name, &format!("version = 1\n{text}")).expect_err(name);
+            assert!(format!("{e:#}").contains(needle), "{name}: {e:#}");
+        }
+    }
+
+    #[test]
+    fn the_s3_usb_pins_are_refused_before_deploy() {
+        // GPIO19 / 20 carry the S3's USB console and RTT. A config slot an
+        // older CLI wrote with either pin is refused whole at boot, so
+        // `deploy` and `check` must stop such a table first.
+        for (name, text, needle) in [
+            (
+                "role-19",
+                "[board.esp32s3.roles]\nx = 19\n",
+                "x = 19: role gpio is reserved",
+            ),
+            (
+                "role-20",
+                "[board.esp32s3.roles]\nx = 20\n",
+                "x = 20: role gpio is reserved",
+            ),
+            (
+                "spi-20",
+                "[board.esp32s3.spi.0]\nsck = 20\nmosi = 2\nmiso = 3\n",
+                "sck = 20: the pin is reserved",
+            ),
+            (
+                "uart-20",
+                "[board.esp32s3.uart.1]\ntx = 17\nrx = 20\n",
+                "rx = 20: the pin is reserved",
+            ),
+            (
+                "display-19",
+                "[board.esp32s3.display]\ndriver = \"ili9341\"\ncs = 19\ndc = 14\nrst = 15\n",
+                "[board.esp32s3.display]: role gpio is reserved",
+            ),
+            (
+                "touch-20",
+                "[board.esp32s3.display]\ndriver = \"ili9341\"\ncs = 10\ndc = 14\nrst = 15\n\
+                 [board.esp32s3.touch]\ndriver = \"xpt2046\"\ncs = 20\n\
+                 x-min = 200\nx-max = 3900\ny-min = 200\ny-max = 3900",
+                "[board.esp32s3.touch]: role gpio is reserved",
+            ),
         ] {
             let e = parse(name, &format!("version = 1\n{text}")).expect_err(name);
             assert!(format!("{e:#}").contains(needle), "{name}: {e:#}");
@@ -1116,7 +1300,7 @@ driver = "tab5"
             Some(DisplayConfig::TAB5)
         );
         assert_eq!(m.display(&profile::RP2350), None);
-        let w = m.wiring(&profile::ESP32P4).expect("wiring");
+        let w = m.wiring(&profile::ESP32P4, false).expect("wiring");
         assert_eq!(w.version(), 2);
     }
 
@@ -1243,7 +1427,7 @@ driver = "tab5"
         // The PSRAM firmware reads its board's entry.
         assert_eq!(m.touch(&profile::ESP32P4_PSRAM), Some(TouchConfig::Tab5));
         assert_eq!(m.touch(&profile::ESP32S3), None);
-        let w = m.wiring(&profile::ESP32P4).expect("wiring");
+        let w = m.wiring(&profile::ESP32P4, false).expect("wiring");
         assert_eq!(w.version(), 3);
     }
 
@@ -1357,7 +1541,7 @@ driver = "tab5"
         )
         .unwrap_or_else(|e| panic!("{e:#}"));
         let w = m
-            .wiring(&profile::ESP32S3)
+            .wiring(&profile::ESP32S3, false)
             .unwrap_or_else(|e| panic!("{e:#}"));
         assert_eq!(
             w.buses.spi0,
@@ -1376,10 +1560,13 @@ driver = "tab5"
         // A board without the tables keeps its defaults: no bus line, no
         // version 6.
         let rp = m
-            .wiring(&profile::RP2350)
+            .wiring(&profile::RP2350, false)
             .unwrap_or_else(|e| panic!("{e:#}"));
         assert_eq!(rp.buses.spi0, None);
-        assert!(m.wiring(&profile::ESP32C5).is_ok_and(|w| w.version() == 1));
+        assert!(
+            m.wiring(&profile::ESP32C5, false)
+                .is_ok_and(|w| w.version() == 1)
+        );
         assert_eq!(
             crate::pack::describe_buses(&w).as_deref(),
             Some("spi0=sck=1 mosi=2 miso=3 i2c0=sda=4 scl=5")
@@ -1514,6 +1701,145 @@ driver = "tab5"
             if tag == "both-moved" {
                 assert!(!msg.contains("move that bus"), "{msg}");
             }
+        }
+    }
+
+    #[test]
+    fn uart_pins_go_into_the_wiring_as_version_7() {
+        let m = parse(
+            "uart-ok",
+            "version = 1\n\
+             [defaults]\nuart-replay = \"fixtures/uart.txt\"\n\
+             [board.esp32s3.uart.1]\ntx = 17\nrx = 18\n\
+             [board.esp32s3.roles]\nled = 2\n\
+             [board.rp2350.uart.1]\ntx = 8\nrx = 9\n",
+        )
+        .unwrap_or_else(|e| panic!("{e:#}"));
+        assert!(
+            m.default_uart_replay
+                .as_deref()
+                .is_some_and(|p| p.ends_with("fixtures/uart.txt"))
+        );
+        let w = m
+            .wiring(&profile::ESP32S3, true)
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!(w.uart1, Some(UartPins { tx: 17, rx: 18 }));
+        assert_eq!(w.version(), 7);
+        assert_eq!(
+            w.uart1.map(crate::pack::describe_uart).as_deref(),
+            Some("uart1=tx=17 rx=18")
+        );
+        // An app that does not import `uart` gets the table without the
+        // UART line, at the version its other entries need, so a firmware
+        // that reads only up to version 6 still takes its roles.
+        let blink = m
+            .wiring(&profile::ESP32S3, false)
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!(blink.uart1, None);
+        assert_eq!(blink.version(), 1);
+        let mut body = [0u8; wasmicon_port::roles::MAX_BODY];
+        let n = wasmicon_port::roles::encode_body(&blink, &mut body);
+        assert_eq!(&body[..n], b"led=2\n");
+        // A firmware variant reads its board's entry.
+        assert_eq!(m.uart(&profile::ESP32S3_PSRAM), m.uart(&profile::ESP32S3));
+        // A board without the table gives the guest no UART, and the table
+        // stays at the version it was.
+        let c5 = m
+            .wiring(&profile::ESP32C5, true)
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!(c5.uart1, None);
+        assert_eq!(c5.version(), 1);
+    }
+
+    #[test]
+    fn rejects_a_bad_uart_entry() {
+        for (tag, text, want) in [
+            (
+                "index-0",
+                "[board.esp32s3.uart.0]\ntx = 17\nrx = 18\n",
+                "only uart `1` is the guest's",
+            ),
+            (
+                "no-rx",
+                "[board.esp32s3.uart.1]\ntx = 17\n",
+                "needs `tx` and `rx` and nothing else",
+            ),
+            (
+                "extra-key",
+                "[board.esp32s3.uart.1]\ntx = 17\nrx = 18\nbaud = 9600\n",
+                "needs `tx` and `rx` and nothing else",
+            ),
+            (
+                "host",
+                "[board.host.uart.1]\ntx = 1\nrx = 2\n",
+                "the `host` firmware gives the guest no uart pins",
+            ),
+            (
+                "rp2040",
+                "[board.rp2040.uart.1]\ntx = 8\nrx = 9\n",
+                "the `rp2040` firmware gives the guest no uart pins",
+            ),
+            (
+                "range",
+                "[board.esp32s3.uart.1]\ntx = 49\nrx = 18\n",
+                "[board.esp32s3.uart.1] tx = 49: out of range (the board has GPIO `0` to `48`)",
+            ),
+            (
+                "usb-pads",
+                "[board.esp32s3.uart.1]\ntx = 19\nrx = 18\n",
+                "tx = 19: the pin is reserved",
+            ),
+            (
+                // GP4 is I2C0's SDA by default: a pin a bus holds is not
+                // suggested, since it would fail next.
+                "funcsel",
+                "[board.rp2350.uart.1]\ntx = 6\nrx = 9\n",
+                "the `rp2350` cannot route uart `1` `tx` there (it can: `8`, `20`)",
+            ),
+            (
+                // With I2C0 moved off GP4, GP4 is suggested again.
+                "funcsel-moved-bus",
+                "[board.rp2350.i2c.0]\nsda = 12\nscl = 13\n\
+                 [board.rp2350.uart.1]\ntx = 6\nrx = 9\n",
+                "the `rp2350` cannot route uart `1` `tx` there (it can: `4`, `8`, `20`)",
+            ),
+            (
+                "default-bus",
+                "[board.esp32s3.uart.1]\ntx = 8\nrx = 18\n",
+                "tx = 8: a spi / i2c bus uses it",
+            ),
+            (
+                "moved-bus",
+                "[board.esp32s3.i2c.0]\nsda = 17\nscl = 21\n\
+                 [board.esp32s3.uart.1]\ntx = 17\nrx = 18\n",
+                "tx = 17: a spi / i2c bus uses it",
+            ),
+            (
+                "led-bus",
+                "[board.esp32c5.uart.1]\ntx = 27\nrx = 0\n",
+                "tx = 27: a spi / i2c bus uses it",
+            ),
+            (
+                "twice",
+                "[board.esp32s3.uart.1]\ntx = 17\nrx = 17\n",
+                "rx = 17: `tx` uses it too",
+            ),
+            (
+                "role-on-uart",
+                "[board.esp32s3.uart.1]\ntx = 17\nrx = 18\n\
+                 [board.esp32s3.roles]\nled = 18\n",
+                "role gpio is used by the uart",
+            ),
+            (
+                "display-on-uart",
+                "[board.esp32c5.uart.1]\ntx = 1\nrx = 0\n\
+                 [board.esp32c5.display]\ndriver = \"ili9341\"\ncs = 10\ndc = 0\nrst = 1\n",
+                "role gpio is used by the uart",
+            ),
+        ] {
+            let e = parse(&format!("uart-{tag}"), &format!("version = 1\n{text}")).expect_err(tag);
+            let msg = format!("{e:#}");
+            assert!(msg.contains(want), "{tag}: {msg}");
         }
     }
 }

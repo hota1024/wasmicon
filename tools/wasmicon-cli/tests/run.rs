@@ -63,6 +63,7 @@ fn the_host_run_fills_in_the_run_time_fields() {
             no_touch: false,
             touch_script: Vec::new(),
             jit,
+            uart_replay: None,
         };
         let (out, result) = run_wasm_capture(wasm, opts);
         assert!(result.is_ok());
