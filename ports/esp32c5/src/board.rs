@@ -220,6 +220,12 @@ impl<S: Serial> EspBoard<S> {
 pub struct UartChip;
 
 impl crate::uart1::Chip for UartChip {
+    // Internal RAM is not cached on this chip.
+    const UNCACHED: usize = 0;
+
+    // With no alias, every address is its own.
+    const UNCACHED_SPAN: core::ops::Range<usize> = 0..usize::MAX;
+
     // The watchdog is for the P4 (docs/verification-report.md §72).
     const WATCH_STALL: bool = false;
 

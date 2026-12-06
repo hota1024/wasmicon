@@ -829,9 +829,10 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     format version 7, `check --board` refusing an app without the table, GPIO19 / 20
     reserved on the ESP32-S3, and `apps/uart-loopback-rs` with its host trace test. Not
     verified on hardware
-  - [ ] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
+  - [x] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
     §5.7). Implemented 2026-12-02 (`ports/esp-common/uart1.rs`:
-    UART1 through UHCI0 and GDMA channel 0 into a ring of 130 descriptors of 32 bytes (33 of
+    UART1 through UHCI0 and GDMA channel 0 into a ring of 160 descriptors of 32 bytes (130 until
+    the review of PR #39, which found 130 too few for 32 bursts; 33 of
     128 until the review of PR #37, which also lowered the UHCI idle threshold to about 2 ms so
     that a short reply is readable within 20 ms at 1200 baud; docs/abi-spec.md §7), in
     `dram2` on the S3 and C5 and in `.bss` on the P4; loss on an RX FIFO overflow, a parity or
@@ -849,14 +850,17 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     The external stream (docs/verification-report.md §77) found that esp-hal 1.2.2's `peek`
     ignores the read offset in the ring's last descriptor. The port now consumes whole
     descriptors into a stage, and the loopback app reads across the ring's end. Left from §77:
-    - on the P4, the descriptor race behind the stall watchdog. §77 showed it happens (a build that
-      widens the window stalls about 90 times a minute) and that the default builds hardly hit it
-      (no stall in ten 60 s runs). esp-hal's main branch has the same `consume`. Writing the edited
-      fields uncached ended the stalls but read stale bytes early in some runs, so a fix needs
-      more work (descriptors on their own cache lines, or in uncached memory)
-    - the S3 and C5 with an external sender (the RP2350 read the Debug Probe's 86.5 KB/s with no
-      break, through core halts too, §77)
-    - moving to an esp-hal release with the `peek` fix, which would let the stage go.
+    - Done: the descriptor race behind the P4's stall watchdog is fixed by the port's own
+      ring, which reaches descriptors and data only through the uncached alias
+      (docs/verification-report.md §80); the loopback matches the host there on the S3, C5
+      and P4, and the S3 and C5 read the external stream. The stale bytes §77 put on the
+      uncached build came from the sender's first seconds, not the firmware (§80). Of the
+      breaks in the S3 and C5 streams, the C5's run was checked in the ring and came in with
+      the stream; the S3's two runs, one of which lost 589 bytes without an `io`, look the
+      same but were not checked there (§80). Check them with the counting build of §80 if an
+      S3 run breaks again
+    - the stage in `uart1.rs` stays with the port's own ring: a read of fewer bytes than a
+      descriptor holds keeps the rest there.
     The 9-10 KB/s under probe polling was the trace waiting for RTT room, not the DMA (§77 result
     5). The stall is false sharing of descriptors (confirmed in §77, first seen in §72). esp-hal's
     `DmaRxStreamBufView::consume` invalidates the whole descriptor array, edits the descriptor it
@@ -870,8 +874,15 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     descriptors close four times as often as the 128-byte ones did, so if the hypothesis holds
     the stall rate may rise; the ring layout stays as it is until this is measured. Known limit
     of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
-    `io`, until more bytes arrive, if a descriptor before it became visible at the same poll
-  - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
+    `io`, until more bytes arrive, if a descriptor before it became visible at the same poll.
+    The paragraph above is the record from before the fix: the port's own ring of §80 no longer
+    uses esp-hal's `consume`, and the P4's stream showed no stall with it. Done 2026-12-06
+    (docs/verification-report.md §80). The ring of 160 descriptors that the review of PR #39
+    asked for ran on the C5 only; repeat the loopback on the S3 and P4 with it. Still open,
+    none of them blocking: the probe-stop run
+    (a) with a `trace-uart` build and no probe (no UART0 adapter was connected, §72), and why
+    the C5 and P4 hand a single byte over at once at 1200 baud (§76)
+  - [x] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
     - Implemented 2026-12-02 (`ports/rp2350/src/uart.rs`): UART1, DMA
       channel 11 into a 4 KiB ring in TRANS_COUNT mode `TRIGGER_SELF`, line errors from
       `UARTRIS`. The loopback trace with a GP8-GP9 jumper matches the host's at 9600 to

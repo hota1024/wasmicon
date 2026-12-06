@@ -292,7 +292,15 @@ impl<S: Serial> EspBoard<S> {
 pub struct UartChip;
 
 impl crate::uart1::Chip for UartChip {
-    // `StallWatch` covers the ring stall of docs/verification-report.md §72.
+    // The HP internal RAM's uncached alias (docs/verification-report.md §77).
+    const UNCACHED: usize = 0x4000_0000;
+
+    // The HP L2MEM, where the alias above holds (`memory.x` of esp-hal;
+    // `UART_RING` is in `.bss` there).
+    const UNCACHED_SPAN: core::ops::Range<usize> = 0x4FF0_0000..0x4FFC_0000;
+
+    // `StallWatch` guards the ring against a stall such as the one of
+    // docs/verification-report.md §72 (see `uart_rx::StallWatch`).
     const WATCH_STALL: bool = true;
 
     fn sync_uart1() {
