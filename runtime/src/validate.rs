@@ -159,9 +159,18 @@ struct Validator<'m, 's> {
 /// Validates a module.
 ///
 /// The result (the side table) is allocated from `arena`; the working memory
-/// used only during validation comes from `scratch`, which may be discarded
-/// afterwards.
-pub fn validate<'m, 'a, 's>(
+/// used only during validation comes from `scratch` and is free again when
+/// this returns (`Arena::scope`), so the JIT compiler reuses it.
+pub fn validate<'a>(
+    m: &Module<'_, '_>,
+    cfg: &Config,
+    arena: &mut Arena<'a>,
+    scratch: &mut Arena<'_>,
+) -> Result<Validated<'a>> {
+    scratch.scope(|s| validate_in(m, cfg, arena, s))
+}
+
+fn validate_in<'m, 'a, 's>(
     m: &Module<'m, '_>,
     cfg: &Config,
     arena: &mut Arena<'a>,

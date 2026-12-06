@@ -55,3 +55,12 @@ SECTIONS {
 
 PROVIDE(start_to_end = __end_block_addr - __start_block_addr);
 PROVIDE(end_to_start = __start_block_addr - __end_block_addr);
+
+/* The app slot starts at 1 MiB of flash (profile::PICO_SLOT in ports/common;
+ * ports/common/tests/fw_end.rs ties the two). A firmware that reaches it
+ * would be overwritten by the first deploy, and flashing it would erase the
+ * app, so the link fails instead (docs/firmware-manager.md §10). The boot
+ * check (`slot::SlotError::Overlap`) only says so after the fact. */
+WASMICON_APP_SLOT = 0x10100000;
+ASSERT(__flash_binary_end <= WASMICON_APP_SLOT,
+       "the firmware reaches the app slot at 1 MiB of flash");

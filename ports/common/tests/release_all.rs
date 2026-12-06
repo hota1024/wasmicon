@@ -232,6 +232,7 @@ fn the_role_table_survives_release_all() {
         buses: wasmicon_port::roles::Buses::NONE,
         fixed_bus_pins: &[],
         mux: wasmicon_port::roles::PinMux::Fixed,
+        uart: None,
     };
     let roles = match from_table(&[("led", 2)], &limits) {
         Ok(m) => m,

@@ -15,8 +15,9 @@ path = "src/main.rs"
 [dependencies]
 # The check runs the real runtime (docs/app-workflow.md §4.3). An external
 # validator such as wasm-tools sees neither the exact import table nor the
-# per-board Config.
-wasmicon-core.workspace = true
+# per-board Config. With the JIT tier, `check` also compiles a `[runtime] jit`
+# app in each board's arena (docs/decisions.md A-14).
+wasmicon-core = { workspace = true, features = ["jit"] }
 wasmicon-port.workspace = true
 # run calls the host port as a library (the crate stays; docs/app-workflow.md §4.2).
 wasmicon-host = { path = "../../ports/host" }
@@ -31,3 +32,5 @@ serde = { version = "1.0.229", features = ["derive"] }
 # USB-serial adapter that carries the trace (docs/TODO.md §5-11). No libudev:
 # on Linux it reads sysfs.
 serialport = { version = "4.10.1", default-features = false, features = ["usbportinfo-interface"] }
+# Checks firmware files against their manifest (docs/firmware-manager.md §9).
+sha2 = "0.10"

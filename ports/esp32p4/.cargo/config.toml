@@ -7,7 +7,9 @@
 target = "riscv32imafc-unknown-none-elf"
 
 [target.riscv32imafc-unknown-none-elf]
-runner = "espflash flash --monitor"
+# Checks that the image ends before the app slot, then `espflash flash
+# --monitor` (docs/firmware-manager.md §10).
+runner = ["../../tools/flash-esp.sh", "esp32p4"]
 # pre-v3.x is read after linkall.x on purpose: a later symbol assignment wins,
 # so it replaces esp-hal's ROM addresses and stack top (see the file).
 rustflags = ["-Clink-arg=-Tlinkall.x", "-Clink-arg=-Tpre-v3.x"]

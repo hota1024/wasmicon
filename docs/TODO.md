@@ -249,13 +249,18 @@ not marked with a 2026-10 date were measured there and live on only in these not
 - [x] **(5) The Tab5's own display** (2026-10-28): `display-demo-rs` through the `tab5` backend,
   the trace identical to the host mock at 720x1280 (§6, stage 4; docs/verification-report.md
   §28, §29). It uses PSRAM (the frame buffer) and enables no interrupt
-- [ ] **(6) The log over the Tab5's own USB-C** (§5-11). Write the log and trap messages to
-  USB-Serial-JTAG as well as UART0 (`usb_serial_jtag` in `esp-hal`, no extra crate) and read
-  them through the USB-C cable alone. No port writes to USB-Serial-JTAG today, so the "no
-  output" note below does not show that this path fails. Espflash flashes through the same
-  USB-C, so the ROM reaches the host over it. Check as well whether a reset with the cable
-  in still lands in download mode (below; the ESP32-S3 shows the same with its `USB-OTG`
-  side in, §1.3), and that an app runs to the end with no host reading the port
+- [ ] **(6) The log over the Tab5's own USB-C** (§5-11). Done 2026-12-02
+  (docs/verification-report.md §70): the ESP ports write the guest log and the firmware's lines
+  to the chip's USB-Serial-JTAG CDC port through its registers (`fifo_console`, never waiting
+  for a host) as well as UART0, and `monitor --console` read them on the Tab5's USB-C alone,
+  with the trace matching over RTT on the same cable. Espflash flashes through the same USB-C.
+  The trap reason, an app running to the end with no host reading, and the packet handling
+  added after §70 held on all three boards (docs/verification-report.md §71). Left to check
+  on hardware:
+  - whether a reset with the cable in still lands in download mode (below; the ESP32-S3 shows
+    the same with its `USB-OTG` side in, §1.3); `espflash reset` started the firmware every
+    time in §54-§71, while `probe-rs reset` from the download mode does not
+  - OUT data from a terminal that types (dropped by `poll`; not typed at)
 - [x] **(7) PSRAM as the arena: the `esp32p4-psram` profile** (implemented 2026-10-29, owner
   decisions the same day: its own profile like `esp32s3-psram`, 16 MiB of arena and 240
   pages, a 1 MiB app slot on both P4 profiles). `ports/esp32p4 --features psram` brings
@@ -352,8 +357,8 @@ not marked with a 2026-10 date were measured there and live on only in these not
   a 3.3 V USB serial adapter takes it at 921600 8N1 (115200 before 2026-11-23). Pin 12 next to it is 3V3. The Tab5's own
   USB-C gave no output through USB-Serial-JTAG or USB-OTG in the earlier attempt, the port
   dropped before PR #10. The record does not say whether that firmware wrote to either; the
-  current one writes only to UART0, so the USB-C staying silent is expected (item (6)
-  above). On macOS, set the baud rate on the open descriptor: closing a `cu.*` device
+  firmware since 2026-12-02 writes the log and its own lines to USB-Serial-JTAG as well, and
+  the trace to RTT over the same USB-C (item (6) above). On macOS, set the baud rate on the open descriptor: closing a `cu.*` device
   resets termios to 9600
 - **Reset on the Tab5.** With the USB-C cable plugged into a PC, a reset from espflash always
   lands in download mode (`boot:0x204 DOWNLOAD`). The power button (double press off, single
@@ -398,7 +403,7 @@ board on 2026-11-16 (docs/verification-report.md §41).
 - [ ] **(4) `espflash reset` over the native USB leaves the chip in download mode**
   (`rst:0x15 (USB_UART_CHIP_RESET),boot:0x0`), 2 of 2 tries; the RST button boots it. So a
   run needs one RST press after `deploy --no-run`. **Not reproduced on 2026-11-30**
-  (docs/verification-report.md §54): with the owner watching the panel, `espflash reset`
+  (docs/verification-report.md §79): with the owner watching the panel, `espflash reset`
   with `--before usb-reset` and with `--before default-reset` both restarted the app, and
   `deploy` (no `--no-run`) started display-demo-rs without a button. Opening and closing
   the port does nothing. What did go wrong that day: an `espflash` stopped by a signal
@@ -466,11 +471,16 @@ comes back, expect "blink does not light" as the first outcome.
   but growing `ARENA` shrinks this. An overflow enters the panic handler (which cannot
   report a reason) and stops silently, so suspect this when "the trace stops midway and
   nothing follows"
-  - **About 4 KiB of those 17.4 KiB are used by `esp-storage`.** Its `read` **creates a
-    4096-byte sector buffer on the stack on every call** (`FlashSectorBuffer`; its
-    documentation says so). The slot read calls it many times, but sequentially, so the
-    peak is one buffer. **When growing `ARENA`, budget with this 4 KiB subtracted**
-    (the 17.4 KiB figure does not include it yet)
+  - **`esp-storage` no longer takes 4 KiB of it** (2026-12-01): `read` put a 4096-byte
+    sector buffer on the stack on every call, and `read_nor` keeps one in its frame even
+    when unused. Every flash read now goes through the port's `read_flash` and
+    `esp_storage::ll::spiflash_read` (docs/decisions.md A-17). The measured peak is
+    6,560 B with the UART0 trace and 9,968 B with `trace-rtt` (docs/verification-report.md
+    §62); `stack-stats` and `verify/stack-peak.sh` measure it again after a change
+  - **The validation scratch moved to `dram2`** (2026-12-02, with the guest UART): the
+    receive path's esp-hal code and statics took 316 B of main RAM and left 16,928 B, under
+    the 17,000 B floor, so `SCRATCH` (8 KiB) went to `.dram2_uninit` as on the ESP32-C5
+    (docs/decisions.md A-17). The default build's stack is 25,120 B (17,244 B before)
 
 ---
 
@@ -517,6 +527,8 @@ comes back, expect "blink does not light" as the first outcome.
   - #3 behavior after a trap -> log and halt, no restart (implemented)
   - #4 UTF-8 validation of `log` -> none (implemented)
   - #5 keep `spi.transfer` in v0.1 -> kept (implemented)
+- [ ] **JIT tier: should a native ESP32-S3 tier be chosen per function?** (2026-11-16),
+      recorded with the item in §4: whole-DOOM native code does not fit internal SRAM
 
 ### 2.1 Open questions from the SPI implementation (`/code-review xhigh` findings, 2026-09-26)
 
@@ -645,6 +657,80 @@ Written down for when a fix becomes necessary.
 Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
 
 - AoT compilation (`wasmicon_compiler`)
+- **JIT tier, chosen per app** (docs/decisions.md A-14; owner request 2026-11-16: the runtime
+  stays an interpreter and an app that needs speed opts in). Branch `feat/jit`
+    - [x] **Portable backend** (`runtime/src/jit/`). The module is compiled once, after
+      validation, into a register-style code in the arena: operands are frame slots fixed
+      at compile time, `local.get` and constants are lazy, `local.set` retargets the
+      instruction before it, branch targets and immediates are resolved, i32 operations
+      with a constant and compare-and-branch have fused forms. The spec testsuite, every
+      app's trace and picture, and the wasmtime differential run in both tiers and agree.
+      bench-rs on the host (Apple silicon), interpreter -> JIT: loop 96.7 -> 34.1 ms,
+      fib 11.1 -> 3.8 ms, sieve 32.8 -> 13.2 ms, life 12.3 -> 6.2 ms. The code is about
+      1.6x the module (bench-rs: 4,781 B -> 7,716 B)
+    - [x] **The flag**: `[runtime] jit` in `wasmicon.toml`; `run --jit` / `--no-jit`; `check`
+      compiles in each board's arena and prints the code size; `deploy` and `pack` (also
+      `pack --jit` / `--no-jit`) set bit 0 of the app slot header's flags
+      (docs/app-workflow.md §3.4). Chosen by the owner on 2026-11-30 over a `@jit` line in
+      a new config slot version, which an older firmware would refuse with every role in it
+    - [x] **The `jit` feature** (owner, 2026-11-30): off by default in every port, so an
+      interpreter-only firmware leaves the tier out. Release text with and without it:
+      rp2350 168,792 -> 203,620 B, esp32s3 186,443 -> 217,943 B. Without it, an app that
+      asks for the JIT prints `the app asks for the jit, this firmware has none;
+      interpreting` and runs; the identity line has ` jit` right after `trace=` when the
+      tier is in. CI runs clippy on every port it builds with and without the feature, on
+      the core without it, and the tier's choice test without it (`cargo test -p
+      wasmicon-port`); the ESP32-S3 is checked locally both ways
+    - [ ] **Getting a JIT firmware from the CLI** (owner, 2026-11-30): waits for the
+      firmware manager (adopted 2026-11-30; docs/firmware-manager.md, §8-11), which
+      downloads release builds and builds local ones, with `jit` as one more build axis; `deploy` does not build or flash a
+      firmware itself. Nothing reads the board's firmware before flashing yet, so (owner,
+      2026-11-30) `deploy` and `pack` print the board's build command, and `deploy
+      --monitor` fails, with the same command, when the boot log has `this firmware has
+      none`. Once the firmware manager reads the firmware in the flasher session
+      (docs/firmware-manager.md §6), `deploy` should stop before writing instead
+    - [x] **ESP32-S3 numbers** (2026-11-18, trace off, no PSRAM, bench-rs twice each; the
+      two rounds differ by under 0.1%). Measured on this branch while the flag still went
+      in the config slot; the compiler and executor have not changed since. Interpreter ->
+      JIT, round 1: loop 7.046 -> 1.654 s (4.3x), fib 0.826 -> 0.280 s (2.9x), sieve
+      2.238 -> 0.590 s (3.8x), life 0.874 -> 0.340 s (2.6x), `time.now-us` 10.86 -> 5.58
+      µs, `gpio.write` 9.82 -> 5.19 µs, `spi.write` 1 B 14.84 -> 10.23 µs / 98 B 74.22 ->
+      65.02 µs per call. The interpreted numbers match the earlier O3 baseline below (loop
+      6.983 s), so the JIT branch costs the interpreter nothing measurable. The log lines
+      are the same in both runs except the times; the trace itself was not compared on
+      the board (trace-off build). The slot header flag has not run on a board yet
+    - [ ] **Pico 2 W numbers and the DOOM port's frame time** with `[runtime] jit = true`.
+      Not run yet
+    - [ ] **Further portable gains, measured first**: the memory path (`load_at` through
+      `Option<Memory>` on every access), i64 fused forms, `select` and `br_table` with
+      constant operands, and a direct `call` that still looks up the callee's type, its
+      `FuncInfo` and its entry on every call although all three are known at compile
+      time (from the review of PR #28)
+    - [ ] **Left from the review of PR #28** (2026-11-30; the bugs it found are fixed:
+      `local.set` of a local onto itself, bulk memory bounds on 32-bit boards, scratch
+      that the validator and the compiler added up):
+        - `jit::exec` repeats the interpreter's `call_indirect` type check, host call and
+          `trunc_sat`. Bulk memory is shared now (`interp::memory_init` and the like);
+          moving the rest into shared helpers keeps a fix from reaching one tier only
+        - `deploy` compiles a JIT app once more after `check::judge`, which leaves
+          `Verdict::jit` to `check`: one `instantiate_tier` filling the verdict would do
+        - The JIT's `Frame::func` holds the callee, the interpreter's the caller. Nothing
+          reads it in the JIT today; a backtrace built from the frames would be off by one
+    - [ ] **Native backend for the ESP32-S3 (Xtensa LX7)**, to make DOOM fast. Constraints
+      found before designing it:
+        - Generated code has to run from internal SRAM: it is written through the data bus
+          address and executed through the instruction bus alias of the same SRAM. Internal
+          SRAM is a few hundred KB, shared with the firmware, so whole-DOOM native code
+          will not fit; executing from PSRAM needs its pages mapped into the instruction
+          bus through the MMU (ESP-IDF does this for `SPIRAM_FETCH_INSTRUCTIONS`), which
+          esp-hal does not offer. Unverified
+        - So the native tier is likely hot-function selective, which the app-level flag
+          does not express. **Owner (§2): whether a per-function choice is wanted** (a list
+          in `wasmicon.toml`, or a profile-guided pick) or the native tier should take
+          whatever fits in a fixed IRAM budget
+        - Native code is `unsafe` (a function pointer into generated code) and needs the
+          instruction cache synchronized after writing. The trace equality of D-10 stays the
+          acceptance test
 - Dynamic loading over HTTP -> **entered the design in §5** (`docs/app-workflow.md`)
 - Full adoption of the Component Model (resource types / async / component binary)
 - Interpreter optimization. It is still a plain `match` loop. The goal of drawing ILI9341
@@ -726,6 +812,69 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
   (docs/abi-spec.md §8). Opening the UART that carries the console returns `busy`. The
   `len-out` of docs/abi-spec.md §4.4 already covers a variable-length receive. An ABI
   change; the debug console stays `log`, owned by the host
+  - Proposal written after docs/decisions.md A-16 (2026-12-02): docs/guest-uart-proposal.md.
+    **Approved 2026-12-02 as recommended (docs/decisions.md A-19)**; stage 0 done
+    (docs/verification-report.md §72). Implementation follows docs/guest-uart-proposal.md §7
+  - [x] **Stages 1 and 2** (2026-12-02, branch `feat/guest-uart`): `wit/uart.wit` and the
+    bindings, docs/abi-spec.md §5.3 / §7 / §8 / §9, the dispatch in `ports/common` with
+    `Board::uart_*` methods whose defaults are `unsupported` (every board port builds
+    unchanged and returns `unsupported`), the host mock (loopback, `run --uart-replay`),
+    `trace replay --uart`, `[board.<name>.uart.1]` and the `@uart1=` line in config slot
+    format version 7, `check --board` refusing an app without the table, GPIO19 / 20
+    reserved on the ESP32-S3, and `apps/uart-loopback-rs` with its host trace test. Not
+    verified on hardware
+  - [ ] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
+    §5.7). Implemented 2026-12-02 (`ports/esp-common/uart1.rs`:
+    UART1 through UHCI0 and GDMA channel 0 into a ring of 130 descriptors of 32 bytes (33 of
+    128 until the review of PR #37, which also lowered the UHCI idle threshold to about 2 ms so
+    that a short reply is readable within 20 ms at 1200 baud; docs/abi-spec.md §7), in
+    `dram2` on the S3 and C5 and in `.bss` on the P4; loss on an RX FIFO overflow, a parity or
+    framing error, the DMA out of descriptors, and on the P4 the stall watchdog of
+    `uart_rx::StallWatch`), `Interfaces::uart` on in every ESP profile; the identity line
+    still fits `identity::LINE_LEN` (276 B for `esp32p4-psram`). The loopback trace matches the
+    host's on the S3, C5 and P4 at 9600 to 1000000 baud with probe-rs polling RTT
+    (docs/verification-report.md §73). Left: the probe-stop run (a) with UART0, and the external sender of docs/guest-uart-proposal.md §7, which is also
+    the only way to provoke the P4 ring stall the watchdog handles. After the 32-byte descriptors
+    and the shorter idle threshold, the loopback app matches again and a short reply is readable
+    within the bound at 1200, 9600 and 115200 baud on the S3, C5 and P4
+    (docs/verification-report.md §76, where a 213 ms read on the S3 turned out to be the probe's
+    attach stop); left there: why the C5 and P4 hand a single byte over at once at 1200 baud.
+    An attach mid-transfer kept every verdict of the loopback app on the three boards (§76).
+    The external stream (docs/verification-report.md §77) found that esp-hal 1.2.2's `peek`
+    ignores the read offset in the ring's last descriptor. The port now consumes whole
+    descriptors into a stage, and the loopback app reads across the ring's end. Left from §77:
+    - on the P4, the descriptor race behind the stall watchdog. §77 showed it happens (a build that
+      widens the window stalls about 90 times a minute) and that the default builds hardly hit it
+      (no stall in ten 60 s runs). esp-hal's main branch has the same `consume`. Writing the edited
+      fields uncached ended the stalls but read stale bytes early in some runs, so a fix needs
+      more work (descriptors on their own cache lines, or in uncached memory)
+    - the S3 and C5 with an external sender (the RP2350 read the Debug Probe's 86.5 KB/s with no
+      break, through core halts too, §77)
+    - moving to an esp-hal release with the `peek` fix, which would let the stage go.
+    The 9-10 KB/s under probe polling was the trace waiting for RTT room, not the DMA (§77 result
+    5). The stall is false sharing of descriptors (confirmed in §77, first seen in §72). esp-hal's
+    `DmaRxStreamBufView::consume` invalidates the whole descriptor array, edits the descriptor it
+    returns to the DMA and writes the whole array back. Descriptors are 12 bytes, so five share a
+    64-byte cache line; a descriptor the DMA closes between that invalidate and write-back (a
+    probe halt there stretches the window) gets its owner bit and length overwritten with the
+    stale "DMA owns it" copy, so its bytes never become visible and the ring stalls. Fits that
+    only the P4 (cached internal RAM) stalls and only under probe polling. Test: count stalls with
+    a continuous stream at 921600 under polling, as in §72, then again with the write-back
+    limited to the edited descriptor's line or with one descriptor per cache line. The 32-byte
+    descriptors close four times as often as the 128-byte ones did, so if the hypothesis holds
+    the stall rate may rise; the ring layout stays as it is until this is measured. Known limit
+    of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
+    `io`, until more bytes arrive, if a descriptor before it became visible at the same poll
+  - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
+    - Implemented 2026-12-02 (`ports/rp2350/src/uart.rs`): UART1, DMA
+      channel 11 into a 4 KiB ring in TRANS_COUNT mode `TRIGGER_SELF`, line errors from
+      `UARTRIS`. The loopback trace with a GP8-GP9 jumper matches the host's at 9600 to
+      1000000 baud, so UART1's RX DREQ paces the ring byte by byte
+      (docs/verification-report.md §74), and the DMA keeps writing the ring while the core
+      is halted, every byte kept up to 4,096 and `io` once beyond (§75). Left: a continuous
+      external stream through halts and guest reads (docs/guest-uart-proposal.md §7): done in §77, no break
+  - [x] **UART pins on the ESP32-P4 (M5Stack Tab5)** (2026-12-02): GPIO6 / GPIO7, M5-Bus pins
+    16 / 15 (`PC_TX` / `PC_RX`), in `apps/uart-loopback-rs/wasmicon.toml` (docs/abi-spec.md §8)
 
 ---
 
@@ -806,16 +955,19 @@ change.**
         was not tried
       - **Do not assume an arbitrary offset is XIP-mapped on the ESP32-S3.** The design
         reads into RAM through `esp-storage`
-- [ ] **§5-7 Build the ESP32-S3 firmware as a release deliverable in CI?** Not run in CI
+- [x] **§5-7 Build the ESP32-S3 firmware as a release deliverable in CI?** -> **Yes**, in
+      the firmware manager's release job (§8-1, decided 2026-11-30). Not run in CI
       today because of Xtensa (the comment in `.github/workflows/ci.yml`). If app authors
       are not to build firmware (docs/app-workflow.md §4.5), a job that installs espup is
-      needed
-- [ ] **§5-8 How firmware versions are assigned.** One version shared by the three ports
+      needed. The firmware manager (adopted 2026-11-30, §8) builds every release in CI
+      from the tag (docs/firmware-manager.md §9), so this is now part of its stage (3)
+- [x] **§5-8 How firmware versions are assigned.** -> **One version for every port**
+      (§8-3, decided 2026-11-30). One version shared by the three ports
       (all `0.1.0`) or independent per port. **The ABI version (`wasmicon:hal@0.1.0`) comes
       from `wit/` and is a different thing from the firmware version.** Do not bump it on
       your own (docs/decisions.md D-05). Compatibility is judged per axis, not by one
       version (docs/app-workflow.md §3.8), so the firmware version is only a provenance
-      record
+      record. Answered by the firmware manager (docs/firmware-manager.md §4)
 - [x] **§5-9 Make the role map a device-side setting? When?** -> **Yes. The minimal stage-1
       version was implemented on 2026-10-07** (owner decision). Decided: **role names are
       not the firmware's vocabulary** (`ROLE_NAMES` removed; names are free-form) / **the
@@ -978,7 +1130,10 @@ change.**
       left is recording it in docs/decisions.md, after the Tab5 check**: no firmware has
       written to the Tab5's USB-Serial-JTAG, so whether its USB-C can carry the log is open
       (§1.3.2 item (6)). If it can, record the requirement for every port; if not, record it
-      with the Tab5 named as an exception and why. **Not an ABI change**: `wit/log.wit`
+      with the Tab5 named as an exception and why. **The Tab5 check is done (2026-12-02,
+      docs/verification-report.md §70)**: the ESP ports' USB-Serial-JTAG carries the log and
+      the firmware's lines on the S3, the C5 and the Tab5, beside the RTT trace on the same
+      cable; the requirement is recorded as docs/decisions.md A-18. **Not an ABI change**: `wit/log.wit`
       leaves the destination to the host. The points that were decided with it:
       - ~~How USB output shares the port with the control channel~~ -> **(b), a composite
         device with two CDC ACM interfaces, console + control** (owner decision,
@@ -1028,6 +1183,35 @@ change.**
         captures keep working, and no third firmware variant appears (docs/app-workflow.md
         §3.8 allows two: `trace` on / off). The speed of a `trace` build is a separate
         item: the UART0 baud rate (implementation list below)
+      - **Revisited (owner direction, 2026-12-01): UART becomes a resource the guest uses;
+        the trace and debugging move to a debug path (RTT over JTAG / SWD); the guest `log`
+        stays on the USB console.** Recorded as docs/decisions.md A-16. The ESP32-S3 and
+        the ESP32-P4 and the ESP32-C5 hold (docs/verification-report.md §54, §55, §58,
+        `--features trace-rtt` on all three ports); the RP2350 is open. On the P4 the probe reads at about 55 KB/s,
+        0.6 times UART0 at 921600 baud, so a `trace` build gets slower there.
+        `trace-rtt` waits for room only while a debugger is attached and drops otherwise
+        (docs/verification-report.md §56, checked on the P4). **Decided (owner,
+        2026-12-01; docs/decisions.md A-16)**: dropped lines get a `! dropped <n>` mark
+        (docs/abi-spec.md §9), and `trace-rtt` becomes the ESP default once the mark, the
+        CLI's RTT capture, the C5 and the S3 on hardware hold. Done: the mark and the CLI
+        (§57), the C5 (§58), the S3 (§59). All four held, and the default switched on
+        2026-12-02 (docs/verification-report.md §68). The stack it costs is measured on
+        all three ports (§62-§64): the worst peak with the RTT trace is about 10 KB.
+        Open: a build of the source tree carries the release's build ID
+        (`0.1.0/esp32s3/trace`), so the CLI may read RTT with an installed release's ELF
+        that is not the one flashed; it says which ELF it uses, and `--elf` names another.
+        A local build could carry a mark of its own (docs/firmware-manager.md).
+        A `trace-uart` build names `.../trace` too, so neither the build ID nor the
+        `wasmicon id` line says which path a firmware's trace takes; marking it would
+        change the build ID format (docs/decisions.md A-15), an owner question.
+        Before UART goes to the guest:
+        reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3; done 2026-12-02: a config
+        slot an older CLI wrote with either pin is now refused whole at boot and must be
+        redeployed without them, docs/app-workflow.md §3.9), and a receive path that
+        survives the probe's stops: probe-rs stops the S3's core about 12 times a second
+        for up to 1.9 ms and the P4's for 6-9 ms, the C5's not at all, and attaching stops
+        every chip once for 15-210 ms (docs/verification-report.md §66). The receive paths
+        exist (§4, stages 3 and 4); the probe-stop runs on hardware are still to do
 
 ### Implementation (stages: docs/app-workflow.md §5)
 
@@ -1283,7 +1467,8 @@ change.**
         `trace: off` saves suspecting the wiring
 - [ ] **Firmware distribution** (release manifest and `flash --fw` / `fw list`).
       Attach a manifest (file + sha256 + the 5 axes of docs/app-workflow.md §3.8) to the
-      board x version deliverables. Pairs with §5-7
+      board x version deliverables. Pairs with §5-7. Superseded by the firmware manager
+      (§8-1 adopted 2026-11-30; §8, docs/firmware-manager.md)
 - [x] **Read `wasmicon.toml`** (done 2026-10-04. docs/app-workflow.md §4.7). It holds
       `[requirements] pin-roles` (the role names this app looks up), the default board,
       the replay path and the intended wiring.
@@ -1640,7 +1825,10 @@ change.**
         the ESP32-C5 (blink-rs matches the host), and the Tab5 (display-demo-rs matches the
         host over 4,494 lines; the first `present` 4.42 s after the first byte, where §29
         estimated about 18 s at 115200) (docs/verification-report.md §45). On the ESP32-S3
-        the banner now ends the ROM's noise line. **Not done**: the RP2040
+        the banner now ends the ROM's noise line. One capture of flood.wat on the Pico 2 W
+        lost 99 bytes in the middle at 921600 (one of seven on 2026-12-01; the firmware's
+        UART0 writes wait, so the loss is on the CP2102N or host side); not seen again.
+        **Not done**: the RP2040
 - [ ] **Show the `log` level** (owner decision, 2026-10-29). Every `Board::log` and the host
       port drop the `level` argument. Print it after the prefix, as in `[wasm] W: ...`, in all
       six ports. Filtering by level comes later, if at all
@@ -2011,3 +2199,136 @@ recommended option.**
       - rp2040, rp2350 and esp32c5 parse an `@touch=` line and print it in the boot
         line, but do not call `with_touch`, so its pins are not reserved. Not reachable
         through the CLI, whose profiles refuse the entry
+
+---
+
+## 8. Firmware manager (`wasmicon fw`)
+
+**The design is owned by `docs/firmware-manager.md`. Only remaining work and open questions live here.**
+Proposed on 2026-10-29 from a discussion with the owner: a firmware manager in the CLI in
+the style of `mise` / `nvm`, common firmware on GitHub Releases, firmware with chosen
+backends built locally and managed the same way, and a build pin per project. **The owner
+adopted it on 2026-11-30 and decided §8-1 ... §8-11 as recommended** (docs/decisions.md
+A-15). Nothing is implemented yet. Brought up to date with main on 2026-11-30: the JIT tier made
+`jit` a second variant feature (§8-11), and getting a JIT firmware from the CLI waits for
+this manager (the owner, 2026-11-30; §4).
+
+### Decisions (the owner, 2026-11-30; the text cites them as §8-1 ... §8-11)
+
+- [x] **§8-1 Adopt a firmware manager?** docs/app-workflow.md §3.8 says "What is needed is
+      not a firmware package manager". The proposal keeps its reasoning (compatibility is
+      judged per axis; the version is never an input to it) and adds install, flash and
+      pin on top (docs/firmware-manager.md §3). Adopting it changes docs/app-workflow.md
+      §3.8, §4.2, §4.5, §4.6 and §5 (listed in docs/firmware-manager.md §11).
+      -> **Adopted**
+- [x] **§8-2 A pin names one release build exactly.** `[firmware] version` and `variant` in
+      `wasmicon.toml`, optional, no ranges; it is compared as a build ID (board x version x
+      variant x backends x source, docs/firmware-manager.md §4, §5), never used to judge
+      compatibility. -> **Decided:** as proposed
+- [x] **§8-3 One version for every port, enforced.** Answers §5-8. Each port's
+      `Cargo.toml` carries its own version; the release job fails when any differs from
+      the tag. The firmware reports a build name embedded at build time instead of the bare
+      `CARGO_PKG_VERSION` (docs/firmware-manager.md §4). -> **Decided:** yes
+- [x] **§8-4 May a project pin a local build?** A local build exists only on the machine
+      that built it, so a teammate cannot get it from the pin. Options: (a) pins name
+      releases only; (b) a local pin is allowed and `wasmicon.toml` also records the
+      backend set and commit, so `fw build` can rebuild it elsewhere. -> **Decided:** (a) first
+- [x] **§8-5 `deploy` when the board's build differs from the pin: stop or warn?**
+      -> **Decided:** stop before writing anything and name `wasmicon fw flash`; never flash
+      firmware as a side effect (docs/firmware-manager.md §2, §5)
+- [x] **§8-6 How the CLI reads the board's build ID** (docs/firmware-manager.md §6). The
+      identity line is printed once at boot on the trace UART, which on the Pico family is
+      a separate adapter and silent in BOOTSEL; `info` is stage 2. Options: (a) read the
+      image in the flasher session (`esp_app_desc` through `espflash read-flash`, picotool
+      binary info); (b) wait for `info`; (c) reset and read the identity line. Also: what
+      `deploy` does with a pin when the ID cannot be read. -> **Decided:** (a), and stop
+- [x] **§8-7 Where installed firmware lives.** `~/.wasmicon/firmware/`, keyed by build ID
+      (docs/firmware-manager.md §11), or the platform's data directory (XDG on Linux,
+      `~/Library/Application Support` on macOS). -> **Decided:** `~/.wasmicon`, one place on
+      every OS, as `mise` and `nvm` do
+- [x] **§8-8 What an ESP release file holds.** It must carry the bootloader and the
+      partition table for a new board, and must not pad to the end of flash, or it erases
+      the slots (docs/firmware-manager.md §10). Options: the ELF, flashed with
+      `espflash flash` (the case docs/verification-report.md §10 checked), or a merged image
+      with `--skip-padding` (not checked). -> **Decided:** the ELF
+- [x] **§8-9 Backends as Cargo features** (`backend-ili9341`, `backend-tab5`, default on).
+      `fw build` passes `--no-default-features` plus the variant and the chosen backends;
+      `psram` stays a board profile and the diagnostic features stay out of `fw`
+      (docs/firmware-manager.md §8). -> **Decided:** as proposed
+- [x] **§8-10 Dirty source trees get no build ID.** `fw build --source` of a dirty tree can be
+      flashed but is not stored or pinnable (docs/firmware-manager.md §8). -> **Decided:** as
+      proposed
+- [x] **§8-11 Which JIT variants does a release ship?** The JIT is the `jit` feature, off by
+      default (docs/decisions.md A-14), and the owner asked that the CLI download or build a
+      firmware with it when an app sets `[runtime] jit = true`. Options: (a) every board
+      ships `trace`, `trace+jit`, `notrace` and `notrace+jit`, and `fw install` picks the
+      `+jit` one for a JIT project; (b) every release firmware carries the JIT (about 34 KB
+      of text each; the feature stays for local builds only), so releases split by trace
+      alone. -> **Decided:** (a), as the owner described it
+
+### Implementation (no stage has started)
+
+- [x] (1) Checks that need no decision (2026-11-30): a firmware that reaches the app slot
+      fails the link of rp2040 and rp2350 (`ASSERT` in `memory.x`) and is not flashed by
+      the ESP ports' cargo runner, `tools/flash-esp.sh`, which measures the image espflash
+      would write against 960 KiB (docs/firmware-manager.md §10);
+      `ports/common/tests/fw_end.rs` ties both to the profiles. `deploy` and `assets
+      write` take `--ser` for picotool (docs/firmware-manager.md §2). The test that holds
+      the longest identity line under its buffer exists (`ports/common/tests/identity.rs`).
+      Not run on a board: flashing through the new runner, and `--ser` with two Picos
+- [ ] (2) Hardware: whether UF2 / `picotool load` of the firmware keeps the app, config and
+      assets slots on the Pico family; the same for the ESP file of §8-8 if it is not the ELF
+- [ ] (3) Release job (§5-7, §8-3, §8-8) and manifest; `fw list`, `fw install`, `fw flash`,
+      `fw current` (§8-6)
+    - [x] `fw release-build` / `fw manifest` and .github/workflows/release.yml (a tag
+          `v<version>` publishes the release; by hand it keeps an artifact). Every
+          release file is an ELF, the Pico ones too: an adopted default (picotool takes
+          ELFs and keeps their binary info; the runner has no picotool for UF2).
+          Built and gathered locally for rp2350 and esp32c5. **The workflow has not
+          run**: no tag was pushed and it was not dispatched
+    - [x] `fw install` (curl, SHA-256 checked), `fw list`, `fw flash`, `fw current`
+          (`espflash read-flash` of the app descriptor, `picotool info -f`). Tested
+          against a stand-in release and real release files; **not run on a board,
+          and no download from GitHub yet** (no release exists)
+    - [ ] `fw list --remote` (the releases on GitHub)
+    - [ ] Wait for stage (4): `fw flash` without a build (the project's pin) and `fw
+          install` without a version; today both need them named
+    - [x] The build name and ID embedded at build time (docs/firmware-manager.md §4):
+          `picotool info` reads them from the rp2040 and rp2350 ELFs, and they sit in
+          the app descriptor of the esp32s3 and esp32c5 images. Not run on a board
+          (the rp2040 `.boot_info` section is new there)
+    - [x] **The default variant is `notrace`** (the owner, 2026-12-04: Wasmicon puts
+          speed first; docs/decisions.md A-20). Every port's `default = []`; `fw install`
+          without `--variant` takes `notrace` (`notrace+jit` with `[runtime] jit`) and
+          names `--variant trace`; `deploy --monitor` and `monitor --board` refuse a
+          `notrace` build ID and an `--elf` without `_SEGGER_RTT` before flashing, and
+          stop at a `trace=off` identity line, each naming `fw install --variant trace` /
+          `fw flash` or `--features trace`. CI lints and builds the default and
+          `--features trace` on every port job, and lints `trace,jit` (the P4 also
+          `trace,psram`), which the flip had left unchecked. The default build's native stack: S3
+          25,120 -> 25,144 B, C5 19,676 -> 19,680 B (the RTT buffers were in `dram2`),
+          above the 17,000 B floor. Tested with the CLI's tests only; **not run on a
+          board**
+    - [ ] Hardware: on each board, `deploy --monitor` against a `notrace` firmware (the
+          refusal before flashing on an ESP board, the stop at the identity line on a
+          Pico), and `deploy` without `--monitor` plus `monitor --console` showing the
+          guest `log` on a `notrace` build
+    - [x] Hardware: `deploy --monitor --elf <trace ELF>` and `monitor --board <esp> --elf`
+          on an ESP board that runs a `notrace` build: the build ID is now read with
+          `--elf` too (`espflash read-flash --after no-reset`), so this is refused before
+          flashing and the board is reset. Done on the ESP32-P4, with a trace build
+          still captured (docs/verification-report.md §78)
+    - [ ] `deploy --monitor` on a Pico, and on an ESP board with `--uart`, reads no build
+          ID before writing: a `notrace` firmware is found only at its `trace=off`
+          identity line, after the app is written and the board reset. `fw::current::read`
+          could read it first (`picotool info -f`, `espflash read-flash`), but on the Pico
+          that reboots the old firmware into its app around the UART0 port `deploy` opens
+          before flashing; on an ESP board read through a USB-serial bridge it is a new
+          `espflash read-flash` that has not been run there. Needs a board to settle the
+          ordering; overlaps stage (4) below
+- [ ] (4) `check` / `deploy` read the axes and `Config` from the manifest (docs/firmware-manager.md
+      §7); the `[firmware]` pin (§8-2, §8-5); the warning on flashing an older build over a
+      newer config slot; `deploy` stops before writing a `[runtime] jit` app to a build
+      without the JIT, instead of the `--monitor` check (docs/firmware-manager.md §6)
+- [ ] (5) Backends as Cargo features with `display_drivers` derived from them; `fw build`
+      (§8-9, §8-10)

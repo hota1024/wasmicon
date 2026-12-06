@@ -229,6 +229,7 @@ pub fn run_on_wasmtime(wasm: &[u8], opts: wasmicon_host::Options) -> Result<Stri
         )
         .with_touch(!opts.no_touch)
         .with_touch_script(wasmicon_host::script_on_panel(&opts.touch_script, scale))
+        .with_uart_replay(opts.uart_replay)
         .with_assets(image);
     let mut store = Store::new(
         &engine,

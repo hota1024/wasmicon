@@ -50,6 +50,12 @@ const SPEC_SECTION_7: &[(&str, &str, &str)] = &[
     ("wasmicon:hal/assets@0.1.0", "[method]blob.len", "ii:i"),
     ("wasmicon:hal/assets@0.1.0", "[method]blob.read", "iiiiii:i"),
     ("wasmicon:hal/assets@0.1.0", "[resource-drop]blob", "i:"),
+    // wasmicon:hal/uart@0.1.0
+    ("wasmicon:hal/uart@0.1.0", "[static]port.open", "iiiii:i"),
+    ("wasmicon:hal/uart@0.1.0", "[method]port.write", "iii:i"),
+    ("wasmicon:hal/uart@0.1.0", "[method]port.flush", "i:i"),
+    ("wasmicon:hal/uart@0.1.0", "[method]port.read", "iiiiii:i"),
+    ("wasmicon:hal/uart@0.1.0", "[resource-drop]port", "i:"),
 ];
 
 /// Copied from the `wasmicon:device/display@0.1.0` table of docs/abi-spec.md §7.
@@ -175,7 +181,7 @@ fn interfaces_follow_world_import_order() {
     assert_eq!(
         names,
         [
-            "types", "gpio", "i2c", "spi", "time", "log", "board", "assets"
+            "types", "gpio", "i2c", "spi", "time", "log", "board", "assets", "uart"
         ],
         "does not follow the import order of world app"
     );

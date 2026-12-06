@@ -9,6 +9,7 @@ pub mod console;
 pub mod deploy;
 pub mod doctor;
 pub mod flags;
+pub mod fw;
 pub mod manifest;
 pub mod monitor;
 pub mod new;

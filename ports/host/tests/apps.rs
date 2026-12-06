@@ -554,6 +554,8 @@ fn sensor_display_agrees_when_spi_is_unsupported() {
         bus_log: false,
         no_touch: false,
         touch_script: Vec::new(),
+        jit: false,
+        uart_replay: None,
     };
     let go = |wasm: &[u8], label: &str| -> String {
         match wasmicon_host::run_wasm_opts(wasm, opts()) {
@@ -854,4 +856,173 @@ fn touch_demo_rs_draws_the_script_on_host() {
     assert_eq!(at(160, 200), 0xffff, "the dot after CLEAR");
     assert_eq!(at(40, 120), 0x0000, "the stroke before CLEAR is gone");
     assert_eq!(at(319, 0), 0xf800, "the DONE button");
+}
+
+/// Runs `wasm` once interpreted and once through the JIT tier and checks
+/// that the traces, and the pictures when there is a display, are the same
+/// (docs/decisions.md A-14, D-10).
+fn assert_jit_agrees(wasm: &[u8], label: &str, opts: &wasmicon_host::Options) {
+    let go = |jit: bool| {
+        let opts = wasmicon_host::Options {
+            jit,
+            ..opts.clone()
+        };
+        match wasmicon_host::run_wasm_opts(wasm, opts) {
+            Ok(out) => (out.trace, out.frame.map(|f| f.pixels)),
+            Err(e) => panic!(
+                "{label} (jit={jit}) failed: {} [{}]",
+                e.reason(),
+                e.kind().name()
+            ),
+        }
+    };
+    let (trace, frame) = go(false);
+    let (jit_trace, jit_frame) = go(true);
+    assert_traces_equal(&trace, &jit_trace);
+    assert!(frame == jit_frame, "{label}: the pictures differ");
+}
+
+#[test]
+fn every_app_runs_the_same_through_the_jit() {
+    let traced = wasmicon_host::Options {
+        trace: true,
+        ..Default::default()
+    };
+    for pkg in [
+        "blink-rs",
+        "lcd-demo-rs",
+        "display-demo-rs",
+        "uart-loopback-rs",
+    ] {
+        assert_jit_agrees(&build_rust_app(pkg), pkg, &traced);
+    }
+    assert_jit_agrees(
+        &build_as_app("blink-as", "blink_as.wasm"),
+        "blink-as",
+        &traced,
+    );
+    assert_jit_agrees(&build_c_app("blink-c", "blink_c.wasm"), "blink-c", &traced);
+
+    let sensor = wasmicon_host::Options {
+        i2c_replay: sht4x_replay(),
+        ..traced.clone()
+    };
+    assert_jit_agrees(
+        &build_rust_app("sensor-display-rs"),
+        "sensor-display-rs",
+        &sensor,
+    );
+    assert_jit_agrees(
+        &build_as_app("sensor-display-as", "sensor_display_as.wasm"),
+        "sensor-display-as",
+        &sensor,
+    );
+
+    let assets = wasmicon_host::Options {
+        assets: assets_rs_assets(),
+        ..traced
+    };
+    assert_jit_agrees(&build_rust_app("assets-rs"), "assets-rs", &assets);
+    assert_jit_agrees(
+        &build_as_app("assets-as", "assets_as.wasm"),
+        "assets-as",
+        &assets,
+    );
+    assert_jit_agrees(
+        &build_c_app("assets-c", "assets_c.wasm"),
+        "assets-c",
+        &assets,
+    );
+}
+
+/// The trace `uart-loopback-rs` gives on the host loopback: what a board with
+/// a TX-RX jumper must give too (docs/guest-uart-proposal.md §7). It locks in
+/// the trace lines of the UART calls (docs/abi-spec.md §9): the enums as
+/// discriminants, `write` data by the `list<u8>` rule, a successful `read`
+/// as `len=<n> data=...`, `timeout` (4) and `io` (6) as statuses. The read
+/// timeouts are the app's: 100 ms plus the line time at each rate.
+#[test]
+fn uart_loopback_rs_traces_the_loopback() {
+    let trace = run(&build_rust_app("uart-loopback-rs"), "uart-loopback-rs");
+    let uart = "> wasmicon:hal/uart@0.1.0/[";
+    let log = |m: &str| format!("> wasmicon:hal/log@0.1.0/log(2, \"{m}\")\n<\n");
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let read = |bytes: &[u8], timeout: u32| {
+        let len = bytes.len();
+        format!(
+            "{uart}method]port.read(1, {len}, {timeout})\n< 0 [len={len} data=0x{}]\n",
+            hex(bytes)
+        )
+    };
+    let write_kib = format!(
+        "{uart}method]port.write(1, 0x000102030405060708090a0b0c0d0e0f..len=1024 \
+         crc32=b70b4c26)\n< 0\n"
+    );
+    let drop = format!("{uart}resource-drop]port(1)\n<\n");
+    let chunk: Vec<u8> = (0..1024).map(|i| i as u8).collect();
+
+    let mut want = log("uart-loopback start");
+    want += &format!("{uart}static]port.open(1, 115200, 0, 0)\n< 0 [1]\n");
+    want += &format!("{uart}method]port.read(1, 1, 0)\n< 4\n");
+    want += &log("empty read: timeout");
+    want += &format!(
+        "{uart}method]port.write(1, 0x616263)\n< 0\n{uart}method]port.flush(1)\n< 0\n\
+         {uart}method]port.read(1, 4, 20)\n< 4\n"
+    );
+    want += &log("short read: timeout");
+    want += &read(b"abc", 100);
+    want += &log("short read: bytes kept");
+    for _ in 0..8 {
+        want += &write_kib;
+    }
+    want += &format!("{uart}method]port.flush(1)\n< 0\n");
+    want += &format!("{uart}method]port.read(1, 1, 10)\n< 6\n");
+    want += &log("overrun: io");
+    want += &format!("{uart}method]port.read(1, 1, 0)\n< 4\n");
+    want += &log("after overrun: empty");
+    want += &drop;
+
+    // (baud, the timeouts of the 1, 7 and 32-byte reads, the timeout of
+    // each read of the 1 KiB transfer)
+    let rates: [(u32, [u32; 3], u32); 4] = [
+        (9600, [102, 108, 134], 1167),
+        (115_200, [101, 101, 103], 189),
+        (921_600, [101, 101, 101], 112),
+        (1_000_000, [101, 101, 101], 111),
+    ];
+    let messages: [&[u8]; 3] = [b"U", b"7 bytes", b"0123456789abcdefghijklmnopqrstuv"];
+    for (baud, timeouts, kib_timeout) in rates {
+        want += &format!("{uart}static]port.open(1, {baud}, 0, 0)\n< 0 [1]\n");
+        for (m, timeout) in messages.iter().zip(timeouts) {
+            want += &format!(
+                "{uart}method]port.write(1, 0x{})\n< 0\n{uart}method]port.flush(1)\n< 0\n",
+                hex(m)
+            );
+            want += &read(m, timeout);
+        }
+        want += &write_kib;
+        for part in chunk.chunks(32) {
+            want += &read(part, kib_timeout);
+        }
+        want += &format!("{uart}method]port.read(1, 1, 0)\n< 4\n");
+        // The port is dropped before the verdict is logged.
+        want += &drop;
+        want += &log(&format!("{baud} baud: match"));
+    }
+    // The ring wrap: 140 two-byte messages, each read back a byte at a time.
+    want += &format!("{uart}static]port.open(1, 115200, 0, 0)\n< 0 [1]\n");
+    for i in 0..140u32 {
+        let message = [(2 * i) as u8, (2 * i + 1) as u8];
+        want += &format!(
+            "{uart}method]port.write(1, 0x{})\n< 0\n{uart}method]port.flush(1)\n< 0\n",
+            hex(&message)
+        );
+        for b in message {
+            want += &read(&[b], 100);
+        }
+    }
+    want += &drop;
+    want += &log("ring wrap: match");
+    want += &log("uart-loopback done");
+    assert_eq!(trace, want);
 }

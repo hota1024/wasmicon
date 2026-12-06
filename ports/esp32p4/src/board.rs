@@ -19,9 +19,11 @@
 //!
 //! Port in progress; hardware status in docs/TODO.md §1.3.2.
 
+use core::mem::MaybeUninit;
+
 use esp_hal::gpio::{AnyPin, Flex};
 use esp_hal::i2c::master::{Config as HalI2cConfig, Error as HalI2cError, I2c, SoftwareTimeout};
-use esp_hal::peripherals::{GPIO, I2C0, IO_MUX, SPI2};
+use esp_hal::peripherals::{DMA, GPIO, I2C0, IO_MUX, SPI2, UART1};
 use esp_hal::spi::master::{Config as HalSpiConfig, Spi};
 use esp_hal::spi::Mode as HalSpiMode;
 use esp_hal::time::{Duration, Rate};
@@ -33,9 +35,11 @@ use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_port::fmt::Buf;
-use wasmicon_port::roles::BusPins;
+use wasmicon_port::roles::{BusPins, UartPins};
 use wasmicon_port::serial::{LineKind, Serial};
-use wasmicon_port::{Board, BoardResult, Rect};
+use wasmicon_port::{Board, BoardResult, Rect, UartConfig, UartTake};
+
+use crate::uart1::{Ring, Uart1};
 
 use crate::tab5::{self, Tab5};
 
@@ -136,6 +140,8 @@ pub struct EspBoard<S: Serial> {
     /// The pins of `spi.bus` index 0 and `i2c.bus` index 0: the profile's
     /// defaults until `set_bus_pins`.
     buses: BusPins,
+    /// The guest's UART (`uart.port` index 1) and its receive ring.
+    uart: Uart1<UartChip>,
     /// The Tab5's own panel (`tab5`), when the config slot names it.
     tab5: Tab5State,
     /// Whether the config slot names the Tab5's touch panel too
@@ -165,9 +171,18 @@ impl<S: Serial> EspBoard<S> {
     /// `DisplayConfig::pins`), and of GPIO23 once the guest opens the touch
     /// panel, which needs the touch entry (`Hal` reserves
     /// `TouchConfig::pins`).
+    ///
+    /// It also needs UART1, UHCI0 and GDMA channel 0, for the guest's UART;
+    /// `uart_ring` is the receive ring's memory, which nothing else uses.
     #[must_use]
-    pub unsafe fn new(serial: S, storage: FlashStorage<'static>, assets_base: u32) -> Self {
+    pub unsafe fn new(
+        serial: S,
+        storage: FlashStorage<'static>,
+        assets_base: u32,
+        uart_ring: &'static mut MaybeUninit<Ring>,
+    ) -> Self {
         EspBoard {
+            uart: Uart1::new(uart_ring),
             serial,
             storage,
             assets_base,
@@ -273,6 +288,43 @@ impl<S: Serial> EspBoard<S> {
     }
 }
 
+/// The register paths `crate::uart1` needs on the ESP32-P4.
+pub struct UartChip;
+
+impl crate::uart1::Chip for UartChip {
+    // `StallWatch` covers the ring stall of docs/verification-report.md §72.
+    const WATCH_STALL: bool = true;
+
+    fn sync_uart1() {
+        let r = UART1::regs();
+        r.reg_update().write(|w| w.reg_update().set_bit());
+        while r.reg_update().read().reg_update().bit_is_set() {
+            core::hint::spin_loop();
+        }
+    }
+
+    fn dma_rx_status() -> (bool, bool) {
+        crate::uart1::dma_rx_status!(DMA::regs().in_int_ch(0))
+    }
+
+    fn dma_rx_clear() {
+        crate::uart1::dma_rx_clear!(DMA::regs().in_int_ch(0));
+    }
+
+    fn writeback(addr: usize, len: usize) {
+        unsafe extern "C" {
+            /// ROM: writes back the L1 data cache lines over `size` bytes at
+            /// `addr` (`bus` 1 << 4 is the data cache).
+            fn Cache_WriteBack_Addr(bus: u32, addr: u32, size: u32);
+        }
+        // SAFETY: the ROM function only writes cache lines back to memory;
+        // it changes no memory the CPU does not already see. `addr` and
+        // `len` describe a static of this firmware in internal RAM, so they
+        // fit in 32 bits.
+        unsafe { Cache_WriteBack_Addr(1 << 4, addr as u32, len as u32) };
+    }
+}
+
 /// Converts a 7-bit address to the `esp-hal` type.
 ///
 /// `wit/i2c.wit` defines 7-bit addresses only; anything else is
@@ -320,6 +372,35 @@ fn in_l2mem(buf: &[u8]) -> bool {
     L2MEM.contains(&(r.start as usize)) && (r.end as usize) <= L2MEM.end
 }
 
+/// Reads whole words of flash straight into `buf`: what `read_nor` does for
+/// an aligned request, without its frame. `read_nor` keeps a 4 KiB fallback
+/// buffer in its stack frame whether it uses it or not (a 4,144 B frame), the
+/// deepest frame on every flash read (docs/verification-report.md §62).
+///
+/// `at`, `buf.len()` and `buf`'s address must be multiples of 4.
+fn read_words(storage: &FlashStorage<'_>, at: u32, buf: &mut [u8]) -> Result<(), ()> {
+    /// What `read_nor` reads per ROM call.
+    const SECTOR: usize = 4096;
+    let aligned = at & 3 == 0 && buf.len() & 3 == 0 && (buf.as_ptr() as usize) & 3 == 0;
+    let end = (at as usize).checked_add(buf.len()).ok_or(())?;
+    if !aligned || end > storage.capacity() {
+        return Err(());
+    }
+    let mut at = at;
+    for chunk in buf.chunks_mut(SECTOR) {
+        // SAFETY: `at..at + chunk.len()` lies inside the flash (checked
+        // above), and `chunk` is word-aligned writable memory whose length is
+        // a multiple of 4: `buf` is word-aligned with a length that is a
+        // multiple of 4, and so is every chunk of it, since `SECTOR` is too.
+        unsafe {
+            esp_storage::ll::spiflash_read(at, chunk.as_mut_ptr().cast::<u32>(), chunk.len() as u32)
+        }
+        .map_err(|_| ())?;
+        at += chunk.len() as u32;
+    }
+    Ok(())
+}
+
 /// A word-aligned window for the ragged edges of `read_flash`.
 #[repr(align(4))]
 struct Window([u8; 256]);
@@ -328,27 +409,41 @@ struct Window([u8; 256]);
 ///
 /// Not `FlashStorage::read`: that puts a 4 KiB sector buffer on the stack on
 /// every call, and the guest's asset reads happen while the interpreter is
-/// running, with the native stack already in use. `read_nor` wants a
+/// running, with the native stack already in use. `read_words` wants a
 /// word-aligned flash offset and length and reads straight into a
-/// word-aligned destination, so an aligned request goes straight into the
-/// guest's memory and anything else goes through a 256-byte window. The same
-/// as on the ESP32-S3 and C5.
+/// word-aligned destination, so the word-aligned head of a request goes
+/// straight into the guest's memory and anything else (an unaligned start,
+/// the last 1-3 bytes) goes through a 256-byte window. The same as on the
+/// ESP32-S3 and C5.
 ///
 /// In the `psram` build the guest's memory is in PSRAM, and as on the
 /// ESP32-S3 only a destination in internal RAM is read straight into: the
 /// ROM flash routine never stores into PSRAM (docs/TODO.md §5-10, decided
 /// there for the ESP32-S3 and kept here unmeasured).
-fn read_flash(storage: &mut FlashStorage<'static>, at: u32, buf: &mut [u8]) -> BoardResult<()> {
+pub(crate) fn read_flash(
+    storage: &mut FlashStorage<'_>,
+    at: u32,
+    buf: &mut [u8],
+) -> BoardResult<()> {
     const WORD: u32 = 4;
     const MASK: usize = WORD as usize - 1;
-    let aligned =
-        (at as usize) & MASK == 0 && buf.len() & MASK == 0 && (buf.as_ptr() as usize) & MASK == 0;
-    if aligned && (cfg!(not(feature = "psram")) || in_l2mem(buf)) {
-        return storage.read_nor(at, buf).map_err(|_| ErrorCode::Io);
+    let direct_ok = cfg!(not(feature = "psram")) || in_l2mem(buf);
+    // The word-aligned head goes straight in, so only the last 1-3 bytes of
+    // an odd length take the window. Through the window alone, every 256
+    // bytes cost a ROM call: an app copied at boot (whose length is rarely a
+    // multiple of 4) took 16 times the calls of 4 KiB reads.
+    let starts_aligned = (at as usize) & MASK == 0 && (buf.as_ptr() as usize) & MASK == 0;
+    let head = if starts_aligned && direct_ok {
+        buf.len() & !MASK
+    } else {
+        0
+    };
+    if head > 0 {
+        read_words(storage, at, &mut buf[..head]).map_err(|_| ErrorCode::Io)?;
     }
     let cap = u32::try_from(storage.capacity()).unwrap_or(u32::MAX);
     let mut window = Window([0; 256]);
-    let mut done = 0usize;
+    let mut done = head;
     while done < buf.len() {
         let pos = at.checked_add(done as u32).ok_or(ErrorCode::Io)?;
         let start = pos & !(WORD - 1);
@@ -362,9 +457,7 @@ fn read_flash(storage: &mut FlashStorage<'static>, at: u32, buf: &mut [u8]) -> B
         if span < skip + want {
             return Err(ErrorCode::Io);
         }
-        storage
-            .read_nor(start, &mut window.0[..span])
-            .map_err(|_| ErrorCode::Io)?;
+        read_words(storage, start, &mut window.0[..span]).map_err(|_| ErrorCode::Io)?;
         buf[done..done + want].copy_from_slice(&window.0[skip..skip + want]);
         done += want;
     }
@@ -779,6 +872,48 @@ impl<S: Serial> Board for EspBoard<S> {
         }
     }
 
+    // --- UART. index 1 = UART1 on the pins of the config slot, received
+    //     through UHCI0 into a DMA ring (`crate::uart1`) ---
+
+    fn uart_open(
+        &mut self,
+        _index: u32,
+        pins: Option<UartPins>,
+        config: UartConfig,
+    ) -> BoardResult<()> {
+        // SAFETY: by the contract of EspBoard::new, only this board touches
+        // UART1, UHCI0 and GDMA channel 0, and `Hal` opens the UART only while
+        // it is closed. The pins passed `roles::Limits::with_uart`: they exist
+        // on the chip, are not reserved, and no bus, role, display or touch
+        // entry takes them.
+        let opened = unsafe { self.uart.open(pins, config) };
+        opened.map_err(|e| {
+            crate::uart1::release(self, e.pins);
+            e.code
+        })
+    }
+
+    fn uart_write(&mut self, _index: u32, data: &[u8]) -> BoardResult<()> {
+        let serial = &mut self.serial;
+        self.uart.write(data, &mut || serial.poll())
+    }
+
+    fn uart_flush(&mut self, _index: u32) -> BoardResult<()> {
+        let serial = &mut self.serial;
+        self.uart.flush(&mut || serial.poll())
+    }
+
+    fn uart_take(&mut self, _index: u32, buf: &mut [u8]) -> BoardResult<UartTake> {
+        let now = self.now_us();
+        self.uart.take(buf, now)
+    }
+
+    fn uart_close(&mut self, _index: u32) {
+        let serial = &mut self.serial;
+        let pins = self.uart.close(&mut || serial.poll());
+        crate::uart1::release(self, pins);
+    }
+
     // --- Assets: read from flash by range (docs/app-workflow.md §3.10) ---
 
     fn assets_read(&mut self, offset: u32, buf: &mut [u8]) -> BoardResult<()> {
@@ -799,8 +934,12 @@ impl<S: Serial> Board for EspBoard<S> {
     }
 
     fn sleep_us(&mut self, us: u32) {
+        // The USB console has no interrupt; waiting is when it sends. Once
+        // first, so `sleep(0)` and a target already passed send too.
+        self.serial.poll();
         let target = self.now_us().saturating_add(u64::from(us));
         while self.now_us() < target {
+            self.serial.poll();
             core::hint::spin_loop();
         }
     }

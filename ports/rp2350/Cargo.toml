@@ -14,9 +14,14 @@ edition = "2024"
 rust-version = "1.85"
 
 [features]
-# Build that writes the trace. On by default.
-default = ["trace"]
+# Build that writes the trace to UART0. Off by default: the default build runs
+# faster and is the release's `notrace` variant (docs/decisions.md A-20).
+default = []
 trace = []
+# The JIT tier (docs/decisions.md A-14). Off by default: without it the
+# compiler and executor are left out, and an app that asks for the JIT runs
+# interpreted and says so at boot.
+jit = ["wasmicon-core/jit"]
 
 [dependencies]
 wasmicon-core = { path = "../../runtime" }
@@ -27,7 +32,7 @@ cortex-m-rt = "0.7"
 # versions, and nobody has checked that f64 results then still match across
 # boards; it stays off until the cross-board float match of docs/TODO.md §1.3
 # is verified.
-rp235x-hal = { version = "0.4", features = ["rt", "critical-section-impl"] }
+rp235x-hal = { version = "0.4", features = ["rt", "critical-section-impl", "binary-info"] }
 panic-halt = "1"
 # The USB console (src/usb.rs, docs/decisions.md A-11): the device stack, the
 # CDC ACM class, and the critical section that the USB interrupt shares with

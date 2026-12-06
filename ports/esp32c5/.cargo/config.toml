@@ -7,5 +7,15 @@
 target = "riscv32imac-unknown-none-elf"
 
 [target.riscv32imac-unknown-none-elf]
-runner = "espflash flash --monitor"
+# Checks that the image ends before the app slot, then `espflash flash
+# --monitor` (docs/firmware-manager.md §10).
+runner = ["../../tools/flash-esp.sh", "esp32c5"]
 rustflags = ["-Clink-arg=-Tlinkall.x"]
+
+[env]
+# The link fails when the native stack (what the arena and the statics leave
+# of main RAM) is smaller than this. esp-hal's default is 8 KiB. 17,000 B is
+# a floor, not a measured peak: the S3 ran lcd-demo-rs, life-rs and the DOOM
+# port with 17,472 B, and a 4 KiB static that once took the S3 to 13,116 B
+# started no firmware at all (docs/verification-report.md §59, §60).
+ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM = "17000"

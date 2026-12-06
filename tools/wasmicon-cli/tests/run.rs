@@ -48,22 +48,27 @@ fn the_host_run_fills_in_the_run_time_fields() {
         0x04, 0x00, 0x10, 0x01, 0x0b, // call 1
         0x02, 0x00, 0x0b, // empty
     ];
-    let opts = Options {
-        trace: false,
-        i2c_replay: Vec::new(),
-        spi_unsupported: false,
-        assets: Vec::new(),
-        no_display: false,
-        display_size: None,
-        display_scale: None,
-        display: None,
-        bus_log: false,
-        no_touch: false,
-        touch_script: Vec::new(),
-    };
-    let (out, result) = run_wasm_capture(wasm, opts);
-    assert!(result.is_ok());
-    let u = out.usage.expect("validated");
-    assert_eq!(u.max_call_depth, 2);
-    assert_eq!(u.max_control_depth, 1);
+    // The JIT tier records the same peak (docs/decisions.md A-14).
+    for jit in [false, true] {
+        let opts = Options {
+            trace: false,
+            i2c_replay: Vec::new(),
+            spi_unsupported: false,
+            assets: Vec::new(),
+            no_display: false,
+            display_size: None,
+            display_scale: None,
+            display: None,
+            bus_log: false,
+            no_touch: false,
+            touch_script: Vec::new(),
+            jit,
+            uart_replay: None,
+        };
+        let (out, result) = run_wasm_capture(wasm, opts);
+        assert!(result.is_ok());
+        let u = out.usage.expect("validated");
+        assert_eq!(u.max_call_depth, 2);
+        assert_eq!(u.max_control_depth, 1);
+    }
 }

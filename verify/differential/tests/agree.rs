@@ -1,7 +1,8 @@
 //! Locks in that our interpreter and wasmtime produce the same trace.
 //!
 //! The guests are the four apps the trace-equality tests use: blink and sensor-display,
-//! Rust and AS versions, plus assets-rs for `wasmicon:hal/assets@0.1.0` and
+//! Rust and AS versions, plus assets-rs for `wasmicon:hal/assets@0.1.0`,
+//! uart-loopback-rs for `wasmicon:hal/uart@0.1.0` and
 //! display-demo-rs for `wasmicon:device/display@0.1.0`. This verifies
 //! the interpreter against an external reference implementation, independently of any
 //! hardware (docs/verification-report.md §2).
@@ -85,18 +86,27 @@ fn assets_rs_assets() -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// Asserts that the two engines produce identical traces with the same options.
+/// Asserts that the two engines produce identical traces with the same
+/// options, with our interpreter and with our JIT tier (docs/decisions.md A-14).
 fn assert_agrees_with(wasm: &[u8], opts: wasmicon_host::Options, label: &str) {
-    let c = wasmicon_differential::compare_with(wasm, opts)
-        .unwrap_or_else(|e| panic!("{label}: run failed: {e:#}"));
-    if let Some((line, ours, theirs)) = c.first_difference() {
-        panic!("{label}: engines differ at line {line}\n  wasmicon: {ours}\n  wasmtime: {theirs}");
+    for jit in [false, true] {
+        let opts = wasmicon_host::Options {
+            jit,
+            ..opts.clone()
+        };
+        let c = wasmicon_differential::compare_with(wasm, opts)
+            .unwrap_or_else(|e| panic!("{label} (jit={jit}): run failed: {e:#}"));
+        if let Some((line, ours, theirs)) = c.first_difference() {
+            panic!(
+                "{label} (jit={jit}): engines differ at line {line}\n  wasmicon: {ours}\n  wasmtime: {theirs}"
+            );
+        }
+        assert!(c.agrees(), "{label} (jit={jit}): traces mismatch");
+        assert!(
+            !c.wasmicon.is_empty(),
+            "{label} (jit={jit}): trace is empty (nothing was verified)"
+        );
     }
-    assert!(c.agrees(), "{label}: traces mismatch");
-    assert!(
-        !c.wasmicon.is_empty(),
-        "{label}: trace is empty (nothing was verified)"
-    );
 }
 
 /// Asserts that the two engines produce identical traces.
@@ -114,6 +124,16 @@ fn assert_agrees(wasm: &[u8], replay: Vec<Vec<u8>>, label: &str) {
 #[test]
 fn blink_rs_agrees_with_wasmtime() {
     assert_agrees(&build_rust_app("blink-rs"), Vec::new(), "blink-rs");
+}
+
+/// `wasmicon:hal/uart@0.1.0` on the host loopback.
+#[test]
+fn uart_loopback_rs_agrees_with_wasmtime() {
+    assert_agrees(
+        &build_rust_app("uart-loopback-rs"),
+        Vec::new(),
+        "uart-loopback-rs",
+    );
 }
 
 #[test]

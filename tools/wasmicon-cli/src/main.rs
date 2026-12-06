@@ -14,6 +14,7 @@ use wasmicon_cli::{
     assets, check, console, deploy, doctor, manifest, monitor, new as new_cmd, pack,
     run as run_cmd, trace,
 };
+use wasmicon_port::profile::Profile;
 
 const USAGE: &str = "\
 wasmicon - check, run and deploy Wasmicon apps
@@ -31,8 +32,14 @@ Commands:
     assets write             build it and flash it to the board's assets slot
     monitor                  open the serial port and capture the trace
     trace diff <a> <b>       compare the traces in two serial captures
-    trace replay <log>       extract the I2C responses (or the touch reads) from a hardware trace
+    trace replay <log>       extract the I2C responses (or the touch / UART reads) from a hardware trace
     doctor                   report which tools are installed
+    fw install <ver>         download a release's firmware for a board (see below)
+    fw list                  the firmware builds installed on this machine
+    fw flash <build>         flash an installed build (the only command that writes firmware)
+    fw current               read the build on the board, with no firmware running
+    fw release-build <ver>   build a release's firmware files, from a source tree (CI)
+    fw manifest <dir> <ver>  write manifest.toml for the files fw release-build left (CI)
 
 Options for new:
     --lang <rust|as>         language (default: rust)
@@ -50,17 +57,38 @@ Options for check:
 Options for pack:
     -o <file>                output path (default: <input>.bin)
     --board <name>           check that the image fits the slot and print the flash command
+    --jit / --no-jit         ask the firmware for the JIT tier, or not (default: [runtime] jit, else off)
 
 Options for deploy:
     --board <name>           target board (default: [defaults] board in wasmicon.toml)
     --no-run                 flash only; do not reset
-    --monitor                flash, reset and capture the trace
+    --monitor                flash, reset and capture the trace: over RTT with probe-rs
+                             on the ESP32 boards, from UART0 on the Pico boards. Needs a
+                             firmware built with the trace (fw install --variant trace);
+                             stops early on one without (`trace=off`)
+    --elf <firmware.elf>     with --monitor on an ESP32 board: the firmware's ELF
+                             (default: the installed build the board names, `fw current`)
+    --uart                   with --monitor on an ESP32 board: capture UART0 instead
+                             (a firmware built with trace-uart)
     -o <file>                where --monitor writes the capture
     --port <dev>             serial port (default: pick from /dev/cu.usb*)
     --flash-baud <n>         flashing speed for espflash boards
                              (default: espflash's, 115200 unless ESPFLASH_BAUD is set)
+    --ser <serial>           the Pico to write, by USB serial number (picotool boards;
+                             default: the one picotool finds)
     --idle <secs>            --monitor stops after this much silence (default: 3; 0 disables)
     --timeout <secs>         --monitor overall limit (default: none)
+
+Options for fw install:
+    --board <name>           the board (default: [defaults] board in wasmicon.toml)
+    --variant <v>            trace, trace+jit, notrace, notrace+jit or all
+                             (default: notrace, or notrace+jit with [runtime] jit;
+                             deploy --monitor and monitor --board need a trace one)
+
+Options for fw flash and fw current:
+    --board <name>           (fw current) the board (default: [defaults] board in wasmicon.toml)
+    --port <dev>             serial port of an espflash board
+    --ser <serial>           USB serial number of a Pico
 
 Options for assets pack:
     -o <file>                output path (default: assets.bin next to wasmicon.toml)
@@ -71,11 +99,20 @@ Options for assets write:
     --port <dev>             serial port (default: pick from /dev/cu.usb*)
     --flash-baud <n>         flashing speed for espflash boards
                              (default: espflash's, 115200 unless ESPFLASH_BAUD is set)
+    --ser <serial>           the Pico to write, by USB serial number (picotool boards;
+                             default: the one picotool finds)
 
 Options for monitor:
-    --port <dev>             serial port (default: pick from /dev/cu.usb*; the
-                             board's own USB ports are left out, the trace is on UART0)
-    --baud <n>               baud rate (default: 921600, UART0 in every port)
+    --board <name>           an ESP32 board: reset it and read the trace over RTT with
+                             probe-rs. Without it, UART0 is read (the Pico boards, and
+                             an ESP32 firmware built with trace-uart). The firmware must
+                             be built with the trace (fw install --variant trace)
+    --elf <firmware.elf>     with --board: the firmware's ELF (default: the installed
+                             build the board names, `fw current`)
+    --uart                   with --board: read UART0 instead of RTT
+    --port <dev>             serial port (default: pick from /dev/cu.usb*; for UART0
+                             the board's own USB ports are left out)
+    --baud <n>               UART0 baud rate (default: 921600, UART0 in every port)
     --console                read the board's USB console instead: the log and the
                              firmware's lines, no trace. Waits for the board and
                              follows it across resets
@@ -90,15 +127,18 @@ Options for trace diff:
 Options for trace replay:
     -o <file>                output path (default: stdout), in the form run --i2c-replay reads
     --touch                  extract the touch reads instead, in the form run --touch-script reads
+    --uart                   extract the UART reads instead, in the form run --uart-replay reads
 
 Options for run:
     --trace                  print every host call in the docs/abi-spec.md §9 format
     --i2c-replay <file>      recorded I2C responses (the host has no sensor)
+    --uart-replay <file>     a board's UART reads to replay (default: UART 1 loops its writes back)
     --asset <name>=<file>    serve <file> as the asset <name> (repeatable; on top of [assets])
     --display-out <file>     write the mock display's picture (after the last present) as a PNG
     --display-size <W>x<H>   size of the mock display (default 320x240; the Tab5 panel is 720x1280)
     --display-scale <n>      panel pixels per guest pixel on the mock display, 1 to 4 (default 1)
     --touch-script <file>    what the mock touch panel reports, one line per read (`-` or `x,y ...`)
+    --jit / --no-jit         compile at load time, or interpret (default: [runtime] jit, else off)
 
 Common:
     -h, --help               this help
@@ -151,6 +191,11 @@ fn dispatch() -> Result<bool> {
         "monitor" => match parse_monitor(args)? {
             Monitor::Uart(o) => monitor::run(&o),
             Monitor::Console(o) => console::run(&o),
+            Monitor::Rtt { board, elf, opts } => {
+                let target =
+                    monitor::rtt_target(board, elf.as_deref(), opts.port.as_deref(), false)?;
+                monitor::report(&monitor::run_rtt(&target, &opts)?, opts.source, false)
+            }
         },
         "trace" => match parse_trace(args)? {
             TraceCmd::Diff(o) => trace::diff(&o),
@@ -161,6 +206,7 @@ fn dispatch() -> Result<bool> {
             AssetsCmd::Write(o) => assets::write(&o),
         },
         "doctor" => doctor::run(),
+        "fw" => fw_cmd(args),
         other if other.starts_with('-') => {
             bail!("unknown option `{other}`\n\n{USAGE}")
         }
@@ -245,19 +291,27 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
     let mut path: Option<PathBuf> = None;
     let mut trace_on = false;
     let mut i2c_replay: Option<PathBuf> = None;
+    let mut uart_replay: Option<PathBuf> = None;
     let mut overrides: Vec<(String, PathBuf)> = Vec::new();
     let mut display_out: Option<PathBuf> = None;
     let mut display_size: Option<(u32, u32)> = None;
     let mut display_scale: Option<u32> = None;
     let mut touch_script: Option<PathBuf> = None;
+    let mut jit: Option<bool> = None;
 
     let mut args = args.peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--trace" => trace_on = true,
+            "--jit" => jit = Some(true),
+            "--no-jit" => jit = Some(false),
             "--i2c-replay" => {
                 let v = args.next().context("--i2c-replay needs a value")?;
                 i2c_replay = Some(PathBuf::from(v));
+            }
+            "--uart-replay" => {
+                let v = args.next().context("--uart-replay needs a file")?;
+                uart_replay = Some(PathBuf::from(v));
             }
             "--display-out" => {
                 let v = args.next().context("--display-out needs a file")?;
@@ -323,6 +377,13 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
         Some(p) => Some(p),
         None => manifest.as_ref().and_then(|m| m.default_i2c_replay.clone()),
     };
+    let uart_replay = match uart_replay {
+        Some(p) => Some(p),
+        None => manifest
+            .as_ref()
+            .and_then(|m| m.default_uart_replay.clone()),
+    };
+    let jit = jit.unwrap_or_else(|| manifest.as_ref().is_some_and(|m| m.jit));
     let mut assets = manifest.map(|m| m.assets).unwrap_or_default();
     for (name, file) in overrides {
         assets.insert(name, file);
@@ -338,11 +399,13 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<run_cmd::Options> {
         path,
         trace: trace_on,
         i2c_replay,
+        uart_replay,
         assets: assets.into_iter().collect(),
         display_out,
         display_size,
         display_scale,
         touch_script,
+        jit,
     })
 }
 
@@ -382,8 +445,11 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
     let mut out: Option<PathBuf> = None;
     let mut port: Option<PathBuf> = None;
     let mut flash_baud = None;
+    let mut ser = None;
     let mut idle = Some(monitor::DEFAULT_IDLE);
     let mut timeout = None;
+    let mut elf: Option<PathBuf> = None;
+    let mut uart = false;
     // The options that only shape the `--monitor` capture, by name.
     let mut capture_only: Vec<&str> = Vec::new();
 
@@ -391,6 +457,7 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--flash-baud" => flash_baud = Some(parse_flash_baud(args.next())?),
+            "--ser" => ser = Some(args.next().context("--ser needs a value")?),
             "--idle" => {
                 idle = parse_secs("--idle", args.next())?;
                 capture_only.push("--idle");
@@ -402,6 +469,16 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
             "--board" => board = Some(args.next().context("--board needs a value")?),
             "--no-run" => no_run = true,
             "--monitor" => monitor = true,
+            "--elf" => {
+                elf = Some(PathBuf::from(
+                    args.next().context("--elf needs the firmware's ELF")?,
+                ));
+                capture_only.push("--elf");
+            }
+            "--uart" => {
+                uart = true;
+                capture_only.push("--uart");
+            }
             "-o" => {
                 out = Some(PathBuf::from(args.next().context("-o needs a value")?));
                 capture_only.push("-o");
@@ -437,6 +514,9 @@ fn parse_deploy(args: impl Iterator<Item = String>) -> Result<deploy::Options> {
         flash_baud,
         idle,
         timeout,
+        ser,
+        elf,
+        uart,
     })
 }
 
@@ -464,10 +544,13 @@ fn parse_pack(args: impl Iterator<Item = String>) -> Result<pack::Options> {
     let mut path: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut board: Option<String> = None;
+    let mut jit: Option<bool> = None;
 
     let mut args = args.peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--jit" => jit = Some(true),
+            "--no-jit" => jit = Some(false),
             "-o" => out = Some(PathBuf::from(args.next().context("-o needs a value")?)),
             "--board" => board = Some(args.next().context("--board needs a value")?),
             "-h" | "--help" => help(),
@@ -484,22 +567,43 @@ fn parse_pack(args: impl Iterator<Item = String>) -> Result<pack::Options> {
     let path = path.context("pass the .wasm to pack\n\n".to_string() + USAGE)?;
     // Without `--board`, use the manifest default (docs/app-workflow.md §4.7).
     // An unreadable manifest is an error, for the reason given in `parse_run`.
-    let board = match board {
-        Some(b) => Some(b),
-        None => find_manifest()?.and_then(|m| m.default_board),
+    // The manifest is read only for what the command line leaves open, so
+    // `--board` with `--jit` / `--no-jit` works next to an unreadable one, as
+    // `--board` alone did before the flag.
+    let manifest = if board.is_none() || jit.is_none() {
+        find_manifest()?
+    } else {
+        None
     };
-    Ok(pack::Options { path, out, board })
+    let jit = jit.unwrap_or_else(|| manifest.as_ref().is_some_and(|m| m.jit));
+    let board = board.or_else(|| manifest.and_then(|m| m.default_board));
+    Ok(pack::Options {
+        path,
+        out,
+        board,
+        jit,
+    })
 }
 
 enum Monitor {
+    /// UART0; `Options::source` says what `report` suspects when nothing
+    /// comes.
     Uart(monitor::Options),
     Console(console::Options),
+    Rtt {
+        board: &'static Profile,
+        elf: Option<PathBuf>,
+        opts: monitor::Options,
+    },
 }
 
 fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
     let mut port: Option<PathBuf> = None;
     let mut baud = None;
     let mut use_console = false;
+    let mut elf: Option<PathBuf> = None;
+    let mut uart = false;
+    let mut board: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     let mut idle = Some(monitor::DEFAULT_IDLE);
     let mut timeout = None;
@@ -517,6 +621,13 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
                 );
             }
             "--console" => use_console = true,
+            "--elf" => {
+                elf = Some(PathBuf::from(
+                    args.next().context("--elf needs the firmware's ELF")?,
+                ));
+            }
+            "--uart" => uart = true,
+            "--board" => board = Some(args.next().context("--board needs a value")?),
             // 0 means "never stop on silence" (stop with Ctrl-C).
             "--idle" => idle = parse_secs("--idle", args.next())?,
             "--timeout" => timeout = parse_secs("--timeout", args.next())?,
@@ -525,6 +636,64 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
         }
     }
 
+    if use_console {
+        for (given, name) in [
+            (board.is_some(), "--board"),
+            (elf.is_some(), "--elf"),
+            (uart, "--uart"),
+        ] {
+            if given {
+                bail!(
+                    "--console reads the board's USB console (the log, no trace); \
+                     {name} is for the trace, pass one"
+                );
+            }
+        }
+    }
+    if uart && board.is_none() {
+        bail!(
+            "--uart reads UART0 of the ESP32 board named with --board; without --board, \
+             monitor reads UART0 already"
+        );
+    }
+    // An ESP32 board traces over RTT (docs/decisions.md A-16); naming one
+    // selects that capture unless `--uart` says the firmware traces on UART0.
+    let esp_board = match board.as_deref() {
+        Some(name) => {
+            let p = pack::resolve_board(name)?;
+            if monitor::rtt_chip(p).is_none() {
+                bail!(
+                    "a Pico's trace is read from UART0 without --board (`wasmicon monitor`); \
+                     --board picks the RTT trace of an ESP32 board, and `{}` is not one",
+                    p.name
+                );
+            }
+            Some(p)
+        }
+        None => None,
+    };
+    if elf.is_some() && (esp_board.is_none() || uart) {
+        bail!("--elf is for the RTT trace: pass an ESP32 board with --board, and no --uart");
+    }
+    if let (Some(board), false) = (esp_board, uart) {
+        if baud.is_some() {
+            bail!(
+                "--baud is for UART0; the RTT trace has no baud rate (pass --uart to read UART0)"
+            );
+        }
+        return Ok(Monitor::Rtt {
+            board,
+            elf,
+            opts: monitor::Options {
+                port,
+                baud: monitor::DEFAULT_BAUD,
+                out,
+                idle,
+                timeout,
+                source: monitor::Source::Rtt,
+            },
+        });
+    }
     if use_console {
         // A CDC device has no baud rate; taking one silently would suggest
         // it does something.
@@ -538,12 +707,18 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
             timeout,
         }));
     }
+    let source = if esp_board.is_some() {
+        monitor::Source::UartEsp
+    } else {
+        monitor::Source::Uart
+    };
     Ok(Monitor::Uart(monitor::Options {
         port,
         baud: baud.unwrap_or(monitor::DEFAULT_BAUD),
         out,
         idle,
         timeout,
+        source,
     }))
 }
 
@@ -568,6 +743,7 @@ fn parse_trace(mut args: impl Iterator<Item = String>) -> Result<TraceCmd> {
     let mut out: Option<PathBuf> = None;
     let mut ignore: Vec<String> = Vec::new();
     let mut touch = false;
+    let mut uart = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-h" | "--help" => help(),
@@ -580,6 +756,7 @@ fn parse_trace(mut args: impl Iterator<Item = String>) -> Result<TraceCmd> {
                 ignore.push(t);
             }
             "--touch" if sub == "replay" => touch = true,
+            "--uart" if sub == "replay" => uart = true,
             "-o" if sub == "replay" => {
                 out = Some(PathBuf::from(args.next().context("-o needs a file")?));
             }
@@ -591,10 +768,14 @@ fn parse_trace(mut args: impl Iterator<Item = String>) -> Result<TraceCmd> {
         let [log] = files.as_slice() else {
             bail!("pass exactly one log to extract from (got {})", files.len());
         };
+        if touch && uart {
+            bail!("--touch and --uart extract different reads; pass one");
+        }
         return Ok(TraceCmd::Replay(trace::ReplayOptions {
             log: log.clone(),
             out,
             touch,
+            uart,
         }));
     }
     let [a, b] = files.as_slice() else {
@@ -626,10 +807,12 @@ fn parse_assets(mut args: impl Iterator<Item = String>) -> Result<AssetsCmd> {
     let mut out: Option<PathBuf> = None;
     let mut port: Option<PathBuf> = None;
     let mut flash_baud = None;
+    let mut ser = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-h" | "--help" => help(),
             "--flash-baud" if sub == "write" => flash_baud = Some(parse_flash_baud(args.next())?),
+            "--ser" if sub == "write" => ser = Some(args.next().context("--ser needs a value")?),
             "--board" => board = Some(args.next().context("--board needs a value")?),
             "-o" if sub == "pack" => {
                 out = Some(PathBuf::from(args.next().context("-o needs a value")?));
@@ -659,8 +842,222 @@ fn parse_assets(mut args: impl Iterator<Item = String>) -> Result<AssetsCmd> {
             board,
             port,
             flash_baud,
+            ser,
         })
     })
+}
+
+/// `wasmicon fw ...` (docs/firmware-manager.md §11).
+fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
+    let sub = args.next().context(
+        "fw needs a subcommand: install, list, flash, current, release-build or manifest",
+    )?;
+    match sub.as_str() {
+        "-h" | "--help" => help(),
+        "install" => {
+            let mut version = None;
+            let mut board = None;
+            let mut variant = None;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--board" => board = Some(args.next().context("--board needs a value")?),
+                    "--variant" => variant = Some(args.next().context("--variant needs a value")?),
+                    other if other.starts_with('-') => {
+                        bail!("unknown option `{other}`\n\n{USAGE}")
+                    }
+                    other if version.is_none() => version = Some(other.to_string()),
+                    other => bail!("unexpected argument `{other}`"),
+                }
+            }
+            let version = version.context("fw install needs the version")?;
+            // Read only for what the flags leave open, as in `pack`; `all`
+            // still names the default variant to flash, which follows
+            // `[runtime] jit`.
+            let project = if board.is_none() || variant.as_deref().is_none_or(|v| v == "all") {
+                find_manifest()?
+            } else {
+                None
+            };
+            let board = board
+                .or_else(|| project.as_ref().and_then(|m| m.default_board.clone()))
+                .context("no board: pass --board or set [defaults] board in wasmicon.toml")?;
+            let p = pack::resolve_board(&board)?;
+            // A `[runtime] jit` project needs the `+jit` build (docs/TODO.md §8-11).
+            let default =
+                wasmicon_cli::fw::Variant::default_for(project.as_ref().is_some_and(|m| m.jit));
+            let variants: Vec<wasmicon_cli::fw::Variant> = match variant.as_deref() {
+                Some("all") => wasmicon_cli::fw::Variant::ALL.to_vec(),
+                Some(v) => vec![wasmicon_cli::fw::Variant::parse(v)?],
+                None => vec![default],
+            };
+            let ids: Vec<String> = variants
+                .iter()
+                .map(|v| wasmicon_cli::fw::build_id(&version, p, *v))
+                .collect();
+            let got = wasmicon_cli::fw::store::install(&version, |b| ids.contains(&b.entry.id))?;
+            for b in got {
+                println!("installed {}  ({} B)", b.entry.id, b.entry.size);
+            }
+            // With `all`, the one `fw install` would take alone.
+            let first = if variants.len() == 1 {
+                variants[0]
+            } else {
+                default
+            };
+            println!(
+                "  flash with: wasmicon fw flash {}",
+                wasmicon_cli::fw::build_id(&version, p, first)
+            );
+            if !first.trace {
+                // The default variant runs faster and sends no trace
+                // (docs/decisions.md A-20).
+                let traced = wasmicon_cli::fw::Variant {
+                    trace: true,
+                    jit: first.jit,
+                };
+                if variants.contains(&traced) {
+                    println!(
+                        "  {} sends no trace; for deploy --monitor and trace diff flash\n  {}",
+                        first.name(),
+                        wasmicon_cli::fw::build_id(&version, p, traced)
+                    );
+                } else {
+                    println!(
+                        "  {} sends no trace; for deploy --monitor and trace diff install\n  \
+                         --variant {} as well",
+                        first.name(),
+                        traced.name()
+                    );
+                }
+            }
+            Ok(true)
+        }
+        "current" => {
+            let mut board = None;
+            let mut port = None;
+            let mut ser = None;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--board" => board = Some(args.next().context("--board needs a value")?),
+                    "--port" => {
+                        port = Some(PathBuf::from(args.next().context("--port needs a value")?));
+                    }
+                    "--ser" => ser = Some(args.next().context("--ser needs a value")?),
+                    other => bail!("unknown option `{other}`\n\n{USAGE}"),
+                }
+            }
+            let board = match board {
+                Some(b) => b,
+                None => find_manifest()?
+                    .and_then(|m| m.default_board)
+                    .context("no board: pass --board or set [defaults] board in wasmicon.toml")?,
+            };
+            let id = wasmicon_cli::fw::current::read(&wasmicon_cli::fw::current::Current {
+                board: pack::resolve_board(&board)?,
+                port,
+                ser,
+                // `fw current` leaves the firmware running.
+                halt: false,
+            })?;
+            let (version, ..) = wasmicon_cli::fw::parse_id(&id)?;
+            let installed =
+                wasmicon_cli::fw::store::manifest(&version)?.is_some_and(|m| m.find(&id).is_some());
+            println!(
+                "{id}{}",
+                if installed {
+                    ""
+                } else {
+                    "  (not installed on this machine)"
+                }
+            );
+            Ok(true)
+        }
+        "list" => {
+            if let Some(extra) = args.next() {
+                bail!("unexpected argument `{extra}`");
+            }
+            let builds = wasmicon_cli::fw::store::list()?;
+            if builds.is_empty() {
+                println!("no firmware installed (wasmicon fw install <version> --board <name>)");
+            }
+            for (_, b, path) in builds {
+                println!(
+                    "{:<34} sha256 {}  {}",
+                    b.entry.id,
+                    &b.entry.sha256[..12.min(b.entry.sha256.len())],
+                    path.display()
+                );
+            }
+            Ok(true)
+        }
+        "flash" => {
+            let mut id = None;
+            let mut port = None;
+            let mut ser = None;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--port" => {
+                        port = Some(PathBuf::from(args.next().context("--port needs a value")?));
+                    }
+                    "--ser" => ser = Some(args.next().context("--ser needs a value")?),
+                    other if other.starts_with('-') => {
+                        bail!("unknown option `{other}`\n\n{USAGE}")
+                    }
+                    other if id.is_none() => id = Some(other.to_string()),
+                    other => bail!("unexpected argument `{other}`"),
+                }
+            }
+            wasmicon_cli::fw::flash(&wasmicon_cli::fw::Flash {
+                id: id.context("fw flash needs a build ID, as `fw list` prints it")?,
+                port,
+                ser,
+            })
+        }
+        "release-build" => {
+            let mut version = None;
+            let mut board = None;
+            let mut source = PathBuf::from(".");
+            let mut out = PathBuf::from("dist");
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--board" => board = Some(args.next().context("--board needs a value")?),
+                    "--source" => {
+                        source = PathBuf::from(args.next().context("--source needs a value")?);
+                    }
+                    "-o" => out = PathBuf::from(args.next().context("-o needs a value")?),
+                    other if other.starts_with('-') => {
+                        bail!("unknown option `{other}`\n\n{USAGE}")
+                    }
+                    other if version.is_none() => version = Some(other.to_string()),
+                    other => bail!("unexpected argument `{other}`"),
+                }
+            }
+            wasmicon_cli::fw::release_build(&wasmicon_cli::fw::ReleaseBuild {
+                version: version.context("fw release-build needs the release version")?,
+                board,
+                source,
+                out,
+            })
+        }
+        "manifest" => {
+            let dir = PathBuf::from(args.next().context("fw manifest needs the directory")?);
+            let version = args.next().context("fw manifest needs the version")?;
+            if let Some(extra) = args.next() {
+                bail!("unexpected argument `{extra}`");
+            }
+            let m = wasmicon_cli::fw::manifest::write(&dir, &version)?;
+            println!(
+                "{}  {} builds of {}",
+                dir.join("manifest.toml").display(),
+                m.builds.len(),
+                m.version
+            );
+            Ok(true)
+        }
+        other => bail!(
+            "unknown fw subcommand `{other}` (install, list, flash, current, release-build or manifest)"
+        ),
+    }
 }
 
 fn help() -> ! {

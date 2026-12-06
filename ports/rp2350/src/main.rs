@@ -16,7 +16,11 @@
 //! (round to nearest, flush-to-zero off), so the results are IEEE-conformant.
 //! f64 stays soft-float; the DCP is not used (see Cargo.toml).
 //!
-//! SPI0 and I2C0 are implemented by driving the registers directly.
+//! SPI0 and I2C0 are implemented by driving the registers directly. The
+//! guest's UART (`wasmicon:hal/uart` index 1) is UART1 on the pins of the
+//! config slot's `@uart1=` line, only FUNCSEL UART1 pins (TX GP4/8/20, RX
+//! GP5/9/21); received bytes go to a DMA ring (`uart`,
+//! docs/guest-uart-proposal.md §5.3).
 //!
 //! Hardware results: docs/verification-report.md §6, §11.
 
@@ -25,6 +29,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 mod board;
+mod uart;
 mod usb;
 
 // On panic the firmware only halts. It cannot print the reason: the serial
@@ -40,7 +45,7 @@ use wasmicon_port::assets::{self, Directory};
 use wasmicon_port::fmt::Buf;
 use wasmicon_port::identity::{self, Identity};
 use wasmicon_port::roles::{self, BusPins, Limits, Wiring};
-use wasmicon_port::{Hal, idle, slot};
+use wasmicon_port::{Hal, idle, slot, tier};
 
 use board::Pico2Board;
 use wasmicon_port::serial::{LineKind, Serial, UART_BAUD, write_parts};
@@ -73,6 +78,30 @@ const ASSETS_SLOT: wasmicon_port::profile::Slot = match wasmicon_port::profile::
 
 /// Limits on the GPIOs the wiring table may assign.
 const LIMITS: Limits<'static> = Limits::of(&wasmicon_port::profile::RP2350);
+
+/// The build name and ID as picotool binary info (`picotool info` reads
+/// them from a file or from a board in BOOTSEL), where `wasmicon fw current`
+/// reads them without running the firmware (docs/firmware-manager.md §6).
+#[unsafe(link_section = ".bi_entries")]
+#[used]
+pub static PICOTOOL_ENTRIES: [hal::binary_info::EntryAddr; 2] = [
+    hal::binary_info::env!(
+        hal::binary_info::consts::TAG_RASPBERRY_PI,
+        hal::binary_info::consts::ID_RP_PROGRAM_NAME,
+        "WASMICON_ID"
+    ),
+    hal::binary_info::env!(
+        hal::binary_info::consts::TAG_RASPBERRY_PI,
+        hal::binary_info::consts::ID_RP_PROGRAM_VERSION_STRING,
+        "WASMICON_BUILD"
+    ),
+];
+
+// The build ID names the profile this firmware runs (docs/firmware-manager.md §4).
+const _: () = assert!(identity::is_id_of(
+    env!("WASMICON_ID"),
+    wasmicon_port::profile::RP2350.name
+));
 
 /// App slot (`profile::RP2350` in `ports/common`).
 const SLOT: wasmicon_port::profile::Slot = match wasmicon_port::profile::RP2350.slot {
@@ -182,14 +211,15 @@ fn main() -> ! {
     // git, ABI and configuration, so a captured trace records which build
     // produced it.
     {
-        let mut line = [0u8; 256];
+        let mut line = [0u8; identity::LINE_LEN];
         let mut out = Buf::new(&mut line);
         identity::describe(
             &Identity {
                 profile: &wasmicon_port::profile::RP2350,
-                fw: env!("CARGO_PKG_VERSION"),
+                fw: env!("WASMICON_BUILD"),
                 git: env!("WASMICON_GIT"),
                 trace: cfg!(feature = "trace"),
+                jit: cfg!(feature = "jit"),
             },
             &mut out,
         );
@@ -197,7 +227,9 @@ fn main() -> ! {
     }
 
     // SAFETY: from here on Pico2Board has exclusive use of SIO / IO_BANK0 /
-    // PADS_BANK0 / TIMER0 / SPI0 / I2C0 and of the SPI0 / I2C0 bits of RESETS.
+    // PADS_BANK0 / TIMER0 / SPI0 / I2C0 / UART1, of the SPI0 / I2C0 / UART1 /
+    // DMA bits of RESETS, and of DMA channel `uart::DMA_CH`. Nothing else
+    // here uses the DMA or enables its interrupts (USB has its own DPRAM).
     // The Pins taken above are only the UART's GP0/GP1, which are reserved and
     // overlap neither a role-assignable GPIO nor a bus pin: the defaults
     // (GP16/18/19 and GP4/GP5) or any pin the config slot may move a bus to
@@ -224,7 +256,12 @@ fn main() -> ! {
     // the board holds them (the contract of Pico2Board::new above).
     unsafe { hal.board_mut().set_bus_pins(buses) };
     // The display entry selects the display backend (docs/device-layer.md §5.2).
-    let mut hal = hal.with_roles(wiring.roles).with_display(wiring.display);
+    // The UART pins passed the same check as the roles (`roles::Limits::settle`);
+    // without them the guest's `uart.port.open(1, ...)` is `unsupported`.
+    let mut hal = hal
+        .with_roles(wiring.roles)
+        .with_display(wiring.display)
+        .with_uart(wiring.uart1);
     // Assets come only from the assets slot (docs/app-workflow.md §3.10). The
     // slot is memory-mapped, so the board keeps the slice and the guest's
     // reads copy out of it in place.
@@ -241,10 +278,10 @@ fn main() -> ! {
 
     // The firmware embeds no app (docs/app-workflow.md §3.3). If the slot is
     // empty or corrupt, pick_guest has already printed the reason.
-    let Some(guest) = pick_guest(hal.board_mut().serial()) else {
+    let Some((guest, jit)) = pick_guest(hal.board_mut().serial()) else {
         idle::park(hal.board_mut());
     };
-    let outcome = run(&mut hal, guest, arena_buf, scratch_buf);
+    let outcome = run(&mut hal, guest, jit, arena_buf, scratch_buf);
 
     // Print the reason first. release_all below may wait without bound (the
     // `BSY` wait in `spi_close`, say; docs/TODO.md §2.1), so cleaning up first
@@ -336,7 +373,8 @@ fn pick_assets(serial: &mut impl Serial) -> (Option<&'static [u8]>, Directory) {
 ///
 /// The slot is memory-mapped in flash, so the slice is handed to `decode`
 /// as is, without a copy to RAM (docs/design-notes.md §4).
-fn pick_guest(serial: &mut impl Serial) -> Option<&'static [u8]> {
+/// The flag is whether the app asks for the JIT tier (`slot::FLAG_JIT`).
+fn pick_guest(serial: &mut impl Serial) -> Option<(&'static [u8], bool)> {
     // `__flash_binary_end` is a linker symbol; only its address is used, never
     // its contents.
     let fw_end = (&raw const __flash_binary_end) as usize;
@@ -347,13 +385,16 @@ fn pick_guest(serial: &mut impl Serial) -> Option<&'static [u8]> {
     // inside the 4 MB flash. Overlap with the firmware is rejected by read_xip
     // using fw_end.
     match unsafe { slot::read_xip(XIP_BASE, SLOT, fw_end) } {
-        Ok(wasm) => {
+        Ok((header, wasm)) => {
             out.str("wasmicon: slot ");
             out.u32(wasm.len() as u32);
             out.str(" B crc32=");
             out.hex(wasmicon_port::crc32(wasm), 8);
+            if header.jit() {
+                out.str(" jit");
+            }
             serial.write_line(LineKind::Firmware, &[out.as_bytes()]);
-            Some(wasm)
+            Some((wasm, header.jit()))
         }
         Err(e) => {
             out.str("wasmicon: ");
@@ -369,6 +410,7 @@ fn pick_guest(serial: &mut impl Serial) -> Option<&'static [u8]> {
 fn run(
     hal: &mut Hal<Pico2Board<Out>>,
     guest: &[u8],
+    jit: bool,
     arena_buf: &'static mut [u8],
     scratch_buf: &'static mut [u8],
 ) -> Result<(), wasmicon_core::Error> {
@@ -379,7 +421,16 @@ fn run(
     let v = validate::validate(&m, &MCU_CONFIG, &mut arena, &mut scratch)?;
     // Exec is allocated before linear memory, which takes the rest of the arena.
     let mut exec = Exec::new(&MCU_CONFIG, &mut arena)?;
+    let compiled = tier::compile(
+        jit,
+        &m,
+        &v,
+        &mut arena,
+        &mut scratch,
+        hal.board_mut().serial(),
+    )?;
     let mut inst = instantiate(m, v, &MCU_CONFIG, &mut arena, hal)?;
+    inst.jit = compiled;
 
     if let Some(start) = inst.module.start {
         invoke(&mut inst, &mut exec, hal, start, &[], &mut [])?;

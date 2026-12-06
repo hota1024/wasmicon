@@ -3,6 +3,7 @@
 //! the build when the local esp-sync copy is not the one in use.
 
 include!("../common/build/git.rs");
+include!("../common/build/trace.rs");
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -14,6 +15,7 @@ fn main() {
         std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR")
     );
     emit_git_describe();
+    emit_trace_cfg();
     check_esp_sync_patch();
 }
 

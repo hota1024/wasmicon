@@ -67,6 +67,7 @@ pub fn run() -> Result<bool> {
     let picotool = probe("picotool", &["version"]);
     let espflash = probe("espflash", &["--version"]);
     let probe_rs = probe("probe-rs", &["--version"]);
+    let curl = probe("curl", &["--version"]);
 
     // Rust apps
     match &rustc {
@@ -114,9 +115,21 @@ pub fn run() -> Result<bool> {
             false,
         ),
     }
+    match &curl {
+        Some(v) => line("curl", &strip_name("curl", v), true),
+        None => line(
+            "curl",
+            "missing (needed by `fw install` to download firmware)",
+            false,
+        ),
+    }
     match &probe_rs {
         Some(v) => line("probe-rs", &strip_name("probe-rs", v), true),
-        None => line("probe-rs", "missing (optional; for a debugger)", false),
+        None => line(
+            "probe-rs",
+            "missing (needed to read the trace of the ESP32 boards over RTT)",
+            false,
+        ),
     }
 
     println!();

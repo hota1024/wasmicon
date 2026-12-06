@@ -27,6 +27,9 @@ pub struct Options {
     /// `--board`. When given, the image is checked against the slot size and
     /// the flash command is printed.
     pub board: Option<String>,
+    /// Set `slot::FLAG_JIT`: `--jit` / `--no-jit`, else `[runtime] jit`
+    /// (docs/decisions.md A-14).
+    pub jit: bool,
 }
 
 /// Writes the slot image.
@@ -36,7 +39,7 @@ pub struct Options {
 pub fn run(opts: &Options) -> Result<bool> {
     let wasm = std::fs::read(&opts.path)
         .with_context(|| format!("cannot read `{}`", opts.path.display()))?;
-    let image = build(&wasm);
+    let image = build(&wasm, opts.jit);
 
     // The extension is `.bin`. `picotool load` decides the file type by
     // extension, so a custom name like `.slot` is rejected with "does not
@@ -68,6 +71,19 @@ pub fn run(opts: &Options) -> Result<bool> {
         wasm.len(),
         slot::HEADER_LEN
     );
+    if opts.jit {
+        // `pack` never sees the board, so it says what to look for.
+        println!(
+            "  jit: the app asks for the JIT tier; a firmware built without it runs the app interpreted"
+        );
+        println!("       (its `wasmicon id` line has ` jit` when it has the tier)");
+        match board {
+            Some(p) => println!("       build one: {}", crate::deploy::jit_build_command(p)),
+            None => println!(
+                "       build one: cd ports/<board> && cargo build --release --features jit"
+            ),
+        }
+    }
 
     // Stage 1 hands the image to an external flasher
     // (docs/app-workflow.md §3.5). Tool and arguments differ per board.
@@ -109,11 +125,12 @@ pub fn flash_hint(sl: profile::Slot, image: &std::path::Path) {
 /// Start of XIP on RP2040 / RP2350. Base of the address passed to `picotool`.
 pub const XIP_BASE: u64 = 0x1000_0000;
 
-/// Builds the slot image (header + wasm).
+/// Builds the slot image (header + wasm). `jit` sets `slot::FLAG_JIT`.
 #[must_use]
-pub fn build(wasm: &[u8]) -> Vec<u8> {
+pub fn build(wasm: &[u8], jit: bool) -> Vec<u8> {
     let mut image = Vec::with_capacity(slot::image_len(wasm.len()));
-    image.extend_from_slice(&slot::header(wasm));
+    let flags = if jit { slot::FLAG_JIT } else { 0 };
+    image.extend_from_slice(&slot::header(wasm, flags));
     image.extend_from_slice(wasm);
     image
 }
@@ -338,6 +355,16 @@ pub fn describe_buses(w: &Wiring) -> Option<String> {
     let text = String::from_utf8_lossy(out.as_bytes()).into_owned();
     text.strip_prefix("wasmicon: roles none ")
         .map(str::to_string)
+}
+
+/// Describes the pins of the guest's UART as the boot banner does
+/// (`uart1=tx=17 rx=18`).
+#[must_use]
+pub fn describe_uart(u: roles::UartPins) -> String {
+    let mut line = [0u8; 32];
+    let mut out = wasmicon_port::fmt::Buf::new(&mut line);
+    u.encode(&mut out);
+    format!("uart1={}", String::from_utf8_lossy(out.as_bytes()))
 }
 
 /// Describes the touch entry as the boot banner does (`tab5`,

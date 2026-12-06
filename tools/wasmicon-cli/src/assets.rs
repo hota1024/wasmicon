@@ -33,6 +33,8 @@ pub struct WriteOptions {
     /// `--flash-baud`: the speed espflash flashes at (`None` = espflash's own
     /// choice: `ESPFLASH_BAUD` when set, otherwise 115200).
     pub flash_baud: Option<u32>,
+    /// `--ser`: the USB serial number of the Pico to write.
+    pub ser: Option<String>,
 }
 
 /// Reads every file of the `[assets]` table, in table order.
@@ -135,6 +137,7 @@ pub fn write(opts: &WriteOptions) -> Result<bool> {
     let image = image(&entries)?;
     let sl = fits(p, image.len())?;
     deploy::check_flash_baud(opts.flash_baud, sl.flasher)?;
+    deploy::check_ser(opts.ser.as_deref(), sl.flasher)?;
 
     let out = opts.manifest.dir.join("assets.bin");
     std::fs::write(&out, &image).with_context(|| format!("cannot write `{}`", out.display()))?;
@@ -152,6 +155,7 @@ pub fn write(opts: &WriteOptions) -> Result<bool> {
         sl.offset,
         &out,
         opts.port.as_deref(),
+        opts.ser.as_deref(),
         false,
         opts.flash_baud,
     )? {

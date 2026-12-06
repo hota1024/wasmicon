@@ -6,5 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-wasmicon-core.workspace = true
+# `run --jit` and the trace tests run both tiers (docs/decisions.md A-14).
+wasmicon-core = { workspace = true, features = ["jit"] }
 wasmicon-port.workspace = true

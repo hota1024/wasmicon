@@ -408,6 +408,108 @@ pub mod assets {
     }
 }
 
+/// UART (asynchronous serial port).
+/// Eight data bits, LSB first, no flow control. The host receives in the background
+/// into a buffer of its own, so bytes that arrive between calls are kept. The buffer
+/// holds at least 4096 bytes, or 32 bursts separated by an idle line, whichever fills
+/// first; past that, received bytes are lost and the next `read` returns `io`.
+pub mod uart {
+    #[link(wasm_import_module = "wasmicon:hal/uart@0.1.0")]
+    unsafe extern "C" {
+        /// Initializes and opens the UART. `baud` is 1200 to 1000000; outside that range
+        /// it is `invalid-argument`. Bytes received before `open` are discarded.
+        #[link_name = "[static]port.open"]
+        pub fn port_open(index: u32, baud: u32, parity: u32, stop_bits: u32, out: *mut u32) -> u32;
+
+        /// Sends `data`. Returns once every byte is in the transmit FIFO, not when it has
+        /// left the pin (see `flush`). Empty `data` is `invalid-argument`.
+        #[link_name = "[method]port.write"]
+        pub fn port_write(this: u32, data_ptr: *const u8, data_len: u32) -> u32;
+
+        /// Waits until every byte written so far has left the TX pin, stop bits included.
+        /// Use it before releasing the line, for example to switch an RS-485 driver.
+        #[link_name = "[method]port.flush"]
+        pub fn port_flush(this: u32) -> u32;
+
+        /// Reads exactly `len` bytes (1 to 32), waiting at most `timeout-ms` milliseconds
+        /// for them; 0 takes them only if they are already buffered.
+        /// When fewer than `len` bytes arrive in time, it returns `timeout` and consumes
+        /// nothing, so the bytes stay for the next read. A byte arrives when the host's
+        /// receiver has buffered it, which on some boards lags the line: by up to 20 ms
+        /// after a reply ends, and by up to 31 bytes in a stream (docs/abi-spec.md §7).
+        /// `io` means received bytes were lost (an overrun, a parity or framing error);
+        /// everything buffered up to then is discarded and the error is reported once.
+        /// In the Wasmicon ABI the returned `list<u8>` is written into a buffer the
+        /// caller provides.
+        #[link_name = "[method]port.read"]
+        pub fn port_read(
+            this: u32,
+            len: u32,
+            timeout_ms: u32,
+            buf: *mut u8,
+            cap: u32,
+            len_out: *mut u32,
+        ) -> u32;
+
+        /// Releases a `port` handle. Invalid handles are ignored (docs/abi-spec.md §5.2).
+        #[link_name = "[resource-drop]port"]
+        pub fn port_drop(this: u32);
+    }
+
+    /// Parity bit.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[repr(u32)]
+    pub enum Parity {
+        /// No parity bit.
+        None = 0,
+        /// Even parity.
+        Even = 1,
+        /// Odd parity.
+        Odd = 2,
+    }
+
+    impl Parity {
+        /// Number of cases.
+        pub const COUNT: u32 = 3;
+
+        /// Converts from a discriminant. Out of range gives `None` (docs/abi-spec.md §4.1).
+        #[must_use]
+        pub const fn from_u32(v: u32) -> Option<Self> {
+            match v {
+                0 => Some(Self::None),
+                1 => Some(Self::Even),
+                2 => Some(Self::Odd),
+                _ => None,
+            }
+        }
+    }
+
+    /// Number of stop bits.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[repr(u32)]
+    pub enum StopBits {
+        /// One stop bit.
+        One = 0,
+        /// Two stop bits.
+        Two = 1,
+    }
+
+    impl StopBits {
+        /// Number of cases.
+        pub const COUNT: u32 = 2;
+
+        /// Converts from a discriminant. Out of range gives `None` (docs/abi-spec.md §4.1).
+        #[must_use]
+        pub const fn from_u32(v: u32) -> Option<Self> {
+            match v {
+                0 => Some(Self::One),
+                1 => Some(Self::Two),
+                _ => None,
+            }
+        }
+    }
+}
+
 /// A pixel display that the host drives (docs/device-layer.md §4).
 /// The host owns the panel: its bus, initialization, orientation, scale and any frame
 /// buffer. Sizes and rectangles are in the display's pixels as the guest sees them,

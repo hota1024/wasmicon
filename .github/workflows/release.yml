@@ -1,0 +1,115 @@
+# Firmware release (docs/firmware-manager.md §9, docs/decisions.md A-15).
+#
+# A tag `v<version>` builds every board profile in the four variants with
+# `wasmicon fw release-build`, gathers them with `wasmicon fw manifest` and
+# publishes the ELFs and manifest.toml as the GitHub release `v<version>`,
+# which `wasmicon fw install` downloads. Every port's package version must
+# equal the tag's (one version for every port, docs/TODO.md §8-3).
+#
+# Run by hand (workflow_dispatch), it builds the same files and keeps them as
+# a workflow artifact only: no tag and no release.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (every port's package version)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        board:
+          - rp2040
+          - rp2350
+          - esp32s3
+          - esp32s3-psram
+          - esp32s3-lcd2
+          - esp32c5
+          - esp32p4
+          - esp32p4-psram
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Version
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
+          fi
+      # rust-toolchain.toml does not always reach a nested cargo, so add the
+      # target in the port's own directory, for its own toolchain.
+      - name: Targets
+        run: |
+          case "${{ matrix.board }}" in
+            rp2040) (cd ports/rp2040 && rustup target add thumbv6m-none-eabi) ;;
+            rp2350) (cd ports/rp2350 && rustup target add thumbv8m.main-none-eabihf) ;;
+            esp32c5) (cd ports/esp32c5 && rustup target add riscv32imac-unknown-none-elf) ;;
+            esp32p4*) (cd ports/esp32p4 && rustup target add riscv32imafc-unknown-none-elf) ;;
+          esac
+      # The ESP32-S3 is Xtensa: the toolchain comes from espup, and
+      # ports/esp32s3/build.sh sources the ~/export-esp.sh it writes
+      # (docs/decisions.md P-10). The ESP images are measured against the app
+      # slot with espflash (docs/firmware-manager.md §10).
+      - if: startsWith(matrix.board, 'esp32')
+        uses: taiki-e/install-action@v2
+        with:
+          tool: espflash
+      - if: startsWith(matrix.board, 'esp32s3')
+        uses: taiki-e/install-action@v2
+        with:
+          tool: espup
+      - if: startsWith(matrix.board, 'esp32s3')
+        run: espup install --targets esp32s3
+      - run: cargo run -p wasmicon-cli -- fw release-build "$VERSION" --board ${{ matrix.board }} -o dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fw-${{ matrix.board }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Version
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fw-*
+          path: dist
+          merge-multiple: true
+      - run: cargo run -p wasmicon-cli -- fw manifest dist "$VERSION"
+      - if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" dist/*.elf dist/manifest.toml \
+            --title "wasmicon $VERSION" \
+            --notes "Firmware for every board, in four variants each: trace / notrace, with and without the JIT tier. Install with \`wasmicon fw install $VERSION --board <board>\`."
+      - if: github.event_name != 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ env.VERSION }}
+          path: |
+            dist/*.elf
+            dist/manifest.toml
+          if-no-files-found: error

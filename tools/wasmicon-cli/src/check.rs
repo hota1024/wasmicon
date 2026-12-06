@@ -40,7 +40,7 @@ use wasmicon_host::Usage;
 use wasmicon_port::Hal;
 use wasmicon_port::assets::Directory;
 use wasmicon_port::profile::{self, Interfaces, Profile, SlotRead};
-use wasmicon_port::roles::{DisplayConfig, TouchConfig, Wiring};
+use wasmicon_port::roles::{DisplayConfig, TouchConfig, UartPins, Wiring};
 
 /// Arena for the decode that only extracts facts (board-independent).
 ///
@@ -174,6 +174,15 @@ pub struct Verdict {
     /// The touch panel the app uses, as `display` is for the display, from
     /// `[board.<name>.touch]` (docs/device-layer.md §11.3).
     pub touch: Option<std::result::Result<String, String>>,
+    /// The guest's UART, as `display` is for the display: `None` when the
+    /// app imports no `uart` or the board has no guest UART (`unimplemented`
+    /// says so), else its pins from `[board.<name>.uart.1]`, or `Err` when
+    /// the board has no table (docs/abi-spec.md §7, §8).
+    pub uart: Option<std::result::Result<String, String>>,
+    /// With `[runtime] jit`: the size of the compiled code when the module
+    /// still instantiates in this board's arena with it, else the reason
+    /// (docs/decisions.md A-14). `None` without `jit`.
+    pub jit: Option<std::result::Result<usize, String>>,
 }
 
 impl Verdict {
@@ -199,6 +208,8 @@ impl Verdict {
         usize::from(self.validate.is_err())
             + usize::from(matches!(self.display, Some(Err(_))))
             + usize::from(matches!(self.touch, Some(Err(_))))
+            + usize::from(matches!(self.uart, Some(Err(_))))
+            + usize::from(matches!(self.jit, Some(Err(_))))
             + self.unimplemented.len()
             + self.missing_declared_roles.len()
     }
@@ -206,6 +217,28 @@ impl Verdict {
     #[must_use]
     pub fn is_ok(&self) -> bool {
         self.fails() == 0
+    }
+}
+
+/// What `wasmicon.toml` gives one board for the backends and the guest's
+/// UART: `[board.<name>.display]`, `[board.<name>.touch]` and
+/// `[board.<name>.uart.1]`. `Default` is none of them.
+#[derive(Clone, Copy, Default)]
+pub struct Tables {
+    pub display: Option<DisplayConfig>,
+    pub touch: Option<TouchConfig>,
+    pub uart: Option<UartPins>,
+}
+
+impl Tables {
+    /// The tables of board `p` in `manifest` (none without one).
+    #[must_use]
+    pub fn of(manifest: Option<&Manifest>, p: &'static Profile) -> Self {
+        manifest.map_or_else(Self::default, |m| Tables {
+            display: m.display(p),
+            touch: m.touch(p),
+            uart: m.uart(p),
+        })
     }
 }
 
@@ -296,9 +329,15 @@ pub fn run(opts: &Options) -> Result<bool> {
     let mut all_ok = common == 0;
     for board in boards {
         let provided = provided_roles(board, opts.manifest.as_ref());
-        let display = opts.manifest.as_ref().and_then(|m| m.display(board));
-        let touch = opts.manifest.as_ref().and_then(|m| m.touch(board));
-        let v = judge(&wasm, board, &facts, declared, &provided, display, touch);
+        let tables = Tables::of(opts.manifest.as_ref(), board);
+        let mut v = judge(&wasm, board, &facts, declared, &provided, tables);
+        if opts.manifest.as_ref().is_some_and(|m| m.jit) && v.validate.is_ok() {
+            v.jit = Some(
+                instantiate_tier(&wasm, board, true)
+                    .map(|n| n.unwrap_or(0))
+                    .map_err(|(_, e)| e),
+            );
+        }
         println!();
         let fit_fails = print_verdict(&v, &facts, common, board, declared, &assets);
         all_ok &= v.is_ok() && fit_fails == 0;
@@ -383,7 +422,8 @@ pub fn facts(wasm: &[u8]) -> Result<Facts> {
 ///
 /// `declared` is `[requirements] pin-roles` from `wasmicon.toml`; `provided`
 /// is the roles that board hands out (`provided_roles`). A declared role that
-/// is not provided counts as a failure.
+/// is not provided counts as a failure. `tables` is what `wasmicon.toml`
+/// gives the board for its backends and the guest's UART (`Tables::of`).
 #[must_use]
 pub fn judge(
     wasm: &[u8],
@@ -391,9 +431,13 @@ pub fn judge(
     f: &Facts,
     declared: Option<&[String]>,
     provided: &[String],
-    display: Option<DisplayConfig>,
-    touch: Option<TouchConfig>,
+    tables: Tables,
 ) -> Verdict {
+    let Tables {
+        display,
+        touch,
+        uart,
+    } = tables;
     let (validate, stage) = match instantiate_with(wasm, p) {
         Ok(()) => (Ok(p.config.max_memory_pages), Stage::Instantiate),
         Err((stage, e)) => (Err(e), stage),
@@ -463,6 +507,23 @@ pub fn judge(
         .unwrap_or_default()),
     });
 
+    // The guest's UART takes its pins only from `[board.<name>.uart.1]`
+    // (docs/abi-spec.md §8), so without the table `open(1, ...)` is
+    // `unsupported` and the app is refused before flashing. A board without
+    // a guest UART is reported once, by `unimplemented`; the host's mock
+    // needs no table. `manifest::load` already checked the pins against the
+    // board's pin mux and bus pins.
+    let uart = (f.per_iface.contains_key("uart") && p.interfaces.uart).then(|| match uart {
+        _ if p.role_slot.is_none() => Ok("built-in loopback".to_string()),
+        // No board with a config slot and a guest UART has a fixed pin mux
+        // (tests/check.rs), so the table can always be added.
+        None => Err(format!(
+            "none for this board  <- fails (add [board.{}.uart.1] to wasmicon.toml)",
+            p.wiring
+        )),
+        Some(u) => Ok(pack::describe_uart(u)),
+    });
+
     Verdict {
         board: p.name,
         validate,
@@ -471,6 +532,8 @@ pub fn judge(
         missing_declared_roles,
         display,
         touch,
+        uart,
+        jit: None,
     }
 }
 
@@ -492,6 +555,22 @@ pub fn judge(
 /// When decode, validate, `Exec` or instantiate fails. The string has the
 /// form `reason() [kind]`.
 pub fn instantiate_with(wasm: &[u8], p: &Profile) -> std::result::Result<(), (Stage, String)> {
+    instantiate_tier(wasm, p, false).map(|_| ())
+}
+
+/// `instantiate_with`, compiling the module with the JIT tier first when
+/// `jit` is set, as the port does for an app with `[runtime] jit`
+/// (docs/decisions.md A-14). The code shares the arena with linear memory,
+/// so this is where an app that fits interpreted can stop fitting. Returns
+/// the size of the compiled code.
+///
+/// # Errors
+/// As `instantiate_with`; a failed compilation is the `Instantiate` stage.
+pub fn instantiate_tier(
+    wasm: &[u8],
+    p: &Profile,
+    jit: bool,
+) -> std::result::Result<Option<usize>, (Stage, String)> {
     let mut buf = vec![0u8; p.arena];
     let mut scratch_buf = vec![0u8; p.scratch];
     let mut arena = Arena::new(&mut buf);
@@ -515,6 +594,13 @@ pub fn instantiate_with(wasm: &[u8], p: &Profile) -> std::result::Result<(), (St
     // Exec is allocated before linear memory (which takes the rest of the
     // arena), in the same order as the port.
     let _exec = Exec::new(&p.config, &mut arena).map_err(|e| (Stage::Instantiate, reason(e)))?;
+    let compiled = if jit {
+        let c = wasmicon_core::jit::compile(&m, &v, &mut arena, &mut scratch)
+            .map_err(|e| (Stage::Instantiate, reason(e)))?;
+        Some(c.bytes())
+    } else {
+        None
+    };
     // The mock always has a display here, so a display app links and the
     // rest of the module is still judged. Whether `p` has one is the
     // `unimplemented` row: on the board it is a link error
@@ -525,7 +611,7 @@ pub fn instantiate_with(wasm: &[u8], p: &Profile) -> std::result::Result<(), (St
     // fit, this fails the same way hardware does (which is the point).
     let _inst = instantiate(m, v, &p.config, &mut arena, &mut hal)
         .map_err(|e| (Stage::Instantiate, reason(e)))?;
-    Ok(())
+    Ok(compiled)
 }
 
 /// Checks that `run` has type `func()` (docs/abi-spec.md §3.3).
@@ -607,6 +693,7 @@ fn implemented(i: &Interfaces, iface: &str) -> Option<bool> {
         "log" => Some(i.log),
         "board" => Some(i.board),
         "assets" => Some(i.assets),
+        "uart" => Some(i.uart),
         "display" => Some(i.display),
         "touch" => Some(i.touch),
         // types has no functions, so it never appears as an import
@@ -816,7 +903,17 @@ fn print_verdict(
         row(iface, what, "<- fails");
     }
 
-    for (iface, verdict) in [("display", &v.display), ("touch", &v.touch)] {
+    match &v.jit {
+        None => {}
+        Some(Ok(bytes)) => row("jit", &format!("{bytes} B of code, instantiates"), "ok"),
+        Some(Err(e)) => row("jit", e, "<- fails"),
+    }
+
+    for (iface, verdict) in [
+        ("display", &v.display),
+        ("touch", &v.touch),
+        ("uart", &v.uart),
+    ] {
         match verdict {
             None => {}
             Some(Ok(backend)) => row(iface, backend, "ok"),

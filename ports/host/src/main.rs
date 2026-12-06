@@ -75,6 +75,8 @@ fn main() -> ExitCode {
             bus_log: false,
             no_touch: false,
             touch_script: Vec::new(),
+            jit: false,
+            uart_replay: None,
         },
     );
     if trace {

@@ -5,7 +5,10 @@ ESP32-C5 is a port in progress (boots and blinks on hardware; status in docs/TOD
 ESP32-P4 is a port in progress (boots, blinks and drives its own display on the M5Stack Tab5; status in docs/TODO.md §1.3.2).
 RP2040 has a port but is build-only; it was dropped from evaluation on 2026-10-07.
 
-- **Runtime**: a from-scratch Core Wasm interpreter. `no_std`, zero dependency crates, no `alloc`
+- **Runtime**: a from-scratch Core Wasm interpreter. `no_std`, zero dependency crates, no `alloc`.
+  An app that needs speed can opt into a JIT tier with `[runtime] jit = true` in `wasmicon.toml`:
+  the module is compiled once at load time. The firmware carries the tier only when built with
+  the `jit` feature (docs/decisions.md A-14)
 - **HAL**: GPIO / I2C / SPI / time / log / board, defined in WIT. **The Component Model is not used.**
   WIT serves only as the IDL; the rules in `docs/abi-spec.md` lower it to Core Wasm imports
 - **Bindings**: Rust, AssemblyScript and C, generated from the WIT
@@ -81,6 +84,8 @@ apps/                 Guests (separate workspace). Rust and AS versions of blink
                       rgb-led-rs drives the on-board RGB LED (esp32c5 GPIO27, esp32s3 GPIO48)
                       assets-rs reads two assets from the assets slot and checks every byte
                       assets-as and assets-c are its AssemblyScript and C versions (same trace)
+                      uart-loopback-rs writes to wasmicon:hal/uart index 1 and reads it back (TX-RX jumper;
+                      the host mock loops it back)
 verify/               Verification tools: differential test against wasmtime, trace diff
 docs/                 Spec, design, verification report, remaining work
 ```
@@ -119,10 +124,17 @@ sh bindings/c/build.sh apps/blink-c/build/blink_c.wasm apps/blink-c/src/main.c
 (cd apps && cargo test --target "$(rustc -vV | sed -n 's/^host: //p')")
 
 # Firmware for the boards. It contains no app (no need to build apps/ first).
-# Apps are flashed separately; see "Flash an app to the slot" below
+# Apps are flashed separately; see "Flash an app to the slot" below.
+# The default build sends no trace, which makes it faster (docs/decisions.md A-20).
+# To capture and compare traces (deploy --monitor, trace diff), add --features trace
 (cd ports/rp2040 && cargo build --release)
 (cd ports/rp2350 && cargo build --release)
+(cd ports/rp2350 && cargo build --release --features trace)   # the trace on UART0
 sh ports/esp32s3/build.sh build --release   # sources ~/export-esp.sh, then calls cargo
+sh ports/esp32s3/build.sh build --release --features trace
+# The ESP32 trace builds send the trace over RTT through the chip's USB-Serial-JTAG
+# (docs/decisions.md A-16). For the old UART0 trace, read through a USB-serial
+# adapter, use the feature trace-uart instead: --features trace-uart
 # The same board with its PSRAM as the arena (--board esp32s3-psram, 112 pages;
 # needs a module with 8 MiB of PSRAM, docs/app-workflow.md §4.7)
 sh ports/esp32s3/build.sh build --release --features psram
@@ -138,7 +150,8 @@ sh ports/esp32s3/build.sh build --release --features lcd2
 # Differential test against wasmtime (interpreter correctness)
 (cd verify/differential && cargo test)
 
-# Cross-check hardware traces (two boards)
+# Cross-check hardware traces (two boards, each running a firmware built with
+# --features trace or the release's trace variant)
 sh verify/diff-traces.sh pico.log esp32s3.log
 ```
 
@@ -162,7 +175,10 @@ slot together with the app. The boot banner shows `wasmicon: roles lcd-cs=17 ...
 ([`docs/app-workflow.md`](docs/app-workflow.md) §3.9). Every app under `apps/` has one.
 The pins of `spi.bus` 0 and `i2c.bus` 0 have defaults in the firmware, and
 `[board.<name>.spi.0]` / `[board.<name>.i2c.0]` move them the same way
-([`docs/abi-spec.md`](docs/abi-spec.md) §8).
+([`docs/abi-spec.md`](docs/abi-spec.md) §8). The guest's UART (`uart.port` index 1) has no
+default pins: `[board.<name>.uart.1]` (`tx`, `rx`) gives them, and without it `open` is
+`unsupported`. On the host `wasmicon run` loops the UART's writes back, or replays a board's
+reads with `--uart-replay` (from `wasmicon trace replay --uart`).
 
 ```bash
 # Build the CLI. To put it on PATH: cargo install --path tools/wasmicon-cli
@@ -176,7 +192,12 @@ $w doctor                            # are the tools installed, and which boards
 (cd apps && cargo build --release -p lcd-demo-rs)
 $w check "$app" --board rp2350
 
-# Flash and capture the trace in one go (nothing is flashed if the check fails)
+# Flash and capture the trace in one go (nothing is flashed if the check fails).
+# The board must run a firmware with the trace: the release's trace variant
+# (wasmicon fw install <version> --board rp2350 --variant trace, then wasmicon fw
+# flash) or a port built with --features trace. The default one has none
+# (docs/decisions.md A-20); on it --monitor stops at its `trace=off` line and
+# names that fix, while deploy without --monitor runs the app as usual
 $w deploy "$app" --board rp2350 --monitor -o pico.log
 
 # Cross-check against a host run
@@ -187,12 +208,29 @@ $w trace diff host.log pico.log
 - **The Pico 2 W needs no button once it runs wasmicon firmware**: `deploy` calls
   `picotool load -F`, which reboots the firmware into BOOTSEL through its picotool reset
   interface, then `picotool reboot` to start the app. For the first flash, or a board running other firmware, hold BOOTSEL while
-  plugging in USB. With the board's USB and a USB-serial adapter both plugged in,
-  `--monitor` picks the adapter: the trace is on UART0 only. `wasmicon monitor --console`
-  reads the board's USB console instead (the `log` and the firmware's lines, no trace),
-  with no adapter at all, and follows the board across resets
-- **The ESP32-S3 needs no button** (`espflash` resets it over DTR/RTS). Flashing and the trace
-  share one port, so `--monitor` delegates to `espflash monitor`
+  plugging in USB. The Pico's trace is on UART0 only, so it needs a USB-serial adapter;
+  with the board's USB and the adapter both plugged in, `--monitor` picks the adapter.
+  `wasmicon monitor --console` reads the board's USB console instead (the `log` and the
+  firmware's lines, no trace), with no adapter at all, and follows the board across resets
+- **The ESP32 boards (ESP32-S3, -C5, -P4) need no button and no adapter.** Their trace goes
+  over RTT through the chip's own USB-Serial-JTAG: the Freenove board's `USB-OTG` port, the
+  C5 kit's `USB` port, the Tab5's USB-C. `deploy --monitor` flashes through that port, resets
+  the board with `espflash` and captures the trace with `probe-rs` (install it; `wasmicon
+  doctor` lists it). probe-rs needs the firmware's ELF: by default the CLI reads the build
+  ID on the board (`wasmicon fw current`) and takes that build as installed by
+  `wasmicon fw install` (docs/firmware-manager.md §6); for a firmware you built yourself,
+  pass `--elf <file>` (the build ID is still read and checked). `wasmicon monitor --board esp32s3` resets the board and captures the
+  same way. Both need a build with the trace: a `notrace` build ID (the default variant) or
+  an ELF without the RTT control block is refused before anything is flashed or reset. The
+  `log` goes to UART0 and the USB console (docs/decisions.md A-18), with or without the
+  trace; the firmware's own lines (identity, slot, JIT, trap) go to RTT as well in a trace
+  build
+- **The ESP32 trace on UART0** needs a firmware built with `trace-uart`. Then
+  `deploy --monitor --uart` and `monitor` (without `--board`, or with `--uart`) read UART0
+  through the USB-serial bridge or adapter (the Freenove board's `USB-UART` port), as before
+- **A capture that misses lines** (the probe attached late) holds a `! dropped <n>` line
+  (docs/abi-spec.md §9). The CLI reports it as incomplete, and `trace diff` and
+  `trace replay` refuse it
 - To start a new app: `wasmicon new <dir> --lang rust --hal bindings`
 
 **Read-only assets** (a WAD, fonts, images) go in a third slot that `deploy` never touches
@@ -227,6 +265,8 @@ sh tools/measure-size.sh                                   # core code size
 | [`docs/decisions.md`](docs/decisions.md) | Frozen decisions (D-NN), adopted defaults (A-NN) and pitfalls (P-NN), with stable IDs that code cites |
 | [`docs/style-guide.md`](docs/style-guide.md) | Language, comment, file-header, citation, error-string and commit conventions |
 | [`docs/app-workflow.md`](docs/app-workflow.md) | Design of the app workflow: firmware that loads apps over USB / HTTP, and the `wasmicon` CLI |
+| [`docs/firmware-manager.md`](docs/firmware-manager.md) | The `wasmicon fw` firmware manager (install, flash, pin, local builds with chosen backends and the JIT). Adopted, not implemented |
+| [`docs/guest-uart-proposal.md`](docs/guest-uart-proposal.md) | A `uart` resource for the guest (`wasmicon:hal/uart`): WIT draft, traces and replay, pins, the receive path per chip. Approved (docs/decisions.md A-19); implemented on the ESP32-S3 / C5 / P4 and the RP2350, not yet verified on hardware |
 | [`tools/wasmicon-cli`](tools/wasmicon-cli) | The `wasmicon` CLI: `new` / `check` / `run` / `pack` / `deploy` / `monitor` / `trace diff` / `doctor`. Also the source of truth for the guest build flags (`src/flags.rs`) |
 | [`docs/verification-report.md`](docs/verification-report.md) | What has been verified, how far, and what has not |
 | [`docs/design-notes.md`](docs/design-notes.md) | Background, direction and the reasons behind the technical choices |
