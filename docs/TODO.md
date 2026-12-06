@@ -1238,12 +1238,9 @@ change.**
       directions over the board's USB CDC port, and rebuild `log` as a library in the
       bindings. The name `console` was chosen 2026-12-06. The proposal, with eight questions
       and a recommendation for each: docs/console-proposal.md §8. Implemented the same day on
-      every recommendation (docs/decisions.md A-21); what is left is the owner's answers and
-      the hardware: stage 0 (does the RP2350 endpoint, with its per-buffer interrupt off, and
-      the ESP USB-Serial-JTAG hold the PC off while the input buffer is full; does a plain
-      terminal reset an ESP chip) and stage 5 (console-echo-rs on the Pico 2 W, ESP32-S3, C5
-      and P4, its trace against a host run fed the board's reads) of
-      docs/console-proposal.md §9
+      every recommendation (docs/decisions.md A-21), and checked on the ESP32-S3, C5, P4 and
+      the Pico 2 W (stages 0 and 5 of docs/console-proposal.md §9; docs/verification-report.md
+      §81). What is left is the owner's answers
 
 ### Implementation (stages: docs/app-workflow.md §5)
 

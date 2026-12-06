@@ -177,7 +177,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         std::thread::sleep(SETTLE);
         // Raw mode without a flush (item 3). The baud rate means nothing to
         // the CDC device.
-        let Ok(session) = monitor::open(&port.path, monitor::DEFAULT_BAUD) else {
+        let Ok(session) = monitor::open_for(&port.path, monitor::DEFAULT_BAUD, opts.input) else {
             // Gone again between the list and the open: wait for it.
             continue;
         };

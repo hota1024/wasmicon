@@ -1,8 +1,8 @@
 # Console proposal (`wasmicon:hal/console`, replacing `wasmicon:hal/log`)
 
 **Status: implemented 2026-12-06 on every recommendation of §8 (docs/decisions.md A-21); the
-owner's answers to §8 are open (docs/TODO.md §5-12). Not yet checked on hardware (§9 stages 0
-and 5).**
+owner's answers to §8 are open (docs/TODO.md §5-12). Stages 0 and 5 of §9 passed on the
+ESP32-S3, C5, P4 and the Pico 2 W (docs/verification-report.md §81).**
 
 Created: 2026-12-06
 It removes an interface from the HAL and adds one, and it changes the trace format, so it
