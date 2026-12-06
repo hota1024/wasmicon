@@ -148,6 +148,10 @@ sh ports/esp32s3/build.sh build --release --features lcd2
 # The ESP32-P4 with its PSRAM as the arena (--board esp32p4-psram, 240 pages;
 # needs 16 MB of PSRAM, and 32 MB for the Tab5 panel too; docs/app-workflow.md §4.7)
 (cd ports/esp32p4 && cargo build --release --features psram)
+# Without the display backends an app does not use (docs/firmware-manager.md §8):
+# --no-default-features drops them all, --features adds back the ones to keep
+(cd ports/rp2350 && cargo build --release --no-default-features)
+(cd ports/esp32p4 && cargo build --release --no-default-features --features backend-tab5)
 
 # Differential test against wasmtime (interpreter correctness)
 (cd verify/differential && cargo test)

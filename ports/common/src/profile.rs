@@ -84,6 +84,23 @@ impl Interfaces {
         display_drivers: &["ili9341", "st7789"],
         ..Interfaces::ALL
     };
+
+    /// Whether this firmware serves `wasmicon:device/display`: the profile
+    /// has it and the build carries one of its drivers (`backends`). The
+    /// profile lists every driver a release carries, which is what the CLI
+    /// judges by; a build without them refuses the imports at instantiate
+    /// (docs/device-layer.md §6).
+    #[must_use]
+    pub const fn display_built(&self) -> bool {
+        self.display && crate::backends::any_in(self.display_drivers, crate::backends::DISPLAY)
+    }
+
+    /// Whether this firmware serves `wasmicon:device/touch`, as
+    /// `display_built` does for the display.
+    #[must_use]
+    pub const fn touch_built(&self) -> bool {
+        self.touch && crate::backends::any_in(self.touch_drivers, crate::backends::TOUCH)
+    }
 }
 
 /// Profile of one board. `Copy` so the CLI can judge an app against a

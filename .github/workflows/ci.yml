@@ -16,14 +16,18 @@
 #   sh ports/esp32s3/build.sh clippy --release --features trace,jit -- -D warnings
 #   sh ports/esp32s3/build.sh clippy --release --features hw-probe -- -D warnings
 #   sh ports/esp32s3/build.sh clippy --release --features lcd2 -- -D warnings
+#   sh ports/esp32s3/build.sh clippy --release --no-default-features -- -D warnings
 # (the default build has no trace, docs/decisions.md A-20, so the second and third
 # check the trace builds; the fourth keeps src/probe.rs, used only for hardware triage,
-# from rotting; the fifth builds the Waveshare ESP32-S3-Touch-LCD-2 firmware).
+# from rotting; the fifth builds the Waveshare ESP32-S3-Touch-LCD-2 firmware; the sixth
+# leaves out every display backend, docs/firmware-manager.md §8).
 #
 # Every port job lints the four variants a release ships (docs/firmware-manager.md §4):
 # the default build (`notrace`), `jit`, `trace` and `trace,jit`, and builds the default
 # and `trace`. The P4 job also lints and builds its `psram` profile with and without
-# `trace`.
+# `trace`. Each port with a display also lints and builds itself with no display backend
+# (`--no-default-features`, docs/firmware-manager.md §8), and the P4 with the Tab5 alone;
+# the root job lints ports/common that way and runs the test that locks the build in.
 name: ci
 
 on:
@@ -72,6 +76,9 @@ jobs:
       # Alone, the port crate builds the runtime without the JIT tier, as an
       # interpreter-only firmware does: this runs the fallback of `tier::compile`.
       - run: cargo test -p wasmicon-port
+      # A build without the display backends (docs/firmware-manager.md §8).
+      - run: cargo clippy -p wasmicon-port --all-targets --no-default-features -- -D warnings
+      - run: cargo test -p wasmicon-port --no-default-features --test backends
       - run: cargo run -p wasmicon-gen -- --check
       # Cross-checks the generated signatures against the reference tools/wit2sig.py.
       - run: sh tools/check-sigs.sh
@@ -136,6 +143,9 @@ jobs:
       - run: cargo clippy --release --features trace -- -D warnings
       - run: cargo clippy --release --features trace,jit -- -D warnings
       - run: cargo build --release --features trace
+      # No display backend (docs/firmware-manager.md §8).
+      - run: cargo clippy --release --no-default-features -- -D warnings
+      - run: cargo build --release --no-default-features
 
   # ESP32-C5 port. RISC-V, so upstream Rust builds it (no espup needed).
   # Only checks that the riscv32imac build passes (no hardware in CI).
@@ -159,6 +169,9 @@ jobs:
       - run: cargo clippy --release --features trace -- -D warnings
       - run: cargo clippy --release --features trace,jit -- -D warnings
       - run: cargo build --release --features trace
+      # No display backend (docs/firmware-manager.md §8).
+      - run: cargo clippy --release --no-default-features -- -D warnings
+      - run: cargo build --release --no-default-features
       - run: cargo clippy --release --features trace-uart -- -D warnings
       - run: cargo build --release --features trace-uart
 
@@ -185,6 +198,10 @@ jobs:
       - run: cargo clippy --release --features trace -- -D warnings
       - run: cargo clippy --release --features trace,jit -- -D warnings
       - run: cargo build --release --features trace
+      # No display backend (docs/firmware-manager.md §8).
+      - run: cargo clippy --release --no-default-features -- -D warnings
+      - run: cargo build --release --no-default-features
+      - run: cargo clippy --release --no-default-features --features backend-tab5 -- -D warnings
       - run: cargo clippy --release --features trace-uart -- -D warnings
       - run: cargo build --release --features trace-uart
       # The `esp32p4-psram` firmware: the arena in PSRAM, and the Tab5 panel's

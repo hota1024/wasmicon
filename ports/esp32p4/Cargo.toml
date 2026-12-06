@@ -21,7 +21,7 @@ rust-version = "1.95"
 # goes to RTT through the chip's USB-Serial-JTAG, read with probe-rs
 # (`wasmicon monitor --board`, `deploy --monitor`); the log stays on UART0
 # and the firmware's own lines go to both (docs/decisions.md A-16).
-default = []
+default = ["backend-ili9341", "backend-st7789", "backend-tab5"]
 trace = ["dep:rtt-target"]
 # With `trace`: the trace goes to UART0 instead of RTT, as before
 # docs/decisions.md A-16, for a board read through a USB-serial adapter
@@ -43,9 +43,19 @@ stack-stats = []
 # reason and halts.
 psram = []
 
+# The display backends (docs/firmware-manager.md §8), on by default: a release
+# carries every one. Building with --no-default-features and only the ones an
+# app needs leaves the rest out; a config slot entry for a missing one costs
+# only the display, and the boot line says so.
+backend-ili9341 = ["wasmicon-port/backend-ili9341"]
+backend-st7789 = ["wasmicon-port/backend-st7789"]
+# The Tab5's own panel and its touch panel (src/tab5.rs, tab5_dpi.rs,
+# tab5_ili9881c.rs).
+backend-tab5 = ["wasmicon-port/backend-tab5"]
+
 [dependencies]
 wasmicon-core = { path = "../../runtime" }
-wasmicon-port = { path = "../common" }
+wasmicon-port = { path = "../common", default-features = false }
 # The esp32p4 feature exists from esp-hal 1.2 on.
 esp-hal = { version = "1.2", features = ["esp32p4", "unstable"] }
 # For the app descriptor (`esp_app_desc!`) that the ESP-IDF second-stage

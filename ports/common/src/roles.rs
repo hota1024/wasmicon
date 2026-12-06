@@ -55,8 +55,14 @@ pub const MAX_NAME: usize = 16;
 pub const MAX_BODY: usize = 384;
 
 /// Buffer size for the boot line of `describe`: the body, each line one
-/// character longer at most, and the prefix.
-pub const DESCRIBE_LEN: usize = MAX_BODY + 32;
+/// character longer at most, the prefix, and the note on a display and a
+/// touch entry whose backend the build leaves out (`NOT_BUILT`).
+pub const DESCRIBE_LEN: usize = MAX_BODY + 32 + 2 * NOT_BUILT.len();
+
+/// What `describe` appends to a display or touch entry whose backend this
+/// build leaves out (`crate::backends`): the entry is kept, so the roles
+/// stay, but that device does not open.
+pub const NOT_BUILT: &str = " (not in this firmware)";
 
 /// Prefix of the display line. `@` cannot start a role name (`valid_name`).
 const DISPLAY_KEY: &[u8] = b"@display=";
@@ -932,6 +938,18 @@ impl DisplayConfig {
         }
     }
 
+    /// Whether this build carries the entry's backend (`crate::backends`).
+    /// Matched on the variant, so a build with every backend folds it to
+    /// `true`.
+    #[must_use]
+    pub const fn built(&self) -> bool {
+        match *self {
+            DisplayConfig::Ili9341 { .. } => cfg!(feature = "backend-ili9341"),
+            DisplayConfig::St7789 { .. } => cfg!(feature = "backend-st7789"),
+            DisplayConfig::Tab5 { .. } => cfg!(feature = "backend-tab5"),
+        }
+    }
+
     /// The driver's name, as `@display=` and `[board.<name>.display]` spell it.
     #[must_use]
     pub fn driver(&self) -> &'static str {
@@ -1201,6 +1219,16 @@ pub const XPT2046_RAW_MAX: u32 = 4095;
 impl TouchConfig {
     /// Every driver name `driver` returns.
     pub const DRIVERS: [&'static str; 2] = ["tab5", "xpt2046"];
+
+    /// Whether this build carries the entry's backend (`crate::backends`):
+    /// the XPT2046 comes with the ILI9341, whose bus it shares.
+    #[must_use]
+    pub const fn built(&self) -> bool {
+        match *self {
+            TouchConfig::Tab5 => cfg!(feature = "backend-tab5"),
+            TouchConfig::Xpt2046 { .. } => cfg!(feature = "backend-ili9341"),
+        }
+    }
 
     /// The driver's name, as `@touch=` and `[board.<name>.touch]` spell it.
     #[must_use]
@@ -1817,7 +1845,7 @@ pub unsafe fn read_xip(
 /// ` i2c0=sda=8 scl=9` when the table moves a bus, ` uart1=tx=17 rx=18`
 /// when it gives the guest's UART pins, ` display=ili9341 spi=0
 /// ...` when there is a display entry and ` touch=tab5` when there is a
-/// touch entry;
+/// touch entry, each with `NOT_BUILT` when the build leaves its backend out;
 /// `wasmicon: <reason>, no roles` otherwise. A banner line,
 /// not a trace line (`>` / `<`), so `trace diff` does not compare it.
 ///
@@ -1854,16 +1882,27 @@ pub fn describe(result: &Result<Wiring, RolesError>, out: &mut Buf<'_>) {
             if let Some(d) = &w.display {
                 out.str(" display=");
                 d.encode(out);
+                not_built(out, d.built());
             }
             if let Some(t) = &w.touch {
                 out.str(" touch=");
                 t.encode(out);
+                not_built(out, t.built());
             }
         }
         Err(e) => {
             out.str(e.reason());
             out.str(", no roles");
         }
+    }
+}
+
+/// Appends `NOT_BUILT` unless `built`. Out of line: inlined into each
+/// port's `main`, the two notes cost about 1 KiB of flash.
+#[inline(never)]
+fn not_built(out: &mut Buf<'_>, built: bool) {
+    if !built {
+        out.str(NOT_BUILT);
     }
 }
 

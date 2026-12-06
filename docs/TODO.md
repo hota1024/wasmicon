@@ -2327,7 +2327,7 @@ this manager (the owner, 2026-11-30; §4).
           the app descriptor of the esp32s3 and esp32c5 images. Not run on a board
           (the rp2040 `.boot_info` section is new there)
     - [x] **The default variant is `notrace`** (the owner, 2026-12-04: Wasmicon puts
-          speed first; docs/decisions.md A-20). Every port's `default = []`; `fw install`
+          speed first; docs/decisions.md A-20). No port has `trace` in `default`; `fw install`
           without `--variant` takes `notrace` (`notrace+jit` with `[runtime] jit`) and
           names `--variant trace`; `deploy --monitor` and `monitor --board` refuse a
           `notrace` build ID and an `--elf` without `_SEGGER_RTT` before flashing, and
@@ -2379,6 +2379,18 @@ this manager (the owner, 2026-11-30; §4).
           needs a read of the config slot header through the flasher, not written yet
 - [ ] (5) Backends as Cargo features with `display_drivers` derived from them; `fw build`
       (§8-9, §8-10)
+    - [x] The display backends as Cargo features, default on (docs/firmware-manager.md §8):
+          `backend-ili9341` and `backend-st7789` on every port with a display,
+          `backend-tab5` on the ESP32-P4; the firmware links `display` / `touch` only
+          with one of its drivers built in and marks a config slot entry for a missing
+          one on the boot line; `fw release-build` keeps every backend. Linted on every
+          port with none, each alone and all; sizes measured. **Not run on a board**
+    - [ ] A hand build without a backend carries the release's build ID, so a pin and
+          `check` accept it and `check` judges it by the full driver list: the gap of
+          §8-13, wider now. A build ID or manifest that names the backend set needs
+          `fw build` (the `+local.<hash>` of docs/firmware-manager.md §4)
+    - [ ] `fw build --backends`; whether it may choose the backends from an app's
+          `wasmicon.toml` (a firmware per app, not per board) is a question for the owner
 
 ## 9. Sensors (`wasmicon:device/sensor`)
 

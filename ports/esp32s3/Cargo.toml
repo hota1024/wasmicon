@@ -17,7 +17,7 @@ rust-version = "1.85"
 # goes to RTT through the chip's USB-Serial-JTAG, read with probe-rs
 # (`wasmicon monitor --board`, `deploy --monitor`); the log stays on UART0
 # and the firmware's own lines go to both (docs/decisions.md A-16).
-default = []
+default = ["backend-ili9341", "backend-st7789"]
 trace = ["dep:rtt-target"]
 # With `trace`: the trace goes to UART0 instead of RTT, as before
 # docs/decisions.md A-16, for a board read through a USB-serial adapter
@@ -54,9 +54,16 @@ read-stats = []
 # sizing the stack floor in .cargo/config.toml; off by default.
 stack-stats = []
 
+# The display backends (docs/firmware-manager.md §8), on by default: a release
+# carries every one. Building with --no-default-features and only the ones an
+# app needs leaves the rest out; a config slot entry for a missing one costs
+# only the display, and the boot line says so.
+backend-ili9341 = ["wasmicon-port/backend-ili9341"]
+backend-st7789 = ["wasmicon-port/backend-st7789"]
+
 [dependencies]
 wasmicon-core = { path = "../../runtime" }
-wasmicon-port = { path = "../common" }
+wasmicon-port = { path = "../common", default-features = false }
 esp-hal = { version = "1.1", features = ["esp32s3", "unstable"] }
 # For the app descriptor (`esp_app_desc!`) that the ESP-IDF second-stage
 # bootloader requires; without it espflash 4.5 refuses to flash

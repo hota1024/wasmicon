@@ -26,9 +26,17 @@
 
 mod board;
 mod mem;
+// PSRAM comes up for the arena (`psram`) or for the Tab5 panel's frame buffer.
+#[cfg(any(feature = "psram", feature = "backend-tab5"))]
 mod psram;
+#[cfg(feature = "backend-tab5")]
 mod tab5;
+#[cfg(not(feature = "backend-tab5"))]
+#[path = "tab5_off.rs"]
+mod tab5;
+#[cfg(feature = "backend-tab5")]
 mod tab5_dpi;
+#[cfg(feature = "backend-tab5")]
 mod tab5_ili9881c;
 #[path = "../../esp-common/uart1.rs"]
 mod uart1;
@@ -42,7 +50,9 @@ use wasmicon_port::assets::{self, Directory};
 use wasmicon_port::fmt::Buf;
 use wasmicon_port::identity::{self, Identity};
 use wasmicon_port::profile::{Profile, Slot};
-use wasmicon_port::roles::{self, BusPins, DisplayConfig, Limits, TouchConfig, Wiring};
+use wasmicon_port::roles::{self, BusPins, Limits, Wiring};
+#[cfg(feature = "backend-tab5")]
+use wasmicon_port::roles::{DisplayConfig, TouchConfig};
 use wasmicon_port::{idle, slot, tier, Hal};
 
 use board::EspBoard;
@@ -473,7 +483,11 @@ fn main() -> ! {
     let fb_mem = p.PSRAM;
 
     // The Tab5 panel's parts, handed to the board only if the config slot
-    // names the panel.
+    // names the panel. A build without the backend leaves them, and the
+    // frame buffer's PSRAM, untouched.
+    #[cfg(not(feature = "backend-tab5"))]
+    let _ = fb_mem;
+    #[cfg(feature = "backend-tab5")]
     let tab5_parts = tab5::Parts {
         i2c: p.I2C1,
         sda: p.GPIO31,
@@ -533,6 +547,7 @@ fn main() -> ! {
     // before the app runs; the panel at the guest's first `open`. The touch
     // entry can only name the Tab5's panel next to its display
     // (`TouchConfig::check`).
+    #[cfg(feature = "backend-tab5")]
     if matches!(wiring.display, Some(DisplayConfig::Tab5 { .. })) {
         let touch = wiring.touch == Some(TouchConfig::Tab5);
         hal.board_mut().configure_tab5(tab5_parts, touch);

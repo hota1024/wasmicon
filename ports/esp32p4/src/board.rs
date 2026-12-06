@@ -34,6 +34,7 @@ use wasmicon_core::generated::i2c::Speed;
 use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_core::generated::ErrorCode;
+#[cfg(feature = "backend-tab5")]
 use wasmicon_port::fmt::Buf;
 use wasmicon_port::roles::{BusPins, UartPins};
 use wasmicon_port::serial::{LineKind, Serial};
@@ -41,7 +42,9 @@ use wasmicon_port::{Board, BoardResult, Rect, UartConfig, UartTake};
 
 use crate::uart1::{Ring, Uart1};
 
-use crate::tab5::{self, Tab5};
+#[cfg(feature = "backend-tab5")]
+use crate::tab5;
+use crate::tab5::Tab5;
 
 /// The ESP32-P4 has GPIO 0..=54.
 const NUM_GPIO: u32 = 55;
@@ -154,9 +157,12 @@ pub struct EspBoard<S: Serial> {
 enum Tab5State {
     /// Not configured.
     None,
+    #[cfg(feature = "backend-tab5")]
     Pending(tab5::Pending),
+    #[cfg(feature = "backend-tab5")]
     Up(Tab5),
     /// Bring-up failed (the reason was printed); `open` returns `io`.
+    #[cfg(feature = "backend-tab5")]
     Failed,
 }
 
@@ -212,6 +218,7 @@ impl<S: Serial> EspBoard<S> {
     /// panel 0, and brings PSRAM up for it, before the app runs. The panel
     /// comes up at the guest's first `open` of either (`tab5_bring_up`). A
     /// PSRAM failure is printed here and returned by that `open`.
+    #[cfg(feature = "backend-tab5")]
     pub fn configure_tab5(&mut self, parts: tab5::Parts, touch: bool) {
         self.tab5_touch = touch;
         self.tab5 = match tab5::Pending::new(parts) {
@@ -223,6 +230,7 @@ impl<S: Serial> EspBoard<S> {
         };
     }
 
+    #[cfg(feature = "backend-tab5")]
     fn print_tab5_failure(&mut self, e: tab5::UpError) {
         let mut line = [0u8; 128];
         let mut out = Buf::new(&mut line);
@@ -234,6 +242,7 @@ impl<S: Serial> EspBoard<S> {
 
     /// Brings the panel up if it is not yet: at the first `open` of the
     /// display or of the touch panel, whichever comes first.
+    #[cfg(feature = "backend-tab5")]
     fn tab5_bring_up(&mut self) -> BoardResult<()> {
         let pending = match core::mem::replace(&mut self.tab5, Tab5State::Failed) {
             Tab5State::Pending(pending) => pending,
@@ -269,11 +278,27 @@ impl<S: Serial> EspBoard<S> {
         }
     }
 
+    /// A build without the backend never configures the panel
+    /// (`Tab5State::None`), so the guest's `open` is `unsupported` before it
+    /// gets here.
+    #[cfg(not(feature = "backend-tab5"))]
+    #[allow(clippy::unused_self)]
+    fn tab5_bring_up(&mut self) -> BoardResult<()> {
+        Err(ErrorCode::Unsupported)
+    }
+
+    #[cfg(feature = "backend-tab5")]
     fn tab5_up(&mut self) -> BoardResult<&mut Tab5> {
         match &mut self.tab5 {
             Tab5State::Up(panel) => Ok(panel),
             _ => Err(ErrorCode::Unsupported),
         }
+    }
+
+    #[cfg(not(feature = "backend-tab5"))]
+    #[allow(clippy::unused_self)]
+    fn tab5_up(&mut self) -> BoardResult<&mut Tab5> {
+        Err(ErrorCode::Unsupported)
     }
 
     /// The serial port, used to print the reason for a failure.
@@ -486,16 +511,17 @@ impl<S: Serial> Board for EspBoard<S> {
     fn display_supported(&self) -> bool {
         // The ILI9341 backend in ports/common runs on this port's SPI, and the
         // Tab5 panel is the board's own (docs/device-layer.md §5.3); the
-        // profile says whether there is either.
-        crate::PROFILE.interfaces.display
+        // profile and the backends built in (`Interfaces::display_built`) say
+        // whether there is either.
+        const { crate::PROFILE.interfaces.display_built() }
     }
 
     // The Tab5 panel. `Hal` asks the board only when no ILI9341 is configured.
     fn display_size(&self, index: u32) -> Option<(u32, u32)> {
-        match self.tab5 {
-            Tab5State::None => None,
-            _ if index != 0 => None,
-            _ => Some(Tab5::SIZE),
+        if index != 0 || matches!(self.tab5, Tab5State::None) {
+            None
+        } else {
+            Some(Tab5::SIZE)
         }
     }
 
@@ -519,7 +545,7 @@ impl<S: Serial> Board for EspBoard<S> {
     }
 
     fn touch_supported(&self) -> bool {
-        crate::PROFILE.interfaces.touch
+        const { crate::PROFILE.interfaces.touch_built() }
     }
 
     // The Tab5's touch panel, over display 0 (docs/device-layer.md §11.4).
