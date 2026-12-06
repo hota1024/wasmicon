@@ -878,8 +878,8 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     The paragraph above is the record from before the fix: the port's own ring of §80 no longer
     uses esp-hal's `consume`, and the P4's stream showed no stall with it. Done 2026-12-06
     (docs/verification-report.md §80). The ring of 160 descriptors that the review of PR #39
-    asked for matches the host's loopback on the S3, C5 and P4 (§80); the held bursts and
-    the stream ran on the C5 only. Still open,
+    asked for matches the host's loopback and keeps 31 held bursts on the S3, C5 and P4
+    (§80); the stream ran on it on the C5 only. Still open,
     none of them blocking: the probe-stop run
     (a) with a `trace-uart` build and no probe (no UART0 adapter was connected, §72), and why
     the C5 and P4 hand a single byte over at once at 1200 baud (§76)

@@ -3973,7 +3973,16 @@ same capture and comparison as the loopback above:
 | ESP32-S3 | 2 | match: 1,544 lines, both | none |
 | ESP32-P4 | 3 | match: 1,544 lines, every run | none |
 
+The held bursts on the S3 and the P4 (same day): the 31 bursts of 129 bytes of the table above,
+the CP2102N's TX on the guest UART's RX (S3 GPIO18, P4 M5-Bus pin 15) with the jumpers off, default
+builds:
+
+| Board | 130 descriptors (PR #39 before its review) | 160 descriptors (`8cb0364`) |
+|---|---|---|
+| ESP32-S3 | `io`, nothing kept, both of 2 runs | all 3,999 bytes, in order, all of 3 runs |
+| ESP32-P4 | `io`, nothing kept, both of 2 runs | all 3,999 bytes, in order, all of 3 runs |
+
 What this does not say:
 
 - Why the CP2102N's stream jumps in its first seconds, and why after a run in which it paused.
-- The stream and the held bursts on the S3 and the P4 with 160 descriptors (the C5 ran both).
+- The stream on the S3 and the P4 with 160 descriptors (the C5 ran it).
