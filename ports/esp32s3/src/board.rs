@@ -39,9 +39,11 @@
 //!   sets `pue` to match. Both are weak; an external 10 kOhm pull-up is
 //!   required.
 
+use core::mem::MaybeUninit;
+
 use esp_hal::gpio::AnyPin;
 use esp_hal::i2c::master::{Config as HalI2cConfig, Error as HalI2cError, I2c, SoftwareTimeout};
-use esp_hal::peripherals::{GPIO, I2C0, IO_MUX, SPI2};
+use esp_hal::peripherals::{DMA, GPIO, I2C0, IO_MUX, SPI2};
 use esp_hal::spi::master::{Config as HalSpiConfig, Spi};
 use esp_hal::spi::Mode as HalSpiMode;
 use esp_hal::time::{Duration, Rate};
@@ -52,9 +54,11 @@ use wasmicon_core::generated::i2c::Speed;
 use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_core::generated::ErrorCode;
-use wasmicon_port::roles::BusPins;
+use wasmicon_port::roles::{BusPins, UartPins};
 use wasmicon_port::serial::{LineKind, Serial};
-use wasmicon_port::{Board, BoardResult};
+use wasmicon_port::{Board, BoardResult, UartConfig, UartTake};
+
+use crate::uart1::{Ring, Uart1};
 
 /// The ESP32-S3 has GPIO 0..=48, of which 22..=25 do not exist.
 const NUM_GPIO: u32 = 49;
@@ -79,6 +83,7 @@ const SIG_GPIO_OUT: u16 = 256;
 
 /// GPIOs not released to the guest.
 ///
+/// - 19, 20: the USB-Serial-JTAG pads, which carry the USB console and RTT
 /// - 22..=25: do not exist on the ESP32-S3
 /// - 26..=32: SPI flash and PSRAM; touching them while executing from XIP
 ///   crashes the firmware
@@ -90,7 +95,7 @@ const SIG_GPIO_OUT: u16 = 256;
 ///   Freenove board)
 #[cfg(not(feature = "lcd2"))]
 const fn reserved(index: u32) -> bool {
-    matches!(index, 22..=37 | 43 | 44)
+    matches!(index, 19 | 20 | 22..=37 | 43 | 44)
 }
 
 /// The LCD-2 also reserves GPIO0 (the BOOT strap, and the panel's reset
@@ -98,7 +103,7 @@ const fn reserved(index: u32) -> bool {
 /// `deselect_sd_card`).
 #[cfg(feature = "lcd2")]
 const fn reserved(index: u32) -> bool {
-    matches!(index, 0 | 22..=37 | 41 | 43 | 44)
+    matches!(index, 0 | 19 | 20 | 22..=37 | 41 | 43 | 44)
 }
 
 // The wiring-table check (CLI and firmware, `wasmicon_port::roles`) uses the
@@ -189,6 +194,8 @@ pub struct EspBoard<S: Serial> {
     /// The pins of `spi.bus` index 0 and `i2c.bus` index 0: the profile's
     /// defaults until `set_bus_pins`.
     buses: BusPins,
+    /// The guest's UART (`uart.port` index 1) and its receive ring.
+    uart: Uart1<UartChip>,
     /// What the guest's asset reads cost so far (`read-stats`).
     #[cfg(feature = "read-stats")]
     stats: ReadStats,
@@ -215,9 +222,18 @@ impl<S: Serial> EspBoard<S> {
     /// (`PROFILE.buses`). With `lcd2` it also needs GPIO41 (`SD_CS`), which
     /// `deselect_sd_card` drives; `SPI2_LED_MOSI` is never used there
     /// (`spi_open` refuses index 1).
+    ///
+    /// It also needs UART1, UHCI0 and GDMA channel 0, for the guest's UART;
+    /// `uart_ring` is the receive ring's memory, which nothing else uses.
     #[must_use]
-    pub unsafe fn new(serial: S, storage: FlashStorage<'static>, assets_base: u32) -> Self {
+    pub unsafe fn new(
+        serial: S,
+        storage: FlashStorage<'static>,
+        assets_base: u32,
+        uart_ring: &'static mut MaybeUninit<Ring>,
+    ) -> Self {
         EspBoard {
+            uart: Uart1::new(uart_ring),
             serial,
             storage,
             assets_base,
@@ -281,6 +297,30 @@ impl<S: Serial> EspBoard<S> {
             Some((open, spi)) if *open == index => Ok(spi),
             _ => Err(ErrorCode::InvalidHandle),
         }
+    }
+}
+
+/// The register paths `crate::uart1` needs on the ESP32-S3.
+pub struct UartChip;
+
+impl crate::uart1::Chip for UartChip {
+    // The watchdog is for the P4 (docs/verification-report.md §72).
+    const WATCH_STALL: bool = false;
+
+    fn sync_uart1() {
+        // The S3's UART takes its configuration registers at once.
+    }
+
+    fn dma_rx_status() -> (bool, bool) {
+        crate::uart1::dma_rx_status!(DMA::regs().ch(0).in_int())
+    }
+
+    fn dma_rx_clear() {
+        crate::uart1::dma_rx_clear!(DMA::regs().ch(0).in_int());
+    }
+
+    fn writeback(_addr: usize, _len: usize) {
+        // Internal RAM is not cached on this chip.
     }
 }
 
@@ -368,7 +408,7 @@ struct Window([u8; 256]);
 ///
 /// Not `FlashStorage::read`: that puts a 4 KiB sector buffer on the stack on
 /// every call, and the guest's asset reads happen while the interpreter is
-/// running, with the native stack (about 17 KiB, docs/TODO.md §1.4) already
+/// running, with the native stack (about 25 KiB, docs/TODO.md §1.4) already
 /// in use. `read_words` wants a word-aligned flash offset and length and reads
 /// straight into a word-aligned destination, so the word-aligned head of a
 /// request goes straight into the guest's memory and anything else (an
@@ -832,6 +872,48 @@ impl<S: Serial> Board for EspBoard<S> {
         for n in pins.into_iter().flatten() {
             let _ = self.gpio_configure(n, PinMode::Input);
         }
+    }
+
+    // --- UART. index 1 = UART1 on the pins of the config slot, received
+    //     through UHCI0 into a DMA ring (`crate::uart1`) ---
+
+    fn uart_open(
+        &mut self,
+        _index: u32,
+        pins: Option<UartPins>,
+        config: UartConfig,
+    ) -> BoardResult<()> {
+        // SAFETY: by the contract of EspBoard::new, only this board touches
+        // UART1, UHCI0 and GDMA channel 0, and `Hal` opens the UART only while
+        // it is closed. The pins passed `roles::Limits::with_uart`: they exist
+        // on the chip, are not reserved, and no bus, role, display or touch
+        // entry takes them.
+        let opened = unsafe { self.uart.open(pins, config) };
+        opened.map_err(|e| {
+            crate::uart1::release(self, e.pins);
+            e.code
+        })
+    }
+
+    fn uart_write(&mut self, _index: u32, data: &[u8]) -> BoardResult<()> {
+        let serial = &mut self.serial;
+        self.uart.write(data, &mut || serial.poll())
+    }
+
+    fn uart_flush(&mut self, _index: u32) -> BoardResult<()> {
+        let serial = &mut self.serial;
+        self.uart.flush(&mut || serial.poll())
+    }
+
+    fn uart_take(&mut self, _index: u32, buf: &mut [u8]) -> BoardResult<UartTake> {
+        let now = self.now_us();
+        self.uart.take(buf, now)
+    }
+
+    fn uart_close(&mut self, _index: u32) {
+        let serial = &mut self.serial;
+        let pins = self.uart.close(&mut || serial.poll());
+        crate::uart1::release(self, pins);
     }
 
     // --- Assets: read from flash by range (docs/app-workflow.md §3.10) ---

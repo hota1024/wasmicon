@@ -1,7 +1,9 @@
 //! `wasmicon trace diff`: extracts the traces from two serial captures and
 //! compares them (the two-board determinism check, docs/decisions.md D-10).
 //! `wasmicon trace replay`: extracts the I2C responses from a hardware trace
-//! in the form `run --i2c-replay` reads (to replace `verify/sht4x-replay.txt`).
+//! in the form `run --i2c-replay` reads (to replace `verify/sht4x-replay.txt`),
+//! or the touch reads (`run --touch-script`), or the UART reads
+//! (`run --uart-replay`).
 //!
 //! The normalization rules are identical to `verify/diff-traces.sh`. CI keeps
 //! running that script's `--self-test`, and `tests/trace.rs` checks that the
@@ -37,6 +39,7 @@
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
+use wasmicon_host::hal::UartReply;
 
 pub struct Options {
     pub a: PathBuf,
@@ -51,6 +54,8 @@ pub struct ReplayOptions {
     pub out: Option<PathBuf>,
     /// Extract the touch reads (`run --touch-script`) instead of the I2C reads.
     pub touch: bool,
+    /// Extract the UART reads (`run --uart-replay`) instead of the I2C reads.
+    pub uart: bool,
 }
 
 /// A normalized trace.
@@ -322,6 +327,25 @@ fn read(path: &Path) -> Result<Trace> {
     Ok(t)
 }
 
+/// The result line that follows each call line `is_call` picks, in trace
+/// order (docs/abi-spec.md §9: a call line, then its result). The line
+/// after a call is its result whatever it holds, so it is never itself
+/// taken as a call; a call on the last line has no result and ends the list.
+fn call_results<'a>(
+    t: &'a Trace,
+    is_call: impl Fn(&[u8]) -> bool + 'a,
+) -> impl Iterator<Item = &'a [u8]> + 'a {
+    let mut lines = t.lines.iter();
+    core::iter::from_fn(move || {
+        loop {
+            let line = lines.next()?;
+            if is_call(line) {
+                return lines.next().map(Vec::as_slice);
+            }
+        }
+    })
+}
+
 /// Extracts the bytes received by each I2C read, in trace order.
 ///
 /// Picks the `data=0x...` of the result line that follows each `i2c.read` /
@@ -335,43 +359,28 @@ fn read(path: &Path) -> Result<Trace> {
 /// bytes are not in the trace).
 pub fn i2c_reads(t: &Trace) -> Result<Vec<Vec<u8>>> {
     let mut out = Vec::new();
-    let mut lines = t.lines.iter();
-    while let Some(line) = lines.next() {
-        let is_read = line.starts_with(b"> wasmicon:hal/i2c@")
+    let is_read = |line: &[u8]| {
+        line.starts_with(b"> wasmicon:hal/i2c@")
             && (contains(line, b"/[method]bus.read(")
-                || contains(line, b"/[method]bus.write-read("));
-        if !is_read {
-            continue;
-        }
-        let Some(result) = lines.next() else { break };
+                || contains(line, b"/[method]bus.write-read("))
+    };
+    for result in call_results(t, is_read) {
         if !result.starts_with(b"< 0 ") {
             continue;
         }
-        let Some(hex) = after(result, b"data=0x") else {
-            bail!(
+        match read_data(result) {
+            Ok(bytes) => out.push(bytes),
+            Err(DataFault::Missing) => bail!(
                 "a read result has no data=: {}\n  \
                  check whether the trace came from firmware that predates data=",
                 String::from_utf8_lossy(result)
-            );
-        };
-        let hex: Vec<u8> = hex
-            .iter()
-            .copied()
-            .take_while(u8::is_ascii_hexdigit)
-            .collect();
-        if hex.len() % 2 != 0 || after(result, b"..len=").is_some() {
-            bail!(
+            ),
+            Err(DataFault::Incomplete) => bail!(
                 "the read's bytes are not fully recorded (reads over 32 bytes are folded into \
                  a CRC): {}",
                 String::from_utf8_lossy(result)
-            );
+            ),
         }
-        let bytes = hex
-            .chunks(2)
-            .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("zz"), 16))
-            .collect::<Result<Vec<u8>, _>>()
-            .context("cannot parse data= as hex")?;
-        out.push(bytes);
     }
     Ok(out)
 }
@@ -389,41 +398,98 @@ pub fn i2c_reads(t: &Trace) -> Result<Vec<Vec<u8>>> {
 /// points, 32 bytes, so a CRC-folded result means the trace is broken.
 pub fn touch_reads(t: &Trace) -> Result<Vec<Vec<(u16, u16)>>> {
     let mut out = Vec::new();
-    let mut lines = t.lines.iter();
-    while let Some(line) = lines.next() {
-        let is_read = line.starts_with(b"> wasmicon:device/touch@")
-            && contains(line, b"/[method]panel.read(");
-        if !is_read {
-            continue;
-        }
-        let Some(result) = lines.next() else { break };
+    let is_read = |line: &[u8]| {
+        line.starts_with(b"> wasmicon:device/touch@") && contains(line, b"/[method]panel.read(")
+    };
+    for result in call_results(t, is_read) {
         if !result.starts_with(b"< 0 ") {
             continue;
         }
-        let hex: Vec<u8> = after(result, b"data=0x")
-            .unwrap_or_default()
-            .iter()
-            .copied()
-            .take_while(u8::is_ascii_hexdigit)
-            .collect();
-        if after(result, b"data=0x").is_none()
-            || hex.len() % 8 != 0
-            || after(result, b"..len=").is_some()
-        {
+        let Some(bytes) = read_data(result).ok().filter(|b| b.len() % 4 == 0) else {
             bail!(
                 "a touch read result is not 4 bytes per point: {}",
                 String::from_utf8_lossy(result)
             );
-        }
-        let word = |p: &[u8]| u16::from_str_radix(std::str::from_utf8(p).unwrap_or("zz"), 16);
-        let points = hex
-            .chunks(8)
-            .map(|p| Ok((word(&p[..4])?, word(&p[4..])?)))
-            .collect::<Result<Vec<(u16, u16)>, std::num::ParseIntError>>()
-            .context("cannot parse data= as hex")?;
+        };
+        let points = bytes
+            .chunks(4)
+            .map(|p| {
+                (
+                    u16::from_be_bytes([p[0], p[1]]),
+                    u16::from_be_bytes([p[2], p[3]]),
+                )
+            })
+            .collect();
         out.push(points);
     }
     Ok(out)
+}
+
+/// Extracts the result of each UART read, in trace order, as the replay
+/// lines the host mock answers with (`UartReply`).
+///
+/// Picks the result line that follows each `uart.port.read` call line
+/// (docs/abi-spec.md §9): the `data=0x...` of a success, or `timeout` / `io`.
+/// The host mock consumes one replay line per read that reaches the board
+/// (`ports/host/src/hal.rs`); any other failure (a bad handle or length) is
+/// refused before the board and skipped here, as the host refuses it too.
+///
+/// # Errors
+/// When a successful read has no complete `data=` (a read is at most 32
+/// bytes, so a CRC-folded result means the trace is broken).
+pub fn uart_reads(t: &Trace) -> Result<Vec<UartReply>> {
+    let timeout = format!(
+        "< {}",
+        wasmicon_core::generated::ErrorCode::Timeout.status()
+    );
+    let io = format!("< {}", wasmicon_core::generated::ErrorCode::Io.status());
+    let mut out = Vec::new();
+    let is_read = |line: &[u8]| {
+        line.starts_with(b"> wasmicon:hal/uart@") && contains(line, b"/[method]port.read(")
+    };
+    for result in call_results(t, is_read) {
+        if result == timeout.as_bytes() {
+            out.push(UartReply::Timeout);
+            continue;
+        }
+        if result == io.as_bytes() {
+            out.push(UartReply::Io);
+            continue;
+        }
+        if !result.starts_with(b"< 0 ") {
+            continue;
+        }
+        let Some(bytes) = read_data(result).ok().filter(|b| !b.is_empty()) else {
+            bail!(
+                "a uart read result does not carry its bytes in full: {}",
+                String::from_utf8_lossy(result)
+            );
+        };
+        out.push(UartReply::Bytes(bytes));
+    }
+    Ok(out)
+}
+
+/// The form `run --uart-replay` reads (one line per read: hex bytes
+/// separated by spaces, `timeout` or `io`).
+#[must_use]
+pub fn format_uart_replay(reads: &[UartReply], source: &str) -> String {
+    let mut s = format!("# UART reads extracted from {source} by wasmicon trace replay --uart.\n");
+    s.push_str(
+        "# One line per uart read: the bytes in hex separated by spaces, `timeout` or `io`.\n",
+    );
+    for r in reads {
+        match r {
+            UartReply::Bytes(b) => {
+                let line: Vec<String> = b.iter().map(|b| format!("{b:02x}")).collect();
+                s.push_str(&line.join(" "));
+            }
+            UartReply::Timeout => s.push_str("timeout"),
+            UartReply::Io => s.push_str("io"),
+        }
+        s.push('\n');
+    }
+    s
 }
 
 /// The form `run --touch-script` reads (one line per read: `-`, or `x,y`
@@ -475,6 +541,14 @@ pub fn replay(opts: &ReplayOptions) -> Result<bool> {
             opts.log.display()
         );
     }
+    if opts.uart {
+        let reads = uart_reads(&t)?;
+        if reads.is_empty() {
+            bail!("no uart read in `{}`", opts.log.display());
+        }
+        let text = format_uart_replay(&reads, &short(&opts.log));
+        return write_replay(opts.out.as_deref(), &text, reads.len());
+    }
     if opts.touch {
         let reads = touch_reads(&t)?;
         if reads.is_empty() {
@@ -503,6 +577,31 @@ fn write_replay(out: Option<&Path>, text: &str, reads: usize) -> Result<bool> {
         None => print!("{text}"),
     }
     Ok(true)
+}
+
+/// Why a read's result line does not give its bytes (`read_data`).
+#[derive(Debug, PartialEq, Eq)]
+enum DataFault {
+    /// No `data=0x` at all.
+    Missing,
+    /// An odd number of hex digits, or a read over 32 bytes folded into a
+    /// CRC (`..len=`): the bytes are not all in the trace.
+    Incomplete,
+}
+
+/// The bytes of a read's result line: the hex digits after `data=0x`
+/// (docs/abi-spec.md §9), which may be none.
+fn read_data(result: &[u8]) -> std::result::Result<Vec<u8>, DataFault> {
+    let hex = after(result, b"data=0x").ok_or(DataFault::Missing)?;
+    let digits = hex.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+    if digits % 2 != 0 || after(result, b"..len=").is_some() {
+        return Err(DataFault::Incomplete);
+    }
+    let nibble = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
+    Ok(hex[..digits]
+        .chunks(2)
+        .map(|p| nibble(p[0]) << 4 | nibble(p[1]))
+        .collect())
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -591,10 +690,73 @@ mod tests {
     }
 
     #[test]
+    fn extracts_uart_reads_in_order() {
+        let t = normalize(
+            b"> wasmicon:hal/uart@0.1.0/[static]port.open(1, 115200, 0, 0)\n< 0 [1]\n\
+              > wasmicon:hal/uart@0.1.0/[method]port.write(1, 0x68656c6c6f)\n< 0\n\
+              > wasmicon:hal/uart@0.1.0/[method]port.read(1, 5, 100)\n< 0 [len=5 data=0x68656c6c6f]\n\
+              > wasmicon:hal/uart@0.1.0/[method]port.read(1, 1, 0)\n< 4\n\
+              > wasmicon:hal/uart@0.1.0/[method]port.read(1, 0, 0)\n< 1\n\
+              > wasmicon:hal/uart@0.1.0/[method]port.read(1, 2, 10)\n< 6\n\
+              > wasmicon:hal/i2c@0.1.0/[method]bus.read(1, 68, 2)\n< 0 [len=2 data=0xabcd]\n",
+        );
+        let reads = uart_reads(&t).expect("parses");
+        // The read refused for its length (< 1) never reached the board,
+        // and the I2C read is not a UART read.
+        assert_eq!(
+            reads,
+            [
+                UartReply::Bytes(b"hello".to_vec()),
+                UartReply::Timeout,
+                UartReply::Io
+            ]
+        );
+        assert_eq!(
+            format_uart_replay(&reads, "x.log")
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .collect::<Vec<_>>(),
+            ["68 65 6c 6c 6f", "timeout", "io"]
+        );
+        // And the host reads that form back.
+        let back =
+            wasmicon_host::parse_uart_replay(&format_uart_replay(&reads, "x.log")).expect("parses");
+        assert_eq!(
+            back,
+            [
+                UartReply::Bytes(b"hello".to_vec()),
+                UartReply::Timeout,
+                UartReply::Io
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folded_uart_read_is_an_error() {
+        let t = normalize(
+            b"> wasmicon:hal/uart@0.1.0/[method]port.read(1, 40, 0)\n\
+              < 0 [len=40 data=0x00112233445566778899aabbccddeeff..len=40 crc32=01234567]\n",
+        );
+        assert!(uart_reads(&t).is_err());
+    }
+
+    #[test]
     fn a_trace_without_data_is_an_error() {
         // A trace from firmware that predates data=. Never silently empty.
         let t = normalize(b"> wasmicon:hal/i2c@0.1.0/[method]bus.read(1, 68, 6)\n< 0 [len=6]\n");
         assert!(i2c_reads(&t).is_err());
+    }
+
+    #[test]
+    fn read_data_tells_missing_from_incomplete() {
+        assert_eq!(read_data(b"< 0 [len=2 data=0xAbcd]"), Ok(vec![0xab, 0xcd]));
+        assert_eq!(read_data(b"< 0 [len=0 data=0x]"), Ok(vec![]));
+        assert_eq!(read_data(b"< 0 [len=2]"), Err(DataFault::Missing));
+        assert_eq!(read_data(b"< 0 [data=0xabc]"), Err(DataFault::Incomplete));
+        assert_eq!(
+            read_data(b"< 0 [len=40 data=0x0011..len=40 crc32=01234567]"),
+            Err(DataFault::Incomplete)
+        );
     }
 
     #[test]

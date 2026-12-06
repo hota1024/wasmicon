@@ -392,6 +392,96 @@ uint32_t wasmicon_assets_blob_read(uint32_t self, uint32_t offset, uint32_t len,
 WASMICON_IMPORT("wasmicon:hal/assets@0.1.0", "[resource-drop]blob")
 void wasmicon_assets_blob_drop(uint32_t self);
 
+// ---- wasmicon:hal/uart@0.1.0 ----
+
+/**
+ * UART (asynchronous serial port).
+ * Eight data bits, LSB first, no flow control. The host receives in the background
+ * into a buffer of its own, so bytes that arrive between calls are kept. The buffer
+ * holds at least 4096 bytes, or 32 bursts separated by an idle line, whichever fills
+ * first; past that, received bytes are lost and the next `read` returns `io`.
+ */
+
+/**
+ * Parity bit.
+ */
+typedef enum wasmicon_uart_parity {
+    /**
+     * No parity bit.
+     */
+    WASMICON_UART_PARITY_NONE = 0,
+    /**
+     * Even parity.
+     */
+    WASMICON_UART_PARITY_EVEN = 1,
+    /**
+     * Odd parity.
+     */
+    WASMICON_UART_PARITY_ODD = 2,
+} wasmicon_uart_parity_t;
+
+/** Number of cases. Any other value is invalid (docs/abi-spec.md §4.1). */
+#define WASMICON_UART_PARITY_COUNT 3u
+
+/**
+ * Number of stop bits.
+ */
+typedef enum wasmicon_uart_stop_bits {
+    /**
+     * One stop bit.
+     */
+    WASMICON_UART_STOP_BITS_ONE = 0,
+    /**
+     * Two stop bits.
+     */
+    WASMICON_UART_STOP_BITS_TWO = 1,
+} wasmicon_uart_stop_bits_t;
+
+/** Number of cases. Any other value is invalid (docs/abi-spec.md §4.1). */
+#define WASMICON_UART_STOP_BITS_COUNT 2u
+
+/**
+ * Initializes and opens the UART. `baud` is 1200 to 1000000; outside that range
+ * it is `invalid-argument`. Bytes received before `open` are discarded.
+ */
+WASMICON_IMPORT("wasmicon:hal/uart@0.1.0", "[static]port.open")
+uint32_t wasmicon_uart_port_open(uint32_t index, uint32_t baud, uint32_t parity, uint32_t stop_bits, uint32_t *out);
+
+/**
+ * Sends `data`. Returns once every byte is in the transmit FIFO, not when it has
+ * left the pin (see `flush`). Empty `data` is `invalid-argument`.
+ */
+WASMICON_IMPORT("wasmicon:hal/uart@0.1.0", "[method]port.write")
+uint32_t wasmicon_uart_port_write(uint32_t self, const uint8_t *data_ptr, uint32_t data_len);
+
+/**
+ * Waits until every byte written so far has left the TX pin, stop bits included.
+ * Use it before releasing the line, for example to switch an RS-485 driver.
+ */
+WASMICON_IMPORT("wasmicon:hal/uart@0.1.0", "[method]port.flush")
+uint32_t wasmicon_uart_port_flush(uint32_t self);
+
+/**
+ * Reads exactly `len` bytes (1 to 32), waiting at most `timeout-ms` milliseconds
+ * for them; 0 takes them only if they are already buffered.
+ * When fewer than `len` bytes arrive in time, it returns `timeout` and consumes
+ * nothing, so the bytes stay for the next read. A byte arrives when the host's
+ * receiver has buffered it, which on some boards lags the line: by up to 20 ms
+ * after a reply ends, and by up to 31 bytes in a stream (docs/abi-spec.md §7).
+ * `io` means received bytes were lost (an overrun, a parity or framing error);
+ * everything buffered up to then is discarded and the error is reported once.
+ * In the Wasmicon ABI the returned `list<u8>` is written into a buffer the
+ * caller provides.
+ */
+WASMICON_IMPORT("wasmicon:hal/uart@0.1.0", "[method]port.read")
+uint32_t wasmicon_uart_port_read(uint32_t self, uint32_t len, uint32_t timeout_ms, uint8_t *buf, uint32_t cap, uint32_t *len_out);
+
+/**
+ * Releases a `port` handle. Invalid handles are ignored (docs/abi-spec.md §5.2).
+ */
+WASMICON_IMPORT("wasmicon:hal/uart@0.1.0", "[resource-drop]port")
+void wasmicon_uart_port_drop(uint32_t self);
+
 // ---- wasmicon:device/display@0.1.0 ----
 
 /**

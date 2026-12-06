@@ -74,6 +74,7 @@ impl Facts {
             (i.log, "log"),
             (i.board, "board"),
             (i.assets, "assets"),
+            (i.uart, "uart"),
             (i.display, "display"),
             (i.touch, "touch"),
         ]

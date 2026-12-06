@@ -149,7 +149,7 @@ Rules:
 - The out-pointer is written only on success. On error its contents are undefined (the host need not write it).
 - The out-pointer and `[buf, buf+cap)` must lie inside `memory`; out of range traps. No alignment is required (the host writes byte by byte).
 - In a function that returns `list<u8>`, if the requested length (such as a `len` argument) exceeds `cap`, the host returns `invalid-argument`. The guest is always responsible for passing a sufficient `cap`.
-- In v0.1, `i2c.read` / `i2c.write-read` / `spi.transfer` / `assets.blob.read` always set `len-out` equal to the requested length on success. `len-out` exists for variable-length APIs. The first is `touch.panel.read`: it requests `4 * max-points` bytes and sets `len-out` to 4 bytes per point touched, possibly 0.
+- In v0.1, `i2c.read` / `i2c.write-read` / `spi.transfer` / `assets.blob.read` / `uart.port.read` always set `len-out` equal to the requested length on success. `len-out` exists for variable-length APIs. The first is `touch.panel.read`: it requests `4 * max-points` bytes and sets `len-out` to 4 bytes per point touched, possibly 0.
 
 ### 4.5 Summary of deviations
 
@@ -184,7 +184,7 @@ A resource handle is an `i32` (interpreted as an unsigned u32). The meaning of t
 
 ### 5.3 Handle limits
 
-The host guarantees at least this many simultaneous handles per type: `gpio.pin` 16, `i2c.bus` 2, `spi.bus` 2, `assets.blob` 4. Beyond that: `out-of-memory`. `display.screen` is one per display `index`; a second `open` of the same index is `busy`. The same holds for `touch.panel`.
+The host guarantees at least this many simultaneous handles per type: `gpio.pin` 16, `i2c.bus` 2, `spi.bus` 2, `assets.blob` 4, `uart.port` 1. Beyond that: `out-of-memory`. `uart.port` is one UART per board, index 1 (§7); a second `open` of it is `busy`. `display.screen` is one per display `index`; a second `open` of the same index is `busy`. The same holds for `touch.panel`.
 
 ---
 
@@ -295,6 +295,26 @@ If the board has no assignment for the name, the call returns `unsupported`.
 
 Read-only data the developer ships next to the app, written to the device's assets slot by `wasmicon assets write` (docs/app-workflow.md §3.10). A name is 1 to 32 bytes of `a-z` / `0-9` / `-` / `_` / `.`, starting with a letter or a digit; any other shape is `invalid-argument`, and a well-formed name that is not in the slot is `not-found`. The first successful `open` of an asset checks the body's CRC-32 against the directory; a mismatch is `io`, on every later `open` too. The same asset may be open more than once. `read` is never short: `offset + len` past the asset, `len = 0` or `len > cap` is `invalid-argument`, and the bytes go straight into `[buf, buf+len)`. Dropping a blob releases nothing on the board; the handle is simply freed.
 
+### `wasmicon:hal/uart@0.1.0`
+
+| Import name | Core Wasm type | Notes |
+|---|---|---|
+| `[static]port.open` | `(param i32 i32 i32 i32 i32) (result i32)` | `(index, baud, parity, stop-bits, out-handle) -> ec` |
+| `[method]port.write` | `(param i32 i32 i32) (result i32)` | `(self, data-ptr, data-len) -> ec` |
+| `[method]port.flush` | `(param i32) (result i32)` | `(self) -> ec` |
+| `[method]port.read` | `(param i32 i32 i32 i32 i32 i32) (result i32)` | `(self, len, timeout-ms, buf, cap, len-out) -> ec` |
+| `[resource-drop]port` | `(param i32)` | `(self)` |
+
+The guest's UART (docs/decisions.md A-19): eight data bits, LSB first, no flow control; `parity` is `none` = 0, `even` = 1, `odd` = 2 and `stop-bits` is `one` = 0, `two` = 1 (§4.1). The host receives in the background into a buffer of at least 4096 bytes, or 32 bursts separated by an idle line, whichever fills first.
+
+- `open` checks in this order, the same on every port: `baud` outside 1200 to 1000000 or an undefined enum value is `invalid-argument`, whatever the index; index 0 is `busy` (UART0 belongs to the firmware on every board); any index but 1 is `unsupported`; index 1 is `unsupported` when the config slot gives it no pins (§8) or the port has no guest UART (the RP2040); a second `open` of index 1 is `busy`. The handle is 1. Bytes received before `open` are discarded.
+- `write` returns once every byte is in the transmit FIFO; empty `data` is `invalid-argument`. `flush` waits until every byte written so far has left the TX pin.
+- `read` takes exactly `len` bytes or none: `len` of 0, above 32, or above `cap` is `invalid-argument` (§4.4); fewer than `len` bytes by `timeout-ms` is `timeout` and consumes nothing, and `timeout-ms` = 0 takes only bytes already buffered. Received bytes that were lost (an overrun, a parity or framing error) make the next `read` `io`, once, and discard everything buffered up to then. The port waits inside the call; nothing of the guest runs meanwhile. A read never returns more than 32 bytes, so the trace carries every byte (§9).
+- A byte counts for `read` once the port's receiver has made it readable, which can lag its stop bit. On the RP2350 that is as soon as the DMA has written it. On the ESP32-S3, C5 and P4 a byte is readable once its 32-byte DMA descriptor is full or the line has been idle for at most max(24 bit times, 2 ms) (`uart_rx::rx_idle_bits`): a reply followed by silence is readable within 20 ms of its last stop bit at 1200 baud and 2.5 ms at 9600, a byte in a stream with no idle gap within 31 frame times (258 ms at 1200 baud 8N1, 32 ms at 9600, 2.7 ms at 115200), and in the worst case, bytes spaced just under the idle time, within 31 times a frame plus the idle time (0.88 s at 1200 baud, 110 ms at 9600, 65 ms at 115200). These are bounds derived from the registers, not measurements. A `timeout-ms` shorter than them can give `timeout` on those boards where another succeeds, and their traces then differ (docs/decisions.md D-10).
+- Dropping a port waits for pending TX bytes, stops the receiver and returns both pins to input with no pull (§5.2).
+
+The interface joined `wasmicon:hal@0.1.0` without a version bump, as `assets` did (docs/decisions.md A-10). A firmware built before it refuses an app that imports it at instantiate (a link error, §3.1); every firmware built since links it, and one without a guest UART (the RP2040, docs/TODO.md §4) returns `unsupported` from `open`. The host mock's index 1 is a loopback of its own writes into a 4096-byte buffer that overruns like a board's, or replays a board's reads (`wasmicon run --uart-replay`, docs/app-workflow.md §4.2).
+
 ### `wasmicon:hal/types@0.1.0`
 
 No functions. The `error-code` discriminants (the status of §4.4 is `+1`):
@@ -372,8 +392,9 @@ I2C0 on PORT.A (GPIO53/54) and SPI2 on the M5-Bus (GPIO5/18/19). Which of GPIO53
 PORT.A is not settled (docs/TODO.md §1.3.2). GPIO32..=38 are strapping pins and were avoided.
 On another P4 board the same firmware runs, but the bus pins may land on something the board uses.
 
-On the ESP32-S3, 26..=32 are flash / PSRAM, **33..=37 are the octal PSRAM's extra lines** and 43/44 are the
-trace UART0; none of these are exposed to the guest either. The Freenove ESP32-S3-WROOM board has octal PSRAM
+On the ESP32-S3, 19/20 are the USB-Serial-JTAG pads (the USB console and RTT), 26..=32 are flash / PSRAM,
+**33..=37 are the octal PSRAM's extra lines** and 43/44 are the trace UART0; none of these are exposed to the
+guest either. The Freenove ESP32-S3-WROOM board has octal PSRAM
 in the module package, so 35..=37 stay wired to it whether or not the firmware uses PSRAM (2026-10-22,
 docs/verification-report.md §21).
 
@@ -437,6 +458,36 @@ scl = 5
   `roles=v6` or later
 - Traces do not change: a host call names only the bus `index`, never its pins (§9)
 
+**The guest's UART pins** (docs/decisions.md A-19). `uart.port` index 1 (§7) has **no default pins on any
+firmware**; they come only from the config slot:
+
+```toml
+[board.esp32s3.uart.1]
+tx = 17
+rx = 18
+```
+
+- `deploy` writes them as a `@uart1=tx=17 rx=18` line, in config slot format version 7, and only when the toml
+  has the table and the app imports `uart`: any other table stays at the version its other entries need, so a
+  firmware that predates version 7 still reads the roles of an app without a UART. Without the line `open(1, ...)` is
+  `unsupported`, and `wasmicon check --board` refuses an app that imports `uart` for a board without the table,
+  before anything is flashed. A firmware that predates version 7 refuses such a table whole (no roles); `deploy`
+  prints a note to flash a firmware whose `wasmicon id` line says `roles=v7` or later
+- Both pins are required. Each must be in range and not reserved, the two must differ, neither may be a bus pin
+  in effect (a moved one, a default the table keeps, or the MOSI of `spi.bus` index 1), and no role, display or
+  touch pin may take either. While the line is there, `gpio.pin.open` of either pin is `invalid-argument`,
+  whether or not the UART is open, as for a pin of the display or touch backend. The check is `roles::Limits::with_uart`, run in `roles::Limits::settle` with the
+  bus pins, so a port never opens the UART on pins its roles were not checked against; the CLI runs the same
+  check and says which pin fails and why. A bad line discards the whole table like any bad entry
+- Where UART1 may go is the chip's: the ESP32-S3 / C5 / P4 route it to any GPIO through the GPIO matrix; the
+  RP2350's FUNCSEL reaches UART1 TX only at GP4/8/20 (and GP24, reserved on the Pico 2 W) and RX one above each.
+  The RP2350's UART-aux pins are not accepted. The RP2040 has no guest UART and the host mock no pins, so they
+  refuse the line
+- The pins `apps/uart-loopback-rs` uses, with a jumper from TX to RX: GPIO17 / 18 on the ESP32-S3, GPIO1 / 0
+  on the ESP32-C5 (without the LCD), GPIO6 / 7 on the ESP32-P4 (M5-Bus pins 16 / 15 of the M5Stack Tab5,
+  labeled `PC_TX` / `PC_RX`, which no role, bus or reserved pin of §8 uses), GP8 / GP9 on the Pico 2 W
+- Traces do not change: a host call names only the UART `index`, never its pins (§9)
+
 The mapping from role names to GPIO numbers that `board.pin-by-role` (§7) answers from (the **wiring table**)
 **lives in the device's config slot, not in the firmware** (owner decision, 2026-10-07;
 docs/app-workflow.md §3.9).
@@ -487,12 +538,17 @@ When the port layer is built with `WASMICON_TRACE` enabled, it writes every host
 ```
 
 - A `list<u8>` argument is a hex dump; beyond 32 bytes, the first 16 bytes plus a CRC-32.
-- **The bytes received by the read calls (`i2c.read` / `i2c.write-read` / `spi.transfer` / `assets.blob.read` / `touch.panel.read`) are
+- **The bytes received by the read calls (`i2c.read` / `i2c.write-read` / `spi.transfer` / `assets.blob.read` / `touch.panel.read` / `uart.port.read`) are
   also written, in the result on success, as `len=<n> data=<same notation as arguments>`** (added 2026-10-05). Example:
   `< 0 [len=6 data=0x6421e074e970]`. This makes what the board read reproducible from the trace alone
-  (`wasmicon trace replay` extracts it in the `--i2c-replay` format). The value is decided by the external
+  (`wasmicon trace replay` extracts it in the `--i2c-replay` format, `--touch` and `--uart` in the
+  `--touch-script` and `--uart-replay` formats). The value is decided by the external
   device, so **if the sensor reading differs, a mismatch here** is correct.
-- Calls to the `time` interface are **not included** in the trace (they depend on real time).
+- Calls to the `time` interface are **not included** in the trace (they depend on real time). The `timeout-ms` of
+  `uart.port.read` is an argument and is traced: it is a constant of the guest, not a time reading. Whether a read
+  timed out is its result, so a board where bytes arrived late traces `< 4` where another succeeds; the UART
+  replay (`wasmicon trace replay --uart`, one line per read: the bytes, `timeout` or `io`) records outcomes, not
+  arrival times.
 - **`! dropped <n>`** (added 2026-12-01, owner approval; docs/decisions.md A-16) is not a trace line: a port
   writes it where it dropped `n` lines because its output had no room and nobody was reading (the RTT trace
   with no debugger attached, or one attached that did not read for a second). The lines counted are trace

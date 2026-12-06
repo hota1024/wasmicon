@@ -217,7 +217,7 @@ fn gpio_limits_are_what_the_ports_have() {
     assert_eq!(
         profile::ESP32S3.reserved,
         [
-            22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44
+            19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44
         ]
     );
     assert_eq!(bus_pins(&profile::ESP32S3), [8, 9, 11, 12, 13, 48]);
@@ -225,7 +225,7 @@ fn gpio_limits_are_what_the_ports_have() {
     assert_eq!(
         profile::ESP32S3_LCD2.reserved,
         [
-            0, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 43, 44
+            0, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 43, 44
         ]
     );
     assert_eq!(bus_pins(&profile::ESP32S3_LCD2), [8, 9, 38, 39, 40]);
@@ -316,6 +316,20 @@ fn rp2040_declares_i2c_and_spi_unimplemented() {
             "{} implements every interface",
             p.name
         );
+    }
+}
+
+#[test]
+fn the_guest_uart_is_on_only_where_a_port_receives() {
+    // A board port turns it on with its receive path (docs/TODO.md §4): the
+    // ESP32-S3, C5 and P4 firmwares (and their variants) through a UHCI DMA
+    // ring, the RP2350 through a DMA ring. The RP2040 stays without one until
+    // it is evaluated (docs/decisions.md A-19); there `open` is `unsupported`
+    // and `check --board` says so. The host mock is a loopback or replays a
+    // board's reads.
+    for p in profile::PROFILES {
+        let has = matches!(p.name, "host" | "rp2350") || p.name.starts_with("esp32");
+        assert_eq!(p.interfaces.uart, has, "{}", p.name);
     }
 }
 

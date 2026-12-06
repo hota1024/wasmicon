@@ -7,6 +7,8 @@
 //! not driven).
 //! Traces go to UART0 (GPIO11=TX, GPIO12=RX) at 921600 8N1 (`serial::UART_BAUD`). On the WIFI6-KIT
 //! UART0 is wired to the Type-C port labeled "UART" (CH343).
+//! The guest's UART (`uart.port` index 1) is UART1 on the two pins of the
+//! config slot, received through UHCI0 and GDMA channel 0 (`uart1`).
 //!
 //! Port in progress; status in docs/TODO.md §1.3.1.
 
@@ -17,6 +19,8 @@
 mod board;
 #[cfg(feature = "hw-probe")]
 mod probe;
+#[path = "../../esp-common/uart1.rs"]
+mod uart1;
 
 use core::mem::MaybeUninit;
 
@@ -338,6 +342,14 @@ fn paint_stack() {
     unsafe { wasmicon_port::stack::paint_unused(core::ptr::addr_of!(__stack_chk_guard)) };
 }
 
+/// The guest UART's receive ring (`uart1::Ring`, 5.6 KiB): in the RAM
+/// reclaimed from the bootloader (`dram2`) with `SCRATCH`, not next to the
+/// arena, where it would come out of the native stack (docs/decisions.md
+/// A-17). The GDMA reaches it (docs/verification-report.md §72). The region
+/// is not initialized; `uart1::Uart1::new` writes all of it.
+#[esp_hal::ram(reclaimed)]
+static mut UART_RING: core::mem::MaybeUninit<uart1::Ring> = core::mem::MaybeUninit::uninit();
+
 #[esp_hal::main]
 fn main() -> ! {
     #[cfg(feature = "stack-stats")]
@@ -414,7 +426,17 @@ fn main() -> ! {
     // nor a bus pin: the defaults (GPIO24/23/5 and GPIO27 for the RGB LED,
     // and GPIO8/9) or any pin the config slot may move a bus to
     // (`roles::Limits::with_buses` refuses reserved pins).
-    let board = unsafe { EspBoard::new(serial, storage, ASSETS_SLOT.offset) };
+    // UART1, UHCI0 and GDMA channel 0 are the guest UART's (`uart1`); nothing
+    // else here uses them. UART_RING is touched only here, once, so the
+    // reference is the only one.
+    let board = unsafe {
+        EspBoard::new(
+            serial,
+            storage,
+            ASSETS_SLOT.offset,
+            &mut *core::ptr::addr_of_mut!(UART_RING),
+        )
+    };
 
     let mut hal = Hal::new(board, cfg!(feature = "trace"));
     // Roles come only from the table in the config slot. The firmware has no
@@ -432,7 +454,12 @@ fn main() -> ! {
     #[cfg(feature = "hw-probe")]
     probe::run(hal.board_mut());
     // The display entry selects the display backend (docs/device-layer.md §5.2).
-    let mut hal = hal.with_roles(wiring.roles).with_display(wiring.display);
+    // The UART pins passed the same check as the roles (`roles::Limits::settle`);
+    // without them the guest's `uart.port.open(1, ...)` is `unsupported`.
+    let mut hal = hal
+        .with_roles(wiring.roles)
+        .with_display(wiring.display)
+        .with_uart(wiring.uart1);
     // Assets come only from the assets slot (docs/app-workflow.md §3.10). The
     // bodies stay in flash; the guest's reads go through `esp-storage` by range.
     let (storage, serial) = hal.board_mut().parts();

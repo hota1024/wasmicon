@@ -715,3 +715,70 @@ fn elf_and_uart_are_refused_where_they_mean_nothing() {
         "{e:#}"
     );
 }
+
+#[test]
+fn the_uart_note_names_the_version_the_uart_line_needs() {
+    let w = wasmicon_port::roles::Wiring {
+        uart1: Some(wasmicon_port::roles::UartPins { tx: 17, rx: 18 }),
+        ..wasmicon_port::roles::Wiring::EMPTY
+    };
+    let want = format!("`roles=v{}` or later", w.version());
+    assert!(deploy::UART_FIRMWARE_NOTE.contains(&want), "{want}");
+}
+
+/// `[board.<name>.uart.1]` reaches the config slot only for an app that
+/// imports `uart`. Any other app gets the table at the version its other
+/// entries need: the `@uart1=` line needs version 7, and a firmware that
+/// reads only up to version 6 would refuse the whole table, roles and all.
+/// (No board port has a guest UART yet, so the line itself is locked in by
+/// `manifest`'s tests.)
+#[test]
+fn deploy_writes_no_uart_line_for_an_app_without_uart() {
+    let dir = tmp("uart-line");
+    let app = dir.join("blink.wasm");
+    std::fs::write(&app, build("blink-rs")).expect("cannot write");
+    let toml = dir.join("wasmicon.toml");
+    std::fs::write(
+        &toml,
+        "version = 1\n[requirements]\npin-roles = [\"led\"]\n\
+         [board.esp32s3.roles]\nled = 2\n\
+         [board.esp32s3.uart.1]\ntx = 17\nrx = 18\n",
+    )
+    .expect("cannot write");
+    let manifest = manifest::load(&toml).unwrap_or_else(|e| panic!("{e:#}"));
+    let plan = prepared(&deploy::Options {
+        manifest: Some(manifest),
+        ..opts(app, Some("esp32s3"))
+    });
+    assert_eq!(plan.uart, None);
+    let slot = &plan.regions[1].bytes;
+    assert_eq!(u16::from_le_bytes([slot[4], slot[5]]), 1);
+    assert!(
+        !slot.windows(7).any(|w| w == b"@uart1="),
+        "no uart line in the slot"
+    );
+    let w = wasmicon_port::roles::parse(
+        slot,
+        &wasmicon_port::roles::Limits::of(&wasmicon_port::profile::ESP32S3),
+    )
+    .unwrap_or_else(|e| panic!("{}", e.reason()));
+    assert_eq!(w.uart1, None);
+    assert_eq!(w.roles.get(b"led"), Some(2));
+}
+
+/// An app that imports `uart` is not flashed where `open(1, ...)` would be
+/// `unsupported`: on a board with a guest UART but no
+/// `[board.<name>.uart.1]`, as here (no `wasmicon.toml` at all), or on a
+/// board port without one (tests/check.rs).
+#[test]
+fn a_uart_app_without_the_table_is_not_flashed() {
+    let dir = tmp("uart-no-table");
+    let app = dir.join("uart.wasm");
+    std::fs::write(&app, build("uart-loopback-rs")).expect("cannot write");
+    let msg = refused(&opts(app, Some("esp32s3")), "a refusal to flash");
+    // One failure: the ESP32-S3 has no uart table, said once.
+    assert!(
+        msg.contains("check failed (1 failures on esp32s3)"),
+        "{msg}"
+    );
+}

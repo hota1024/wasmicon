@@ -467,6 +467,10 @@ comes back, expect "blink does not light" as the first outcome.
     `esp_storage::ll::spiflash_read` (docs/decisions.md A-17). The measured peak is
     6,560 B with the UART0 trace and 9,968 B with `trace-rtt` (docs/verification-report.md
     §62); `stack-stats` and `verify/stack-peak.sh` measure it again after a change
+  - **The validation scratch moved to `dram2`** (2026-12-02, with the guest UART): the
+    receive path's esp-hal code and statics took 316 B of main RAM and left 16,928 B, under
+    the 17,000 B floor, so `SCRATCH` (8 KiB) went to `.dram2_uninit` as on the ESP32-C5
+    (docs/decisions.md A-17). The default build's stack is 25,120 B (17,244 B before)
 
 ---
 
@@ -798,6 +802,69 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
   (docs/abi-spec.md §8). Opening the UART that carries the console returns `busy`. The
   `len-out` of docs/abi-spec.md §4.4 already covers a variable-length receive. An ABI
   change; the debug console stays `log`, owned by the host
+  - Proposal written after docs/decisions.md A-16 (2026-12-02): docs/guest-uart-proposal.md.
+    **Approved 2026-12-02 as recommended (docs/decisions.md A-19)**; stage 0 done
+    (docs/verification-report.md §72). Implementation follows docs/guest-uart-proposal.md §7
+  - [x] **Stages 1 and 2** (2026-12-02, branch `feat/guest-uart`): `wit/uart.wit` and the
+    bindings, docs/abi-spec.md §5.3 / §7 / §8 / §9, the dispatch in `ports/common` with
+    `Board::uart_*` methods whose defaults are `unsupported` (every board port builds
+    unchanged and returns `unsupported`), the host mock (loopback, `run --uart-replay`),
+    `trace replay --uart`, `[board.<name>.uart.1]` and the `@uart1=` line in config slot
+    format version 7, `check --board` refusing an app without the table, GPIO19 / 20
+    reserved on the ESP32-S3, and `apps/uart-loopback-rs` with its host trace test. Not
+    verified on hardware
+  - [ ] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
+    §5.7). Implemented 2026-12-02 (`ports/esp-common/uart1.rs`:
+    UART1 through UHCI0 and GDMA channel 0 into a ring of 130 descriptors of 32 bytes (33 of
+    128 until the review of PR #37, which also lowered the UHCI idle threshold to about 2 ms so
+    that a short reply is readable within 20 ms at 1200 baud; docs/abi-spec.md §7), in
+    `dram2` on the S3 and C5 and in `.bss` on the P4; loss on an RX FIFO overflow, a parity or
+    framing error, the DMA out of descriptors, and on the P4 the stall watchdog of
+    `uart_rx::StallWatch`), `Interfaces::uart` on in every ESP profile; the identity line
+    still fits `identity::LINE_LEN` (276 B for `esp32p4-psram`). The loopback trace matches the
+    host's on the S3, C5 and P4 at 9600 to 1000000 baud with probe-rs polling RTT
+    (docs/verification-report.md §73). Left: the probe-stop run (a) with UART0, and the external sender of docs/guest-uart-proposal.md §7, which is also
+    the only way to provoke the P4 ring stall the watchdog handles. After the 32-byte descriptors
+    and the shorter idle threshold, the loopback app matches again and a short reply is readable
+    within the bound at 1200, 9600 and 115200 baud on the S3, C5 and P4
+    (docs/verification-report.md §76, where a 213 ms read on the S3 turned out to be the probe's
+    attach stop); left there: why the C5 and P4 hand a single byte over at once at 1200 baud.
+    An attach mid-transfer kept every verdict of the loopback app on the three boards (§76).
+    The external stream (docs/verification-report.md §77) found that esp-hal 1.2.2's `peek`
+    ignores the read offset in the ring's last descriptor. The port now consumes whole
+    descriptors into a stage, and the loopback app reads across the ring's end. Left from §77:
+    - on the P4, the descriptor race behind the stall watchdog. §77 showed it happens (a build that
+      widens the window stalls about 90 times a minute) and that the default builds hardly hit it
+      (no stall in ten 60 s runs). esp-hal's main branch has the same `consume`. Writing the edited
+      fields uncached ended the stalls but read stale bytes early in some runs, so a fix needs
+      more work (descriptors on their own cache lines, or in uncached memory)
+    - the S3 and C5 with an external sender (the RP2350 read the Debug Probe's 86.5 KB/s with no
+      break, through core halts too, §77)
+    - moving to an esp-hal release with the `peek` fix, which would let the stage go.
+    The 9-10 KB/s under probe polling was the trace waiting for RTT room, not the DMA (§77 result
+    5). The stall is false sharing of descriptors (confirmed in §77, first seen in §72). esp-hal's
+    `DmaRxStreamBufView::consume` invalidates the whole descriptor array, edits the descriptor it
+    returns to the DMA and writes the whole array back. Descriptors are 12 bytes, so five share a
+    64-byte cache line; a descriptor the DMA closes between that invalidate and write-back (a
+    probe halt there stretches the window) gets its owner bit and length overwritten with the
+    stale "DMA owns it" copy, so its bytes never become visible and the ring stalls. Fits that
+    only the P4 (cached internal RAM) stalls and only under probe polling. Test: count stalls with
+    a continuous stream at 921600 under polling, as in §72, then again with the write-back
+    limited to the edited descriptor's line or with one descriptor per cache line. The 32-byte
+    descriptors close four times as often as the 128-byte ones did, so if the hypothesis holds
+    the stall rate may rise; the ring layout stays as it is until this is measured. Known limit
+    of the P4 watchdog: a stalled descriptor that is the last of a burst stays hidden, without
+    `io`, until more bytes arrive, if a descriptor before it became visible at the same poll
+  - [ ] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`
+    - Implemented 2026-12-02 (`ports/rp2350/src/uart.rs`): UART1, DMA
+      channel 11 into a 4 KiB ring in TRANS_COUNT mode `TRIGGER_SELF`, line errors from
+      `UARTRIS`. The loopback trace with a GP8-GP9 jumper matches the host's at 9600 to
+      1000000 baud, so UART1's RX DREQ paces the ring byte by byte
+      (docs/verification-report.md §74), and the DMA keeps writing the ring while the core
+      is halted, every byte kept up to 4,096 and `io` once beyond (§75). Left: a continuous
+      external stream through halts and guest reads (docs/guest-uart-proposal.md §7): done in §77, no break
+  - [x] **UART pins on the ESP32-P4 (M5Stack Tab5)** (2026-12-02): GPIO6 / GPIO7, M5-Bus pins
+    16 / 15 (`PC_TX` / `PC_RX`), in `apps/uart-loopback-rs/wasmicon.toml` (docs/abi-spec.md §8)
 
 ---
 
@@ -1128,10 +1195,13 @@ change.**
         `wasmicon id` line says which path a firmware's trace takes; marking it would
         change the build ID format (docs/decisions.md A-15), an owner question.
         Before UART goes to the guest:
-        reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3), and a receive path that
+        reserving the USB pins (GPIO19 / GPIO20 on the ESP32-S3; done 2026-12-02: a config
+        slot an older CLI wrote with either pin is now refused whole at boot and must be
+        redeployed without them, docs/app-workflow.md §3.9), and a receive path that
         survives the probe's stops: probe-rs stops the S3's core about 12 times a second
         for up to 1.9 ms and the P4's for 6-9 ms, the C5's not at all, and attaching stops
-        every chip once for 15-210 ms (docs/verification-report.md §66)
+        every chip once for 15-210 ms (docs/verification-report.md §66). The receive paths
+        exist (§4, stages 3 and 4); the probe-stop runs on hardware are still to do
 
 ### Implementation (stages: docs/app-workflow.md §5)
 
