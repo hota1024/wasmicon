@@ -48,6 +48,15 @@ impl Variant {
         },
     ];
 
+    /// The variant `fw install` takes when none is named: no trace, which
+    /// runs faster (docs/decisions.md A-20), with the JIT for a project
+    /// that asks for it (`[runtime] jit`, docs/TODO.md §8-11). The same as
+    /// a port built with its default features.
+    #[must_use]
+    pub fn default_for(jit: bool) -> Variant {
+        Variant { trace: false, jit }
+    }
+
     /// `trace`, `trace+jit`, `notrace` or `notrace+jit`: the form in build
     /// IDs and in the firmware's `WASMICON_ID`.
     #[must_use]
@@ -97,6 +106,100 @@ pub fn port_of(p: &Profile) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// The command that builds `board`'s firmware with the port features
+/// `features`, from the repository root, to print (`cargo_argv`).
+#[must_use]
+pub fn build_command(board: &Profile, features: &[&str]) -> String {
+    let (cmd, args) = cargo_argv(board, features, false);
+    if cmd == "sh" {
+        format!("sh {}", args.join(" "))
+    } else {
+        format!("cd ports/{} && cargo {}", port_of(board).0, args.join(" "))
+    }
+}
+
+/// `build_command` for variant `v`.
+#[must_use]
+pub fn variant_build_command(board: &Profile, v: Variant) -> String {
+    build_command(board, &v.features())
+}
+
+/// Whether `board` is flashed with espflash: an ESP32 board, whose `trace`
+/// build sends the trace over RTT and `trace-uart` on UART0
+/// (docs/decisions.md A-16).
+fn is_esp(board: &Profile) -> bool {
+    matches!(
+        board.slot.map(|s| s.flasher),
+        Some(Flasher::Espflash { .. })
+    )
+}
+
+/// The command that builds `board`'s firmware with the trace, and the JIT
+/// tier with `jit`. For a capture of UART0 (`uart`) an ESP32 board needs
+/// `trace-uart`: its `trace` alone sends the trace over RTT.
+#[must_use]
+pub fn trace_build_command(board: &Profile, jit: bool, uart: bool) -> String {
+    let mut features = Variant { trace: true, jit }.features();
+    if uart && is_esp(board) {
+        features[0] = "trace-uart";
+    }
+    build_command(board, &features)
+}
+
+/// `name` when it is a release installed on this machine (`fw install`).
+/// A build name without `+local.` is a release or a build by hand, which
+/// carries the port's package version, and only the store tells them
+/// apart: `fw flash` flashes only an installed build.
+#[must_use]
+pub fn installed_release(name: &str) -> Option<&str> {
+    if name.contains('+') || store::check_version(name).is_err() {
+        return None;
+    }
+    store::manifest(name).ok().flatten().map(|_| name)
+}
+
+/// What to do about a firmware that sends no trace, for a command that
+/// needs one (`deploy --monitor`, `monitor`). The default build has none
+/// (docs/decisions.md A-20).
+///
+/// - `release`: the release the board runs (`installed_release`). Then its
+///   `trace` variant comes first; without one, a build of the port does.
+/// - `jit`: the JIT tier the firmware had or the app asks for, so the fix
+///   does not fail next on "the app asks for the JIT".
+/// - `uart`: the capture reads UART0. An ESP32 board then needs a
+///   `trace-uart` build, which no release ships, or the RTT capture.
+#[must_use]
+pub fn trace_fix(board: &Profile, release: Option<&str>, jit: bool, uart: bool) -> String {
+    let n = Variant { trace: true, jit }.name();
+    let b = board.name;
+    let install = |version: &str| {
+        format!(
+            "`wasmicon fw install {version} --board {b} --variant {n}`,\n  \
+             then `wasmicon fw flash {version}/{b}/{n}`"
+        )
+    };
+    let cmd = trace_build_command(board, jit, uart);
+    if uart && is_esp(board) {
+        return format!(
+            "build the port with `trace-uart`, which traces on UART0:\n  `{cmd}`;\n  \
+             or read the trace over RTT (`wasmicon monitor --board {b}`, or deploy --monitor\n  \
+             without --uart) from a trace build: {}",
+            install(release.unwrap_or("<version>"))
+        );
+    }
+    match release {
+        Some(r) => format!(
+            "install and flash its trace build: {};\n  or build the port with `trace`: `{cmd}`",
+            install(r)
+        ),
+        None => format!(
+            "build the port with `trace`: `{cmd}`;\n  \
+             or install and flash a release's trace build: {}",
+            install("<version>")
+        ),
+    }
+}
+
 /// The profiles that have a firmware (every one but the host mock).
 pub fn firmware_profiles() -> impl Iterator<Item = &'static Profile> {
     profile::PROFILES
@@ -123,18 +226,26 @@ pub fn file_name(version: &str, p: &Profile, v: Variant) -> String {
 }
 
 /// The cargo invocation that builds `p` in variant `v` from the source tree
-/// `source`, as an argv (the ESP32-S3 goes through its wrapper,
-/// docs/decisions.md P-10).
+/// `source`, as an argv (`cargo_argv`, without the port's default
+/// features).
 #[must_use]
 pub fn build_argv(p: &Profile, v: Variant) -> (String, Vec<String>) {
+    cargo_argv(p, &v.features(), true)
+}
+
+/// The cargo invocation that builds `p` with the port features `features`,
+/// as an argv: `cargo` in the port's directory, or the ESP32-S3's wrapper
+/// from the repository root (docs/decisions.md P-10). A profile that is a
+/// firmware variant adds the port's feature for it after them
+/// (`esp32s3-psram` is `ports/esp32s3` with `psram`).
+fn cargo_argv(p: &Profile, features: &[&str], no_default: bool) -> (String, Vec<String>) {
     let (dir, feature) = port_of(p);
-    let mut features: Vec<&str> = v.features();
+    let mut features: Vec<&str> = features.to_vec();
     features.extend(feature);
-    let mut args = vec![
-        "build".to_string(),
-        "--release".to_string(),
-        "--no-default-features".to_string(),
-    ];
+    let mut args = vec!["build".to_string(), "--release".to_string()];
+    if no_default {
+        args.push("--no-default-features".to_string());
+    }
     if !features.is_empty() {
         args.push("--features".to_string());
         args.push(features.join(","));
@@ -396,11 +507,14 @@ pub struct Installed {
 /// When `id` is not a build ID, the build is not installed, or its file
 /// differs from the manifest.
 pub fn installed_build(id: &str) -> Result<Installed> {
-    let (version, p, _) = parse_id(id)?;
+    let (version, p, variant) = parse_id(id)?;
+    // `--variant` always: without it `fw install` takes the default
+    // variant, which may not be this one.
     let not_installed = || {
         format!(
-            "{id} is not installed; run `wasmicon fw install {version} --board {}`",
-            p.name
+            "`{id}` is not installed; run `wasmicon fw install {version} --board {} --variant {}`",
+            p.name,
+            variant.name()
         )
     };
     let m = store::manifest(&version)?.with_context(not_installed)?;

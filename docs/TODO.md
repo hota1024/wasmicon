@@ -2287,6 +2287,35 @@ this manager (the owner, 2026-11-30; §4).
           `picotool info` reads them from the rp2040 and rp2350 ELFs, and they sit in
           the app descriptor of the esp32s3 and esp32c5 images. Not run on a board
           (the rp2040 `.boot_info` section is new there)
+    - [x] **The default variant is `notrace`** (the owner, 2026-12-04: Wasmicon puts
+          speed first; docs/decisions.md A-20). Every port's `default = []`; `fw install`
+          without `--variant` takes `notrace` (`notrace+jit` with `[runtime] jit`) and
+          names `--variant trace`; `deploy --monitor` and `monitor --board` refuse a
+          `notrace` build ID and an `--elf` without `_SEGGER_RTT` before flashing, and
+          stop at a `trace=off` identity line, each naming `fw install --variant trace` /
+          `fw flash` or `--features trace`. CI lints and builds the default and
+          `--features trace` on every port job, and lints `trace,jit` (the P4 also
+          `trace,psram`), which the flip had left unchecked. The default build's native stack: S3
+          25,120 -> 25,144 B, C5 19,676 -> 19,680 B (the RTT buffers were in `dram2`),
+          above the 17,000 B floor. Tested with the CLI's tests only; **not run on a
+          board**
+    - [ ] Hardware: on each board, `deploy --monitor` against a `notrace` firmware (the
+          refusal before flashing on an ESP board, the stop at the identity line on a
+          Pico), and `deploy` without `--monitor` plus `monitor --console` showing the
+          guest `log` on a `notrace` build
+    - [x] Hardware: `deploy --monitor --elf <trace ELF>` and `monitor --board <esp> --elf`
+          on an ESP board that runs a `notrace` build: the build ID is now read with
+          `--elf` too (`espflash read-flash --after no-reset`), so this is refused before
+          flashing and the board is reset. Done on the ESP32-P4, with a trace build
+          still captured (docs/verification-report.md §78)
+    - [ ] `deploy --monitor` on a Pico, and on an ESP board with `--uart`, reads no build
+          ID before writing: a `notrace` firmware is found only at its `trace=off`
+          identity line, after the app is written and the board reset. `fw::current::read`
+          could read it first (`picotool info -f`, `espflash read-flash`), but on the Pico
+          that reboots the old firmware into its app around the UART0 port `deploy` opens
+          before flashing; on an ESP board read through a USB-serial bridge it is a new
+          `espflash read-flash` that has not been run there. Needs a board to settle the
+          ordering; overlaps stage (4) below
 - [ ] (4) `check` / `deploy` read the axes and `Config` from the manifest (docs/firmware-manager.md
       §7); the `[firmware]` pin (§8-2, §8-5); the warning on flashing an older build over a
       newer config slot; `deploy` stops before writing a `[runtime] jit` app to a build

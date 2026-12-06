@@ -155,8 +155,9 @@ app=apps/target/wasm32-unknown-unknown/release/lcd_demo_rs.wasm
 ### Raspberry Pi Pico 2 (W)
 
 ```bash
-# 1. Build the firmware (it does not depend on apps/)
-(cd ports/rp2350 && cargo build --release)
+# 1. Build the firmware with the trace (it does not depend on apps/). The
+#    default build has none (docs/decisions.md A-20)
+(cd ports/rp2350 && cargo build --release --features trace)
 
 # 2. Hold BOOTSEL while plugging in USB, then flash the firmware.
 #    Without -x the board stays in BOOTSEL, so step 3 can flash right after
@@ -174,8 +175,9 @@ unchanged, only the slot needs reflashing (step 3 only).
 ### Freenove ESP32-S3-WROOM board
 
 ```bash
-# 1. Build and flash the firmware (build.sh sources ~/export-esp.sh)
-sh ports/esp32s3/build.sh build --release
+# 1. Build and flash the firmware with the trace (build.sh sources
+#    ~/export-esp.sh). The default build has none (docs/decisions.md A-20)
+sh ports/esp32s3/build.sh build --release --features trace
 espflash flash --non-interactive \
   ports/esp32s3/target/xtensa-esp32s3-none-elf/release/wasmicon-esp32s3
 
@@ -188,7 +190,9 @@ $w deploy "$app" --board esp32s3 --monitor -o esp32s3.log \
 Connect the `USB-OTG` port of the Freenove board. The capture needs
 `probe-rs` (`wasmicon doctor` lists it). With a release firmware flashed by
 `wasmicon fw flash`, leave out `--elf`: the CLI reads the build on the board
-and takes its installed ELF. If several boards are connected, pass `--port`
+and takes its installed ELF. That firmware must be the `trace` variant
+(`wasmicon fw install <version> --board esp32s3 --variant trace`); the default
+`notrace` one is refused before anything is flashed. If several boards are connected, pass `--port`
 with the `USB-OTG` port; the CLI refuses a USB-serial bridge port for the RTT
 capture.
 
@@ -209,18 +213,18 @@ in, `grep` treats the file as binary and returns a single line.
 
 ### Faster without tracing
 
-The default `trace` feature writes every host call out: to UART0 on the Pico,
-over RTT on the ESP32-S3. This demo makes about 7,200 host calls; at the
-earlier 115200 baud of UART0 it took about a minute to finish drawing (you can
-watch the screen fill from the top). UART0 runs at 921600 since 2026-11-23,
-about eight times faster to print.
+The `trace` feature writes every host call out: to UART0 on the Pico, over RTT
+on the ESP32-S3. This demo makes about 7,200 host calls; at the earlier 115200
+baud of UART0 it took about a minute to finish drawing (you can watch the
+screen fill from the top). UART0 runs at 921600 since 2026-11-23, about eight
+times faster to print.
 
-To just see the picture, build the firmware without it (the app need not be
-reflashed):
+To just see the picture, build the firmware without it, the default build (the
+app need not be reflashed), or flash the release's `notrace` variant:
 
 ```bash
-(cd ports/rp2350 && cargo build --release --no-default-features)
-sh ports/esp32s3/build.sh build --release --no-default-features
+(cd ports/rp2350 && cargo build --release)
+sh ports/esp32s3/build.sh build --release
 ```
 
 For the first bring-up, though, keep tracing on. When SPI is not working, the
