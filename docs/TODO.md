@@ -2227,7 +2227,8 @@ Proposed on 2026-10-29 from a discussion with the owner: a firmware manager in t
 the style of `mise` / `nvm`, common firmware on GitHub Releases, firmware with chosen
 backends built locally and managed the same way, and a build pin per project. **The owner
 adopted it on 2026-11-30 and decided §8-1 ... §8-11 as recommended** (docs/decisions.md
-A-15). Nothing is implemented yet. Brought up to date with main on 2026-11-30: the JIT tier made
+A-15). Stages (1), (3) and (4) are mostly implemented and stage (5) is not; no release has
+been published yet (see Implementation below). Brought up to date with main on 2026-11-30: the JIT tier made
 `jit` a second variant feature (§8-11), and getting a JIT firmware from the CLI waits for
 this manager (the owner, 2026-11-30; §4).
 
@@ -2296,7 +2297,7 @@ this manager (the owner, 2026-11-30; §4).
       `0.1.0+dev` would close that, but the RTT capture relies on the shared name to find
       the installed release's ELF for a hand build (`monitor::board_elf`), which would
       then need `--elf`. Left as it is until the owner decides
-### Implementation (no stage has started)
+### Implementation
 
 - [x] (1) Checks that need no decision (2026-11-30): a firmware that reaches the app slot
       fails the link of rp2040 and rp2350 (`ASSERT` in `memory.x`) and is not flashed by
