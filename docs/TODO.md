@@ -638,6 +638,12 @@ Written down for when a fix becomes necessary.
   (the send procedure in apps/README.md §2 itself does not change)
 - **The text format of Wasm is not read**. The 538 `(module quote ...)` cases in the spec tests are skipped for this reason (the runner prints the breakdown of the 548 skips at run time)
 - **No linking of multiple modules**. `linking.wast` / `imports.wast` and the like are out of scope
+- **An ESP32-S3 config slot that names GPIO19/20 is refused whole by the current firmware.** The S3
+  reserves its USB-Serial-JTAG pads since docs/abi-spec.md §8 lists them; the config slot format stays
+  version 6. A table an older CLI wrote with a role, bus pin, display or touch pin on 19 or 20 fails
+  `roles::parse_body` at boot, and `Limits::settle` falls back to `Wiring::EMPTY` (no roles, default bus
+  pins). Such a board needs its app deployed again with the new CLI, which refuses those pins. No users
+  have such a table today
 - **`panic` reasons cannot reach the serial port on hardware**. The board owns the serial port and the panic handler cannot reach it. Runtime failures are caught and printed by `main`, so only bugs in the port itself end up here
 
 ---
