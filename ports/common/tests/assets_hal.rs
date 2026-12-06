@@ -90,7 +90,7 @@ impl Board for MemoryBoard {
 
     fn sleep_us(&mut self, _us: u32) {}
 
-    fn log(&mut self, _level: generated::log::Level, _message: &[u8]) {}
+    fn console_write(&mut self, _data: &[u8]) {}
 
     fn trace(&mut self, line: &[u8]) {
         self.trace.push(String::from_utf8_lossy(line).into_owned());

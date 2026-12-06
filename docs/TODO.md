@@ -611,7 +611,10 @@ These came up when the u16 wrap-around in `apps/sensor-display-*` was fixed. **N
         for lack of std)
       - **`clashing_extern_declarations` must be fixed first** (item below). The `guest` job
         stops on `-D warnings`
-- [ ] **Fix the `clashing_extern_declarations` warnings from the generated `bindings/rust`?**
+- [x] **Fix the `clashing_extern_declarations` warnings from the generated `bindings/rust`?**
+      Done 2026-12-06: on a host target every import gets a symbol of its own
+      (`wasmicon_<iface>_<fn>`, `tools/wasmicon-gen/src/emit.rs`), needed anyway once
+      `console.write` / `read` would have been libc's `write` / `read`
       `i2c` and `spi` declare `[static]bus.open` / `[method]bus.write` with different
       signatures and tell them apart through `#[link(wasm_import_module = ...)]`. The lint
       looks at the attribute on wasm32 but **not on host targets**, so building the guest
@@ -913,7 +916,7 @@ This does not push §1 aside. **Stage 0 shortens the SHT40 work in §1.3** (capt
 cross-check move into the CLI). **The Phase 4 / 5 / 6 completion criteria in §1.3 do not
 change.**
 
-### Open questions (owner decisions; the text cites them as §5-1 ... §5-11)
+### Open questions (owner decisions; the text cites them as §5-1 ... §5-12)
 
 - [ ] **§5-1 Settle the behavior after a trap as "stay halted, but accept the next app"?**
       Today it is "log and halt, no restart" (docs/decisions.md A-04), and `main` enters
@@ -1230,6 +1233,15 @@ change.**
         for up to 1.9 ms and the P4's for 6-9 ms, the C5's not at all, and attaching stops
         every chip once for 15-210 ms (docs/verification-report.md §66). The receive paths
         exist (§4, stages 3 and 4); the probe-stop runs on hardware are still to do
+- [x] **§5-12 Replace `wasmicon:hal/log` with `wasmicon:hal/console`?** (raised 2026-12-06).
+      The owner is considering: remove `log` from the HAL, give the guest a byte stream in both
+      directions over the board's USB CDC port, and rebuild `log` as a library in the
+      bindings. The name `console` was chosen 2026-12-06. The proposal, with eight questions
+      and a recommendation for each: docs/console-proposal.md §8. Implemented the same day on
+      every recommendation (docs/decisions.md A-21), and checked on the ESP32-S3, C5, P4 and
+      the Pico 2 W (stages 0 and 5 of docs/console-proposal.md §9; docs/verification-report.md
+      §81). -> **Yes, every recommendation of docs/console-proposal.md §8** (owner decision,
+      2026-12-07; docs/decisions.md A-21)
 
 ### Implementation (stages: docs/app-workflow.md §5)
 
@@ -1644,7 +1656,8 @@ change.**
         while DTR is up (bytes the console takes before a host opens the port are lost, and
         a line could end in the middle). The boot lines wait in the queue and arrive when a
         host opens the port. A line that does not fit is dropped whole and counted, and the
-        count goes out as `wasmicon: usb console dropped N lines` once there is room. The
+        count goes out as `wasmicon: usb console dropped N lines` (`N writes` since the guest
+        writes bytes, docs/decisions.md A-21) once there is room. The
         last 256 bytes are for firmware lines only, so a trap reason fits after a guest
         filled the queue with `log`. UART0 has every line.
         The queue is the only buffer (review of 2026-11-23): `usbd-serial`'s `SerialPort`
@@ -1847,7 +1860,10 @@ change.**
         lost 99 bytes in the middle at 921600 (one of seven on 2026-12-01; the firmware's
         UART0 writes wait, so the loss is on the CP2102N or host side); not seen again.
         **Not done**: the RP2040
-- [ ] **Show the `log` level** (owner decision, 2026-10-29). Every `Board::log` and the host
+- [x] **Show the `log` level** (owner decision, 2026-10-29). Done 2026-12-06 another way:
+      `log` became a library over `console.write` that writes `[<level>] <message>`
+      (docs/decisions.md A-21), the same on every board and the host. What follows is the
+      plan of the time. Every `Board::log` and the host
       port drop the `level` argument. Print it after the prefix, as in `[wasm] W: ...`, in all
       six ports. Filtering by level comes later, if at all
       - The `[wasm]` prefix stays: `wasmicon trace` and `verify/diff-traces.sh` drop the
@@ -1856,7 +1872,7 @@ change.**
         `[wasm] blink start` as lines to drop; they keep passing, but update them so they
         show the new form
       - Not an ABI change: `wit/log.wit` leaves the output to the host
-- [ ] **A line end in a guest `log` message** (§5-11; found in the review of the
+- [x] **A line end in a guest `log` message** (§5-11; found in the review of the
       `write_line` change, 2026-11-23). `Board::log` passes the guest's bytes as they are,
       so `log("a\r\n> ...")` prints a second line that starts with `>`: a false trace line
       for `verify/diff-traces.sh` and `wasmicon trace diff`, and one `write_line` that
@@ -1866,6 +1882,9 @@ change.**
         line as the trace does, which changes the firmware's output, or keep the bytes
       - Once settled, add the check: a test or `debug_assert` that no part holds a line
         end
+      - Moot since 2026-12-06 (docs/decisions.md A-21): the console carries the guest's bytes
+        as written, and they stay off every stream that carries a trace, so a `>` at the
+        start of a guest line can no longer pass for a trace line
 - [ ] **One place for the line formats** (found in the same review). `Board::log` (the
       `[wasm] ` prefix) and `Board::trace` are the same in the five `board.rs`, the trap
       reason line in the five `main.rs`, and the ESP ports' `impl Serial` (write, then one

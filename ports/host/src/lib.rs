@@ -27,6 +27,9 @@ pub struct Outcome {
     pub frame: Option<hal::Frame>,
     /// GPIO and SPI output of the run, with `Options::bus_log`.
     pub bus_log: Vec<hal::BusEvent>,
+    /// Every byte the guest wrote to the console, with `ConsoleEcho::Quiet`
+    /// (the default); empty when it went to stdout or stderr.
+    pub console: Vec<u8>,
 }
 
 /// The most of each stack-like `Config` limit a module or run needed. Fields
@@ -170,6 +173,21 @@ pub fn parse_uart_replay(text: &str) -> Result<Vec<hal::UartReply>, (usize, &'st
     Ok(out)
 }
 
+/// Parses a console replay (`wasmicon trace replay --console`): the format
+/// of `parse_uart_replay` without `io`, which the console never reports.
+///
+/// # Errors
+/// The line number (from 1) and the reason, for the first line that does not parse.
+pub fn parse_console_replay(text: &str) -> Result<Vec<hal::UartReply>, (usize, &'static str)> {
+    let replies = parse_uart_replay(text)?;
+    if let Some(i) = replies.iter().position(|r| matches!(r, hal::UartReply::Io)) {
+        // `entries` skips comments and empty lines, so find the line again.
+        let n = entries(text).nth(i).map_or(i + 1, |(n, _)| n);
+        return Err((n, "not hex bytes or `timeout`"));
+    }
+    Ok(replies)
+}
+
 /// Parses a touch script (docs/device-layer.md §11.4).
 ///
 /// One line per `touch.panel.read`: `-` for no touch, or up to
@@ -302,6 +320,10 @@ pub struct Options {
     /// What `uart.port` index 1 answers its reads with, one reply per read
     /// (`parse_uart_replay`). `None` makes it a loopback of its own writes.
     pub uart_replay: Option<Vec<hal::UartReply>>,
+    /// Where `console.write` bytes go besides `Outcome::console`.
+    pub console_echo: hal::ConsoleEcho,
+    /// What `console.read` reads.
+    pub console_input: hal::ConsoleInput,
 }
 
 /// Runs with explicit recorded I2C responses.
@@ -325,6 +347,8 @@ pub fn run_wasm_with(wasm: &[u8], trace: bool, i2c_replay: Vec<Vec<u8>>) -> Resu
             touch_script: Vec::new(),
             jit: false,
             uart_replay: None,
+            console_echo: hal::ConsoleEcho::Quiet,
+            console_input: hal::ConsoleInput::Nothing,
         },
     )
 }
@@ -398,6 +422,8 @@ pub fn run_wasm_capture(wasm: &[u8], opts: Options) -> (Outcome, Result<(), Erro
             .with_touch_script(touch_script)
             .with_bus_log(opts.bus_log)
             .with_uart_replay(opts.uart_replay)
+            .with_console_echo(opts.console_echo)
+            .with_console_input(opts.console_input)
             .with_assets(image),
         trace,
     )
@@ -473,6 +499,7 @@ pub fn run_wasm_capture(wasm: &[u8], opts: Options) -> (Outcome, Result<(), Erro
         usage,
         frame: hal.board_mut().frame().cloned(),
         bus_log: hal.board_mut().bus_log().to_vec(),
+        console: hal.board_mut().console_output().to_vec(),
     };
     (outcome, result)
 }

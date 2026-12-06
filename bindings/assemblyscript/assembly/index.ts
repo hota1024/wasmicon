@@ -12,7 +12,6 @@ import {
   GpioLevel,
   GpioPinMode,
   I2cSpeed,
-  LogLevel,
   SpiMode,
   UartParity,
   UartStopBits,
@@ -41,7 +40,8 @@ import {
   i2c_bus_read,
   i2c_bus_write,
   i2c_bus_write_read,
-  log_log,
+  console_read,
+  console_write,
   spi_bus_drop,
   spi_bus_open,
   spi_bus_transfer,
@@ -65,7 +65,6 @@ export {
   GpioLevel as Level,
   GpioPinMode as PinMode,
   I2cSpeed as Speed,
-  LogLevel,
   SpiMode,
   UartParity as Parity,
   UartStopBits as StopBits,
@@ -243,17 +242,81 @@ export namespace time {
   }
 }
 
-/// Debug output. AssemblyScript strings are UTF-16, so they are re-encoded as UTF-8.
+/// The board's console: bytes to and from the developer's PC (wit/console.wit).
+export namespace console {
+  /// The most bytes one read takes.
+  export const MAX_READ: u32 = 32;
+
+  /// Sends `data` to the PC as it is. Never waits, and never fails.
+  export function write(data: Uint8Array): void {
+    console_write(data.dataStart, data.length as u32);
+  }
+
+  /// Sends a string, encoded as UTF-8.
+  export function writeString(text: string): void {
+    const bytes = String.UTF8.encode(text);
+    console_write(changetype<usize>(bytes), bytes.byteLength);
+  }
+
+  /// Reads exactly `buf.length` bytes (1 to MAX_READ), waiting at most `timeoutMs`.
+  /// Returns the status (0 = success, ErrorCode.Timeout + 1 when too few arrived).
+  export function read(buf: Uint8Array, timeoutMs: u32): u32 {
+    const cap = buf.length as u32;
+    return console_read(cap, timeoutMs, buf.dataStart, cap, out32.dataStart);
+  }
+}
+
+/// How important a log message is.
+export enum LogLevel {
+  Error,
+  Warn,
+  Info,
+  Debug,
+}
+
+/// Log lines on the console: `[<level>] <message>` and a line end
+/// (docs/console-proposal.md §6). As in the Rust binding, a line of up to LINE_MAX bytes
+/// goes out in one write and a longer one in three, so an app traces the same in every
+/// language.
 export namespace log {
+  /// The longest line written in one piece, line end included.
+  export const LINE_MAX: i32 = 256;
+
+  function prefix(level: LogLevel): string {
+    switch (level) {
+      case LogLevel.Error:
+        return "[error] ";
+      case LogLevel.Warn:
+        return "[warn] ";
+      case LogLevel.Info:
+        return "[info] ";
+      default:
+        return "[debug] ";
+    }
+  }
+
   export function write(level: LogLevel, message: string): void {
-    const bytes = String.UTF8.encode(message);
-    log_log(level as u32, changetype<usize>(bytes), bytes.byteLength);
+    const head = prefix(level);
+    const body = String.UTF8.encode(message);
+    if (head.length + body.byteLength + 2 > LINE_MAX) {
+      console.writeString(head);
+      console_write(changetype<usize>(body), body.byteLength);
+      console.writeString("\r\n");
+      return;
+    }
+    console.writeString(head + message + "\r\n");
+  }
+  export function error(message: string): void {
+    write(LogLevel.Error, message);
+  }
+  export function warn(message: string): void {
+    write(LogLevel.Warn, message);
   }
   export function info(message: string): void {
     write(LogLevel.Info, message);
   }
-  export function error(message: string): void {
-    write(LogLevel.Error, message);
+  export function debug(message: string): void {
+    write(LogLevel.Debug, message);
   }
 }
 

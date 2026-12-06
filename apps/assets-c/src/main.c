@@ -39,7 +39,7 @@ WASMICON_EXPORT("run") void run(void) {
     }
     // Exactly the bytes read, so no terminator is needed (and assets-rs logs
     // the same bytes).
-    wasmicon_log_log((uint32_t)WASMICON_LOG_LEVEL_INFO, (const char *)text, len);
+    wasmicon_log_write_bytes(WASMICON_LOG_LEVEL_INFO, text, len);
     // Released here, so pattern.bin gets the same handle.
     wasmicon_assets_blob_drop(hello);
 

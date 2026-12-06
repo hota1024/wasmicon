@@ -77,6 +77,13 @@ fn main() -> ExitCode {
             touch_script: Vec::new(),
             jit: false,
             uart_replay: None,
+            // Stdout carries the trace with --trace (docs/console-proposal.md §3.3).
+            console_echo: if trace {
+                wasmicon_host::hal::ConsoleEcho::Stderr
+            } else {
+                wasmicon_host::hal::ConsoleEcho::Stdout
+            },
+            console_input: wasmicon_host::hal::ConsoleInput::Stdin,
         },
     );
     if trace {

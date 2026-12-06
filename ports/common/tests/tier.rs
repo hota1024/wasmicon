@@ -17,6 +17,8 @@ impl Serial for Lines {
     fn write_line(&mut self, _kind: LineKind, parts: &[&[u8]]) {
         self.0.push(parts.concat());
     }
+
+    fn write_console(&mut self, _data: &[u8]) {}
 }
 
 /// An empty module: enough to compile, since the choice is under test.

@@ -1,0 +1,13 @@
+[package]
+name = "console-echo-rs"
+description = "Reads lines from the board's console and writes them back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+# cdylib exports the memory as "memory" (docs/abi-spec.md §3.3).
+crate-type = ["cdylib"]
+
+[dependencies]
+wasmicon-hal.workspace = true

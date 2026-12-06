@@ -310,7 +310,7 @@ fn lcd_demo_rs_runs_on_host() {
     );
     // Runs to the end. Giving up midway would not print done (Level::Info = 2).
     assert!(
-        trace.contains(r#"log(2, "lcd-demo done")"#),
+        trace.contains(r#"write("[info] lcd-demo done\r\n")"#),
         "did not run to the end:\n{trace}"
     );
     // The release order is spi, rst, dc, cs per apps/README.md §4.
@@ -476,7 +476,7 @@ fn sensor_display_agrees_at_humidity_clamp_bounds() {
         // A broken synthetic response bails out at the CRC and matches without
         // ever reaching the clamp.
         assert!(
-            !rs.contains(r#"log(0, "sensor crc failed")"#),
+            !rs.contains(r#"write("[error] sensor crc failed\r\n")"#),
             "{label}: wrong CRC in the synthetic response (a test bug):\n{rs}"
         );
         assert_traces_equal(&rs, &as_);
@@ -520,13 +520,13 @@ fn sensor_display_agrees_across_temperatures() {
         let rs = go(&rs_wasm, "sensor-display-rs");
         let as_ = go(&as_wasm, "sensor-display-as");
         assert!(
-            !rs.contains(r#"log(0, "sensor crc failed")"#),
+            !rs.contains(r#"write("[error] sensor crc failed\r\n")"#),
             "{label}: wrong CRC in the synthetic response (a test bug):\n{rs}"
         );
         // An off-screen rectangle is rejected inside the guest and never becomes
         // a host call, so assert_no_host_errors cannot see it. Check the log.
         assert!(
-            !rs.contains(r#"log(0, "display failed")"#),
+            !rs.contains(r#"write("[error] display failed\r\n")"#),
             "{label}: drawing does not fit the screen:\n{rs}"
         );
         assert_no_host_errors(&rs, label);
@@ -556,6 +556,8 @@ fn sensor_display_agrees_when_spi_is_unsupported() {
         touch_script: Vec::new(),
         jit: false,
         uart_replay: None,
+        console_echo: wasmicon_host::hal::ConsoleEcho::Quiet,
+        console_input: wasmicon_host::hal::ConsoleInput::Nothing,
     };
     let go = |wasm: &[u8], label: &str| -> String {
         match wasmicon_host::run_wasm_opts(wasm, opts()) {
@@ -575,7 +577,7 @@ fn sensor_display_agrees_when_spi_is_unsupported() {
 
     // SPI cannot be opened, so both should give up at the same point.
     assert!(
-        rs.contains(r#"log(0, "spi open failed")"#),
+        rs.contains(r#"write("[error] spi open failed\r\n")"#),
         "Rust version did not print spi open failed:\n{rs}"
     );
     assert!(
@@ -605,7 +607,7 @@ fn sensor_display_agrees_when_sensor_is_silent() {
         "sensor-display-as",
     );
     assert!(
-        rs.contains(r#"log(0, "sensor read failed")"#),
+        rs.contains(r#"write("[error] sensor read failed\r\n")"#),
         "Rust version did not print sensor read failed"
     );
     assert_traces_equal(&rs, &as_);
@@ -662,7 +664,7 @@ fn assert_assets_trace(trace: &str, label: &str) {
         "{label}: {trace}"
     );
     assert!(
-        trace.contains(r#"log(2, "Hello from the assets slot.")"#),
+        trace.contains(r#"write("[info] Hello from the assets slot.\r\n")"#),
         "{label}: {trace}"
     );
     // pattern.bin takes the same handle once hello.txt is dropped, and is
@@ -682,7 +684,7 @@ fn assert_assets_trace(trace: &str, label: &str) {
         "{label}: {trace}"
     );
     assert!(
-        trace.contains(r#"log(2, "pattern ok")"#),
+        trace.contains(r#"write("[info] pattern ok\r\n")"#),
         "{label}: {trace}"
     );
     assert_eq!(
@@ -740,7 +742,10 @@ fn assets_versions_agree_without_the_assets() {
         rs.contains("[static]blob.open(\"hello.txt\")\n< 9\n"),
         "not-found: {rs}"
     );
-    assert!(rs.contains(r#"log(0, "no asset hello.txt")"#), "{rs}");
+    assert!(
+        rs.contains(r#"write("[error] no asset hello.txt\r\n")"#),
+        "{rs}"
+    );
     assert!(
         !rs.contains("pattern.bin"),
         "stops at the first missing asset: {rs}"
@@ -801,7 +806,7 @@ fn display_demo_rs_runs_on_host_at_two_sizes() {
         let (trace, frame) = run_display_demo(&wasm, (w, h));
         assert_display_calls_succeed(&trace, &label);
         assert!(
-            trace.contains(r#"log(2, "display-demo done")"#),
+            trace.contains(r#"write("[info] display-demo done\r\n")"#),
             "{label} did not run to the end:\n{trace}"
         );
         // No pins and no buses: the host owns the panel.
@@ -847,7 +852,7 @@ fn touch_demo_rs_draws_the_script_on_host() {
     };
     assert_display_calls_succeed(&out.trace, "touch-demo-rs");
     assert!(
-        out.trace.contains(r#"log(2, "touch-demo done")"#),
+        out.trace.contains(r#"write("[info] touch-demo done\r\n")"#),
         "touch-demo-rs did not reach DONE:\n{}",
         out.trace
     );
@@ -946,7 +951,7 @@ fn every_app_runs_the_same_through_the_jit() {
 fn uart_loopback_rs_traces_the_loopback() {
     let trace = run(&build_rust_app("uart-loopback-rs"), "uart-loopback-rs");
     let uart = "> wasmicon:hal/uart@0.1.0/[";
-    let log = |m: &str| format!("> wasmicon:hal/log@0.1.0/log(2, \"{m}\")\n<\n");
+    let log = |m: &str| format!("> wasmicon:hal/console@0.1.0/write(\"[info] {m}\\r\\n\")\n<\n");
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
     let read = |bytes: &[u8], timeout: u32| {
         let len = bytes.len();
@@ -1042,4 +1047,25 @@ fn uart_hello_rs_sends_hello_world() {
          {uart}resource-drop]port(1)\n<\n"
     );
     assert_eq!(trace, want);
+}
+
+/// `hello-rs` makes exactly one host call: `hello, world` and a line end on
+/// the console, as the README's first example promises.
+#[test]
+fn hello_rs_says_hello_on_the_console() {
+    let wasm = build_rust_app("hello-rs");
+    let opts = wasmicon_host::Options {
+        trace: true,
+        console_echo: wasmicon_host::hal::ConsoleEcho::Quiet,
+        ..Default::default()
+    };
+    let out = match wasmicon_host::run_wasm_opts(&wasm, opts) {
+        Ok(out) => out,
+        Err(e) => panic!("hello-rs failed: {} [{}]", e.reason(), e.kind().name()),
+    };
+    assert_eq!(out.console, b"hello, world\r\n");
+    assert_eq!(
+        out.trace,
+        "> wasmicon:hal/console@0.1.0/write(\"hello, world\\r\\n\")\n<\n"
+    );
 }

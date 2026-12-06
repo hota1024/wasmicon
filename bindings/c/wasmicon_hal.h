@@ -34,9 +34,54 @@ static inline uint32_t wasmicon_strlen(const char *s) {
     return n;
 }
 
-/** Logs a NUL-terminated string. The host appends the newline. */
+/** Sends a NUL-terminated string to the console as it is (wit/console.wit). */
+static inline void wasmicon_console_write_str(const char *text) {
+    wasmicon_console_write((const uint8_t *)text, wasmicon_strlen(text));
+}
+
+/** How important a log message is. */
+typedef enum {
+    WASMICON_LOG_LEVEL_ERROR = 0,
+    WASMICON_LOG_LEVEL_WARN = 1,
+    WASMICON_LOG_LEVEL_INFO = 2,
+    WASMICON_LOG_LEVEL_DEBUG = 3
+} wasmicon_log_level_t;
+
+/** The longest log line written in one piece, line end included (docs/console-proposal.md §6). */
+#define WASMICON_LOG_LINE_MAX 256
+
+/**
+ * Logs `len` bytes as `[<level>] <message>` and a line end. As in the Rust binding, a line
+ * of up to WASMICON_LOG_LINE_MAX bytes goes out in one write and a longer one in three, so
+ * an app traces the same in every language.
+ */
+static inline void wasmicon_log_write_bytes(wasmicon_log_level_t level, const uint8_t *message,
+                                            uint32_t len) {
+    static const char *const prefixes[] = {"[error] ", "[warn] ", "[info] ", "[debug] "};
+    const char *prefix = prefixes[(uint32_t)level & 3u];
+    uint32_t head = wasmicon_strlen(prefix);
+    if (head + len + 2u > WASMICON_LOG_LINE_MAX) {
+        wasmicon_console_write((const uint8_t *)prefix, head);
+        wasmicon_console_write(message, len);
+        wasmicon_console_write((const uint8_t *)"\r\n", 2u);
+        return;
+    }
+    uint8_t line[WASMICON_LOG_LINE_MAX];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < head; i++) {
+        line[n++] = (uint8_t)prefix[i];
+    }
+    for (uint32_t i = 0; i < len; i++) {
+        line[n++] = message[i];
+    }
+    line[n++] = '\r';
+    line[n++] = '\n';
+    wasmicon_console_write(line, n);
+}
+
+/** Logs a NUL-terminated string (wasmicon_log_write_bytes). */
 static inline void wasmicon_log_write(wasmicon_log_level_t level, const char *message) {
-    wasmicon_log_log((uint32_t)level, message, wasmicon_strlen(message));
+    wasmicon_log_write_bytes(level, (const uint8_t *)message, wasmicon_strlen(message));
 }
 
 static inline void wasmicon_log_error(const char *message) {

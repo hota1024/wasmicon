@@ -119,7 +119,7 @@ impl Fixtures {
 }
 
 /// The same trace body as the script's self-test.
-const TRACE: &str = "> wasmicon:hal/log@0.1.0/log(2, \"blink start\")\n\
+const TRACE: &str = "> wasmicon:hal/console@0.1.0/write(\"[info] blink start\")\n\
                      <\n\
                      > wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)\n\
                      < 0 [1]\n";
@@ -129,11 +129,11 @@ fn banners_and_cr_are_absorbed() {
     let f = Fixtures::new("banner");
     let a = f.write(
         "a.log",
-        format!("wasmicon rp2040\n[wasm] blink start\n{TRACE}").as_bytes(),
+        format!("wasmicon rp2040\n[info] blink start\n{TRACE}").as_bytes(),
     );
     // The same trace with a different banner and log line, and CRLF line
     // endings.
-    let b_text = format!("wasmicon esp32s3\r\n[wasm] blink start\r\n{TRACE}").replace('\n', "\r\n");
+    let b_text = format!("wasmicon esp32s3\r\n[info] blink start\r\n{TRACE}").replace('\n', "\r\n");
     let b = f.write("b.log", b_text.as_bytes());
 
     assert_agree(&a, &b, true, "banner and CR");
@@ -162,8 +162,8 @@ fn nul_bytes_do_not_eat_lines() {
     let a = f.write("a.log", format!("wasmicon rp2040\n{TRACE}").as_bytes());
 
     let mut nul = Vec::new();
-    nul.extend_from_slice(b"wasmicon esp32s3\r\n\0\0[wasm] blink start\r\n");
-    nul.extend_from_slice(b"> wasmicon:hal/log@0.1.0/log(2, \"blink start\")\r\n<\r\n");
+    nul.extend_from_slice(b"wasmicon esp32s3\r\n\0\0[info] blink start\r\n");
+    nul.extend_from_slice(b"> wasmicon:hal/console@0.1.0/write(\"[info] blink start\")\r\n<\r\n");
     nul.extend_from_slice(b"\0> wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)\r\n");
     nul.extend_from_slice(b"< 0 [1]\r\n");
     let b = f.write("nul.log", &nul);
@@ -194,8 +194,8 @@ fn empty_traces_are_not_a_match() {
     // compared". This verdict is used as a completion criterion, so a silent
     // success is the worst way to break.
     let f = Fixtures::new("empty");
-    let a = f.write("e1.log", b"wasmicon rp2040\n[wasm] blink start\n");
-    let b = f.write("e2.log", b"wasmicon esp32s3\n[wasm] blink start\n");
+    let a = f.write("e1.log", b"wasmicon rp2040\n[info] blink start\n");
+    let b = f.write("e2.log", b"wasmicon esp32s3\n[info] blink start\n");
 
     assert!(!script_verdict(&a, &b).matched, "the script fails");
     assert!(
@@ -209,7 +209,7 @@ fn line_counts_exclude_banners() {
     let f = Fixtures::new("count");
     let a = f.write(
         "a.log",
-        format!("wasmicon rp2040\n[wasm] blink start\n{TRACE}").as_bytes(),
+        format!("wasmicon rp2040\n[info] blink start\n{TRACE}").as_bytes(),
     );
     let bytes = std::fs::read(&a).expect("cannot read");
     // 4 lines without the banner and the log line.
@@ -219,13 +219,15 @@ fn line_counts_exclude_banners() {
 /// A trace with one timing log per frame: `frames` gives each frame's
 /// milliseconds, and `last` is the final log text.
 fn timed(frames: &[u32], last: &str) -> Vec<u8> {
-    let mut t = String::from("> wasmicon:hal/log@0.1.0/log(2, \"start\")\n<\n");
+    let mut t = String::from("> wasmicon:hal/console@0.1.0/write(\"[info] start\")\n<\n");
     for ms in frames {
         t.push_str(&format!(
-            "> wasmicon:hal/log@0.1.0/log(2, \"frame ms={ms}\")\n<\n"
+            "> wasmicon:hal/console@0.1.0/write(\"[info] frame ms={ms}\")\n<\n"
         ));
     }
-    t.push_str(&format!("> wasmicon:hal/log@0.1.0/log(2, \"{last}\")\n<\n"));
+    t.push_str(&format!(
+        "> wasmicon:hal/console@0.1.0/write(\"[info] {last}\")\n<\n"
+    ));
     t.into_bytes()
 }
 
@@ -269,14 +271,14 @@ fn ignore_takes_a_call_and_its_result_together() {
     assert!(
         t.lines
             .iter()
-            .all(|l| !l.starts_with(b"> wasmicon:hal/log@0.1.0/log(2, \"frame"))
+            .all(|l| !l.starts_with(b"> wasmicon:hal/console@0.1.0/write(\"[info] frame"))
     );
     assert_eq!(t.lines.iter().filter(|l| l.as_slice() == b"<").count(), 2);
 
     // Naming a call drops its result line too, which has no name of its own.
     let mut t = trace::normalize(
         b"> wasmicon:hal/assets@0.1.0/[method]blob.read(1, 0, 4)\n< 0 [len=4 data=0x01020304]\n\
-          > wasmicon:hal/log@0.1.0/log(2, \"x\")\n<\n",
+          > wasmicon:hal/console@0.1.0/write(\"[info] x\")\n<\n",
     );
     assert_eq!(
         trace::drop_calls(&mut t, &["blob.read".to_string()]),
@@ -340,7 +342,10 @@ fn touch_reads_extracted_from_a_trace_replay_it_exactly() {
     let script = wasmicon_host::parse_touch_script(&text).expect("the demo's script parses");
 
     let first = run_touch_demo(&wasm, script.clone());
-    assert!(first.contains(r#"log(2, "touch-demo done")"#), "{first}");
+    assert!(
+        first.contains(r#"write("[info] touch-demo done\r\n")"#),
+        "{first}"
+    );
 
     let reads = trace::touch_reads(&trace::normalize(first.as_bytes())).expect("touch reads");
     // DONE ends the app on the last line of the script, so every line was read.
@@ -360,7 +365,7 @@ fn a_capture_with_dropped_lines_is_not_a_match() {
     // with it, they must not match even when the kept lines happen to.
     let b = f.write(
         "b.log",
-        b"> wasmicon:hal/log@0.1.0/log(2, \"blink start\")\r\n<\r\n! dropped 2\r\n",
+        b"> wasmicon:hal/console@0.1.0/write(\"[info] blink start\")\r\n<\r\n! dropped 2\r\n",
     );
     assert_agree(&a, &b, false, "dropped at the end");
 
@@ -385,7 +390,7 @@ fn a_capture_of_a_notrace_build_says_so() {
     let off = f.write(
         "off.log",
         b"wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 git=x trace=off jit pages=4\r\n\
-          [wasm] blink start\r\n",
+          [info] blink start\r\n",
     );
     let e = cli_says_match(&a, &off).expect_err("no trace");
     assert!(
@@ -401,6 +406,7 @@ fn a_capture_of_a_notrace_build_says_so() {
             out: None,
             touch: false,
             uart,
+            console: false,
         })
         .expect_err("refused");
         assert!(format!("{e:#}").contains("`trace=off`"), "{e:#}");
@@ -413,7 +419,7 @@ fn replay_refuses_a_capture_with_dropped_lines() {
     let f = Fixtures::new("replay-dropped");
     let log = f.write(
         "late.log",
-        b"> wasmicon:hal/log@0.1.0/log(2, \"x\")\r\n<\r\n! dropped 40\r\n",
+        b"> wasmicon:hal/console@0.1.0/write(\"[info] x\")\r\n<\r\n! dropped 40\r\n",
     );
     for uart in [false, true] {
         let e = trace::replay(&trace::ReplayOptions {
@@ -421,6 +427,7 @@ fn replay_refuses_a_capture_with_dropped_lines() {
             out: None,
             touch: false,
             uart,
+            console: false,
         })
         .expect_err("refused");
         assert!(format!("{e:#}").contains("! dropped"), "{e:#}");
@@ -451,7 +458,10 @@ fn run_uart_loopback(wasm: &[u8], replay: Option<Vec<wasmicon_host::hal::UartRep
 fn uart_reads_extracted_from_a_trace_replay_it_exactly() {
     let wasm = build("uart-loopback-rs");
     let first = run_uart_loopback(&wasm, None);
-    assert!(first.contains(r#"log(2, "uart-loopback done")"#), "{first}");
+    assert!(
+        first.contains(r#"write("[info] uart-loopback done\r\n")"#),
+        "{first}"
+    );
 
     let reads = trace::uart_reads(&trace::normalize(first.as_bytes())).expect("uart reads");
     assert!(
@@ -466,4 +476,67 @@ fn uart_reads_extracted_from_a_trace_replay_it_exactly() {
     let written = trace::format_uart_replay(&reads, "a test");
     let again = wasmicon_host::parse_uart_replay(&written).expect("the written replay parses");
     assert_eq!(run_uart_loopback(&wasm, Some(again)), first);
+}
+
+fn run_console_echo(wasm: &[u8], replies: Vec<wasmicon_host::hal::UartReply>) -> (String, Vec<u8>) {
+    let opts = wasmicon_host::Options {
+        trace: true,
+        console_echo: wasmicon_host::hal::ConsoleEcho::Quiet,
+        console_input: wasmicon_host::hal::ConsoleInput::Replay(replies),
+        ..Default::default()
+    };
+    match wasmicon_host::run_wasm_opts(wasm, opts) {
+        Ok(out) => (out.trace, out.console),
+        Err(e) => panic!(
+            "console-echo-rs failed: {} [{}]",
+            e.reason(),
+            e.kind().name()
+        ),
+    }
+}
+
+/// The console reads of a trace (`trace replay --console`), replayed with
+/// `run --console-replay`, give the same trace, as for the UART; and the
+/// echo app answers what was typed.
+#[test]
+fn console_reads_extracted_from_a_trace_replay_it_exactly() {
+    use wasmicon_host::hal::UartReply;
+    let wasm = build("console-echo-rs");
+    let mut typed: Vec<UartReply> = b"hi\r\nquit\r"
+        .iter()
+        .map(|b| UartReply::Bytes(vec![*b]))
+        .collect();
+    typed.insert(2, UartReply::Timeout);
+    let (first, console) = run_console_echo(&wasm, typed);
+    assert_eq!(
+        String::from_utf8(console).expect("ASCII"),
+        "[info] console-echo start\r\n> echo: hi\r\n> [info] console-echo done\r\n"
+    );
+
+    let reads = trace::console_reads(&trace::normalize(first.as_bytes())).expect("console reads");
+    assert_eq!(reads.len(), 10, "{reads:?}");
+    assert!(reads.contains(&UartReply::Timeout), "{reads:?}");
+    let written = trace::format_console_replay(&reads, "a test");
+    let again = wasmicon_host::parse_console_replay(&written).expect("the written replay parses");
+    assert_eq!(run_console_echo(&wasm, again).0, first);
+}
+
+/// A notrace build copies the guest's console bytes to UART0
+/// (docs/decisions.md A-21), so a guest line starting with `> ` survives
+/// normalization. Two such captures must still be refused for `trace=off`,
+/// not compared as a match.
+#[test]
+fn guest_lines_that_look_like_trace_lines_do_not_make_a_notrace_capture_match() {
+    let f = Fixtures::new("notrace-echo");
+    let off = f.write(
+        "off.log",
+        b"wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 git=x trace=off pages=4\r\n\
+          > echo: hi\r\n> [info] console-echo done\r\n",
+    );
+    let e = cli_says_match(&off, &off).expect_err("refused");
+    assert!(e.contains("its firmware says `trace=off`"), "{e}");
+    assert!(
+        !script_verdict(&off, &off).matched,
+        "the script refuses it too"
+    );
 }

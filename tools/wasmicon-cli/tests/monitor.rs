@@ -21,7 +21,7 @@ impl Read for OnceThenSilent {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if !self.sent {
             self.sent = true;
-            let line = b"> wasmicon:hal/log@0.1.0/log(2, \"x\")\n";
+            let line = b"> wasmicon:hal/console@0.1.0/write(\"[info] x\")\n";
             buf[..line.len()].copy_from_slice(line);
             return Ok(line.len());
         }
@@ -81,7 +81,7 @@ fn silence_without_a_limit_is_reported_as_silence() {
     assert!(stats.stopped == Stopped::Idle, "{}", stats.stopped.reason());
     assert_eq!(stats.trace_lines, 1);
     assert!(
-        String::from_utf8_lossy(&sink).contains("log(2"),
+        String::from_utf8_lossy(&sink).contains("write(\"[info] x"),
         "the received bytes were not written out"
     );
 }

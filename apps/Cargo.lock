@@ -24,7 +24,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "console-echo-rs"
+version = "0.1.0"
+dependencies = [
+ "wasmicon-hal",
+]
+
+[[package]]
 name = "display-demo-rs"
+version = "0.1.0"
+dependencies = [
+ "wasmicon-hal",
+]
+
+[[package]]
+name = "hello-rs"
 version = "0.1.0"
 dependencies = [
  "wasmicon-hal",

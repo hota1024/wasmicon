@@ -48,7 +48,7 @@ use wasmicon_port::roles::{self, BusPins, Limits, Wiring};
 use wasmicon_port::{Hal, idle, slot, tier};
 
 use board::Pico2Board;
-use wasmicon_port::serial::{LineKind, Serial, UART_BAUD, write_parts};
+use wasmicon_port::serial::{LineKind, LineStart, Serial, UART_BAUD, write_parts};
 
 /// Block that tells the boot ROM "this is an executable image".
 /// Must lie in the first 4 KB of flash (`.start_block`).
@@ -143,15 +143,27 @@ type Uart0 = hal::uart::UartPeripheral<
 >;
 
 /// Output to UART0 and the USB console.
-struct Out(Uart0);
+struct Out(Uart0, LineStart);
 
 impl Serial for Out {
     /// UART0 carries every kind of line and waits until it is sent. The USB
     /// console takes what it carries (all but the trace) and never waits
     /// (`usb::write_line`).
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]) {
+        let lead = self.1.firmware();
+        self.0.write_full_blocking(lead);
         write_parts(parts, |b| self.0.write_full_blocking(b));
         usb::write_line(kind, parts);
+    }
+
+    /// The USB console always; UART0 too unless it carries the trace, which
+    /// guest bytes could forge (docs/console-proposal.md §3.3).
+    fn write_console(&mut self, data: &[u8]) {
+        if !cfg!(feature = "trace") {
+            self.0.write_full_blocking(data);
+            self.1.guest(data);
+        }
+        usb::write_console(data);
     }
 }
 
@@ -205,7 +217,7 @@ fn main() -> ! {
     // opens the port.
     usb::init(pac.USB, pac.USB_DPRAM, clocks.usb_clock, &mut pac.RESETS);
 
-    let mut serial = Out(uart);
+    let mut serial = Out(uart, LineStart::new());
     serial.write_line(LineKind::Firmware, &[b"wasmicon rp2350"]);
     // Identify this firmware in one line (docs/app-workflow.md §3.8): version,
     // git, ABI and configuration, so a captured trace records which build

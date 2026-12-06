@@ -336,8 +336,20 @@ fn list<'a>(ports: impl IntoIterator<Item = &'a PortInfo>) -> String {
 /// # Errors
 /// When the port cannot be opened, or `stty` is missing or fails.
 pub fn open(port: &Path, baud: u32) -> Result<Session> {
-    let file =
-        std::fs::File::open(port).with_context(|| format!("cannot open `{}`", port.display()))?;
+    open_for(port, baud, false)
+}
+
+/// As `open`, but for writing too when `write` (`monitor --console` sending
+/// what is typed): a descriptor opened read-only refuses every write.
+///
+/// # Errors
+/// As `open`.
+pub fn open_for(port: &Path, baud: u32, write: bool) -> Result<Session> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(write)
+        .open(port)
+        .with_context(|| format!("cannot open `{}`", port.display()))?;
 
     // The handle stays open here. `stty` is applied to the same device.
     let flag = if cfg!(target_os = "linux") {

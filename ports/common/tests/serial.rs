@@ -15,7 +15,7 @@ fn bytes(parts: &[&[u8]]) -> Vec<u8> {
 
 #[test]
 fn parts_are_joined_and_end_in_crlf() {
-    assert_eq!(bytes(&[b"[wasm] ", b"hello"]), b"[wasm] hello\r\n");
+    assert_eq!(bytes(&[b"[info] ", b"hello"]), b"[info] hello\r\n");
 }
 
 #[test]

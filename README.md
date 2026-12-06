@@ -9,7 +9,7 @@ RP2040 has a port but is build-only; it was dropped from evaluation on 2026-10-0
   An app that needs speed can opt into a JIT tier with `[runtime] jit = true` in `wasmicon.toml`:
   the module is compiled once at load time. The firmware carries the tier only when built with
   the `jit` feature (docs/decisions.md A-14)
-- **HAL**: GPIO / I2C / SPI / time / log / board, defined in WIT. **The Component Model is not used.**
+- **HAL**: GPIO / I2C / SPI / UART / time / console / board / assets, defined in WIT. **The Component Model is not used.**
   WIT serves only as the IDL; the rules in `docs/abi-spec.md` lower it to Core Wasm imports
 - **Bindings**: Rust, AssemblyScript and C, generated from the WIT
 - **Goal**: write an app that reads an I2C temperature / humidity sensor (SHT4x) and draws on an
@@ -88,6 +88,10 @@ apps/                 Guests (separate workspace). Rust and AS versions of blink
                       the host mock loops it back)
                       uart-hello-rs sends hello, world once on wasmicon:hal/uart index 1 (to a USB-serial
                       adapter's RX on the board's TX pin, 115200 baud)
+                      hello-rs writes hello, world to the board's own USB console (wasmicon:hal/console):
+                      deploy it and read it with wasmicon monitor --console; no adapter, no wiring
+                      console-echo-rs reads lines from the board's own USB console (wasmicon:hal/console)
+                      and writes each back; talk to it with wasmicon monitor --console
 verify/               Verification tools: differential test against wasmtime, trace diff
 docs/                 Spec, design, verification report, remaining work
 ```
@@ -212,8 +216,9 @@ $w trace diff host.log pico.log
   interface, then `picotool reboot` to start the app. For the first flash, or a board running other firmware, hold BOOTSEL while
   plugging in USB. The Pico's trace is on UART0 only, so it needs a USB-serial adapter;
   with the board's USB and the adapter both plugged in, `--monitor` picks the adapter.
-  `wasmicon monitor --console` reads the board's USB console instead (the `log` and the
-  firmware's lines, no trace), with no adapter at all, and follows the board across resets
+  `wasmicon monitor --console` reads the board's USB console instead (the app's
+  `console` output and the firmware's lines, no trace), with no adapter at all, and follows
+  the board across resets; at a terminal, what you type goes to the app (`console.read`)
 - **The ESP32 boards (ESP32-S3, -C5, -P4) need no button and no adapter.** Their trace goes
   over RTT through the chip's own USB-Serial-JTAG: the Freenove board's `USB-OTG` port, the
   C5 kit's `USB` port, the Tab5's USB-C. `deploy --monitor` flashes through that port, resets
@@ -224,8 +229,8 @@ $w trace diff host.log pico.log
   pass `--elf <file>` (the build ID is still read and checked). `wasmicon monitor --board esp32s3` resets the board and captures the
   same way. Both need a build with the trace: a `notrace` build ID (the default variant) or
   an ELF without the RTT control block is refused before anything is flashed or reset. The
-  `log` goes to UART0 and the USB console (docs/decisions.md A-18), with or without the
-  trace; the firmware's own lines (identity, slot, JIT, trap) go to RTT as well in a trace
+  app's `console` output goes to the USB console and to UART0 (docs/decisions.md A-18, A-21),
+  with or without the trace (not to UART0 in a `trace-uart` build); the firmware's own lines (identity, slot, JIT, trap) go to RTT as well in a trace
   build
 - **The ESP32 trace on UART0** needs a firmware built with `trace-uart`. Then
   `deploy --monitor --uart` and `monitor` (without `--board`, or with `--uart`) read UART0

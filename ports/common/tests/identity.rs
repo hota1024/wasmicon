@@ -33,7 +33,7 @@ fn every_axis_is_named() {
         line(&profile::RP2350, true),
         "wasmicon id rp2350 fw=0.1.0 git=ba2ce81-dirty abi=wasmicon:hal@0.1.0 \
          device=wasmicon:device@0.1.0 trace=on pages=4 \
-         if=gpio,i2c,spi,time,log,board,assets,uart,display slot=v1/65536 \
+         if=gpio,i2c,spi,time,console,board,assets,uart,display slot=v1/65536 \
          roles=v7/4096 assets=v1/3076096"
     );
 }
@@ -44,7 +44,7 @@ fn unimplemented_interfaces_and_trace_off_are_visible() {
     // nothing to monitor, so the identity line has to say so.
     let l = line(&profile::RP2040, false);
     assert!(l.contains(" trace=off pages="), "{l}");
-    assert!(l.contains(" if=gpio,time,log,board,assets "), "{l}");
+    assert!(l.contains(" if=gpio,time,console,board,assets "), "{l}");
     assert!(l.contains(" pages=2 "), "{l}");
 }
 
@@ -97,7 +97,7 @@ fn a_port_with_a_display_names_the_device_package() {
         "{l}"
     );
     assert!(
-        l.contains(" if=gpio,i2c,spi,time,log,board,assets,uart,display"),
+        l.contains(" if=gpio,i2c,spi,time,console,board,assets,uart,display"),
         "{l}"
     );
     assert!(line(&profile::RP2350, true).contains(" device=wasmicon:device@0.1.0 "));
