@@ -3880,9 +3880,10 @@ Results:
      first 10 to 13 s and then the full rate, and the sender wrote 7.6 to 7.7 MB in its 92 s
      against 8.3 to 8.5 MB in the other runs. The sender paused; there was no `io` and no break.
 
-The S3 and C5 on this ring (same day, once both were back on USB): each port built with
-`--features trace` at `08a6a60`, flashed with `espflash flash` and started with `espflash reset`,
-jumpers as in §76 (S3 GPIO17 to GPIO18, C5 GPIO1 to GPIO0). `apps/uart-loopback-rs` (with the
+The loopback on this ring (same day, once the S3 and C5 were back on USB and the P4's jumper was
+back): each port built with `--features trace` at `08a6a60`, flashed with `espflash flash` and
+started with `espflash reset`, jumpers as in §76 (S3 GPIO17 to GPIO18, C5 GPIO1 to GPIO0, P4 GPIO6
+to GPIO7, with the CP2102N's TX taken off M5-Bus pin 15). `apps/uart-loopback-rs` (with the
 ring-wrap part of §77) ran with `wasmicon deploy --monitor --elf`, under probe-rs RTT polling, and
 `wasmicon trace diff` compared each capture with `wasmicon run --trace` of the same wasm:
 
@@ -3890,10 +3891,9 @@ ring-wrap part of §77) ran with `wasmicon deploy --monitor --elf`, under probe-
 |---|---|---|---|
 | ESP32-S3 | 2 | match: 1,544 lines, both | none |
 | ESP32-C5 | 2 | match: 1,544 lines, both | none |
+| ESP32-P4 | 3 | match: 1,544 lines, every run | none |
 
 What this does not say:
 
-- `apps/uart-loopback-rs` on the P4 with this change (the jumper was off), and the P4 under a trace
-  build with probe-rs polling.
 - The S3 and C5 with an external sender.
 - Why the CP2102N's stream jumps in its first seconds.

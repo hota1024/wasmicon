@@ -835,10 +835,9 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     descriptors into a stage, and the loopback app reads across the ring's end. Left from §77:
     - Done: the descriptor race behind the P4's stall watchdog is fixed by the port's own
       ring, which reaches descriptors and data only through the uncached alias
-      (docs/verification-report.md §79). The stale bytes §77 put on the uncached build came
-      from the sender's first seconds, not the firmware (§79)
-    - the P4 loopback on the port's own ring (`RxRing`): the S3 and C5 match the host there
-      (docs/verification-report.md §79); the P4 waits for its GPIO6 to GPIO7 jumper
+      (docs/verification-report.md §79); the loopback matches the host there on the S3, C5
+      and P4. The stale bytes §77 put on the uncached build came from the sender's first
+      seconds, not the firmware (§79)
     - the S3 and C5 with an external sender (the RP2350 read the Debug Probe's 86.5 KB/s with no
       break, through core halts too, §77)
     - the stage in `uart1.rs` stays with the port's own ring: a read of fewer bytes than a
