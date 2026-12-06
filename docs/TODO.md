@@ -2227,7 +2227,7 @@ Proposed on 2026-10-29 from a discussion with the owner: a firmware manager in t
 the style of `mise` / `nvm`, common firmware on GitHub Releases, firmware with chosen
 backends built locally and managed the same way, and a build pin per project. **The owner
 adopted it on 2026-11-30 and decided §8-1 ... §8-11 as recommended** (docs/decisions.md
-A-15). Stages (1), (3) and (4) are mostly implemented and stage (5) is not; no release has
+A-15). Stages (1), (3) and (4) are mostly implemented, and of stage (5) the backend features; no release has
 been published yet (see Implementation below). Brought up to date with main on 2026-11-30: the JIT tier made
 `jit` a second variant feature (§8-11), and getting a JIT firmware from the CLI waits for
 this manager (the owner, 2026-11-30; §4).

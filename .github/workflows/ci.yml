@@ -78,7 +78,7 @@ jobs:
       - run: cargo test -p wasmicon-port
       # A build without the display backends (docs/firmware-manager.md §8).
       - run: cargo clippy -p wasmicon-port --all-targets --no-default-features -- -D warnings
-      - run: cargo test -p wasmicon-port --no-default-features --test backends
+      - run: cargo test -p wasmicon-port --no-default-features --test backends --test display_open
       - run: cargo run -p wasmicon-gen -- --check
       # Cross-checks the generated signatures against the reference tools/wit2sig.py.
       - run: sh tools/check-sigs.sh
