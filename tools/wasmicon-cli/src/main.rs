@@ -113,9 +113,11 @@ Options for monitor:
     --port <dev>             serial port (default: pick from /dev/cu.usb*; for UART0
                              the board's own USB ports are left out)
     --baud <n>               UART0 baud rate (default: 921600, UART0 in every port)
-    --console                read the board's USB console instead: the log and the
-                             firmware's lines, no trace. Waits for the board and
-                             follows it across resets
+    --console                read the board's USB console instead: the app's console
+                             output and the firmware's lines, no trace. Waits for the
+                             board and follows it across resets. At a terminal, what
+                             you type goes to the app (console.read), and only
+                             --idle ends it on silence
     -o <file>                also write to this file besides stdout
     --idle <secs>            stop after this much silence (default: 3; 0 disables)
     --timeout <secs>         overall limit (default: none)
@@ -128,6 +130,7 @@ Options for trace replay:
     -o <file>                output path (default: stdout), in the form run --i2c-replay reads
     --touch                  extract the touch reads instead, in the form run --touch-script reads
     --uart                   extract the UART reads instead, in the form run --uart-replay reads
+    --console                extract the console reads instead, in the form run --console-replay reads
 
 Options for run:
     --trace                  print every host call in the docs/abi-spec.md §9 format
@@ -613,6 +616,7 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
     let mut board: Option<String> = None;
     let mut out: Option<PathBuf> = None;
     let mut idle = Some(monitor::DEFAULT_IDLE);
+    let mut idle_given = false;
     let mut timeout = None;
 
     let mut args = args.peekable();
@@ -636,7 +640,10 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
             "--uart" => uart = true,
             "--board" => board = Some(args.next().context("--board needs a value")?),
             // 0 means "never stop on silence" (stop with Ctrl-C).
-            "--idle" => idle = parse_secs("--idle", args.next())?,
+            "--idle" => {
+                idle = parse_secs("--idle", args.next())?;
+                idle_given = true;
+            }
             "--timeout" => timeout = parse_secs("--timeout", args.next())?,
             "-h" | "--help" => help(),
             other => bail!("unknown option `{other}`\n\n{USAGE}"),
@@ -707,11 +714,15 @@ fn parse_monitor(args: impl Iterator<Item = String>) -> Result<Monitor> {
         if baud.is_some() {
             bail!("--baud is for a USB-serial adapter; the board's USB console has no baud rate");
         }
+        // Typing at a terminal goes to the board (`console.read`); a
+        // conversation has silences, so then only `--idle` ends it.
+        let input = std::io::IsTerminal::is_terminal(&std::io::stdin());
         return Ok(Monitor::Console(console::Options {
             port,
             out,
-            idle,
+            idle: if input && !idle_given { None } else { idle },
             timeout,
+            input,
         }));
     }
     let source = if esp_board.is_some() {
@@ -751,6 +762,7 @@ fn parse_trace(mut args: impl Iterator<Item = String>) -> Result<TraceCmd> {
     let mut ignore: Vec<String> = Vec::new();
     let mut touch = false;
     let mut uart = false;
+    let mut console = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-h" | "--help" => help(),
@@ -764,6 +776,7 @@ fn parse_trace(mut args: impl Iterator<Item = String>) -> Result<TraceCmd> {
             }
             "--touch" if sub == "replay" => touch = true,
             "--uart" if sub == "replay" => uart = true,
+            "--console" if sub == "replay" => console = true,
             "-o" if sub == "replay" => {
                 out = Some(PathBuf::from(args.next().context("-o needs a file")?));
             }
@@ -775,14 +788,15 @@ fn parse_trace(mut args: impl Iterator<Item = String>) -> Result<TraceCmd> {
         let [log] = files.as_slice() else {
             bail!("pass exactly one log to extract from (got {})", files.len());
         };
-        if touch && uart {
-            bail!("--touch and --uart extract different reads; pass one");
+        if [touch, uart, console].iter().filter(|on| **on).count() > 1 {
+            bail!("--touch, --uart and --console extract different reads; pass one");
         }
         return Ok(TraceCmd::Replay(trace::ReplayOptions {
             log: log.clone(),
             out,
             touch,
             uart,
+            console,
         }));
     }
     let [a, b] = files.as_slice() else {

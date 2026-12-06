@@ -46,6 +46,9 @@ pub struct Options {
     pub idle: Option<Duration>,
     /// Overall limit. `None` = none.
     pub timeout: Option<Duration>,
+    /// Sends what is typed on stdin to the board (`console.read`,
+    /// docs/console-proposal.md §9 stage 4).
+    pub input: bool,
 }
 
 /// Wait after the console appears before opening it (item 2).
@@ -105,6 +108,21 @@ fn serial(p: &PortInfo) -> Option<&str> {
     p.usb.as_ref()?.serial.as_deref()
 }
 
+/// Reads stdin on a thread of its own, a chunk at a time, until it ends.
+fn stdin_lines() -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = [0u8; 256];
+        while let Ok(n) = stdin.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
 /// Why a console capture stopped.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stopped {
@@ -129,6 +147,13 @@ pub fn run(opts: &Options) -> Result<bool> {
     let mut waiting_said = false;
     if let Some(idle) = opts.idle {
         eprintln!("(stops after {} s of silence)", idle.as_secs());
+    }
+    // Typed bytes wait here while the console is away, and go out once it
+    // is back.
+    let typed = opts.input.then(stdin_lines);
+    let mut pending: Vec<u8> = Vec::new();
+    if opts.input {
+        eprintln!("(what you type goes to the app; Ctrl-C ends)");
     }
 
     let stopped = 'capture: loop {
@@ -173,6 +198,15 @@ pub fn run(opts: &Options) -> Result<bool> {
         loop {
             if left(Instant::now()) == Some(Duration::ZERO) {
                 break 'capture Stopped::Timeout;
+            }
+            if let Some(rx) = &typed {
+                pending.extend(rx.try_iter().flatten());
+                if !pending.is_empty() {
+                    if dev.write_all(&pending).is_err() {
+                        break;
+                    }
+                    pending.clear();
+                }
             }
             match dev.read(&mut buf) {
                 Ok(0) => break,

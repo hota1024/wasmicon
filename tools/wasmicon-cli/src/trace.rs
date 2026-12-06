@@ -56,6 +56,9 @@ pub struct ReplayOptions {
     pub touch: bool,
     /// Extract the UART reads (`run --uart-replay`) instead of the I2C reads.
     pub uart: bool,
+    /// Extract the console reads (`run --console-replay`) instead of the I2C
+    /// reads.
+    pub console: bool,
 }
 
 /// A normalized trace.
@@ -505,15 +508,30 @@ pub fn touch_reads(t: &Trace) -> Result<Vec<Vec<(u16, u16)>>> {
 /// When a successful read has no complete `data=` (a read is at most 32
 /// bytes, so a CRC-folded result means the trace is broken).
 pub fn uart_reads(t: &Trace) -> Result<Vec<UartReply>> {
+    reads_of(t, "uart", |line| {
+        line.starts_with(b"> wasmicon:hal/uart@") && contains(line, b"/[method]port.read(")
+    })
+}
+
+/// Extracts the result of each `console.read`, in trace order, as
+/// `uart_reads` does for the UART (the console never reports `io`).
+///
+/// # Errors
+/// As `uart_reads`.
+pub fn console_reads(t: &Trace) -> Result<Vec<UartReply>> {
+    reads_of(t, "console", |line| {
+        line.starts_with(b"> wasmicon:hal/console@") && contains(line, b"/read(")
+    })
+}
+
+/// The reads of the calls `is_read` picks, as replay lines.
+fn reads_of(t: &Trace, what: &str, is_read: impl Fn(&[u8]) -> bool) -> Result<Vec<UartReply>> {
     let timeout = format!(
         "< {}",
         wasmicon_core::generated::ErrorCode::Timeout.status()
     );
     let io = format!("< {}", wasmicon_core::generated::ErrorCode::Io.status());
     let mut out = Vec::new();
-    let is_read = |line: &[u8]| {
-        line.starts_with(b"> wasmicon:hal/uart@") && contains(line, b"/[method]port.read(")
-    };
     for result in call_results(t, is_read) {
         if result == timeout.as_bytes() {
             out.push(UartReply::Timeout);
@@ -528,7 +546,7 @@ pub fn uart_reads(t: &Trace) -> Result<Vec<UartReply>> {
         }
         let Some(bytes) = read_data(result).ok().filter(|b| !b.is_empty()) else {
             bail!(
-                "a uart read result does not carry its bytes in full: {}",
+                "a {what} read result does not carry its bytes in full: {}",
                 String::from_utf8_lossy(result)
             );
         };
@@ -553,6 +571,27 @@ pub fn format_uart_replay(reads: &[UartReply], source: &str) -> String {
             }
             UartReply::Timeout => s.push_str("timeout"),
             UartReply::Io => s.push_str("io"),
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// The form `run --console-replay` reads: the UART form without `io`.
+#[must_use]
+pub fn format_console_replay(reads: &[UartReply], source: &str) -> String {
+    let mut s =
+        format!("# Console reads extracted from {source} by wasmicon trace replay --console.\n");
+    s.push_str(
+        "# One line per console read: the bytes in hex separated by spaces, or `timeout`.\n",
+    );
+    for r in reads {
+        match r {
+            UartReply::Bytes(b) => {
+                let line: Vec<String> = b.iter().map(|b| format!("{b:02x}")).collect();
+                s.push_str(&line.join(" "));
+            }
+            UartReply::Timeout | UartReply::Io => s.push_str("timeout"),
         }
         s.push('\n');
     }
@@ -614,6 +653,14 @@ pub fn replay(opts: &ReplayOptions) -> Result<bool> {
             bail!("no uart read in `{}`", opts.log.display());
         }
         let text = format_uart_replay(&reads, &short(&opts.log));
+        return write_replay(opts.out.as_deref(), &text, reads.len());
+    }
+    if opts.console {
+        let reads = console_reads(&t)?;
+        if reads.is_empty() {
+            bail!("no console read in `{}`", opts.log.display());
+        }
+        let text = format_console_replay(&reads, &short(&opts.log));
         return write_replay(opts.out.as_deref(), &text, reads.len());
     }
     if opts.touch {

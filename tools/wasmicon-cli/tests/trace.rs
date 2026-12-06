@@ -406,6 +406,7 @@ fn a_capture_of_a_notrace_build_says_so() {
             out: None,
             touch: false,
             uart,
+            console: false,
         })
         .expect_err("refused");
         assert!(format!("{e:#}").contains("`trace=off`"), "{e:#}");
@@ -426,6 +427,7 @@ fn replay_refuses_a_capture_with_dropped_lines() {
             out: None,
             touch: false,
             uart,
+            console: false,
         })
         .expect_err("refused");
         assert!(format!("{e:#}").contains("! dropped"), "{e:#}");
@@ -474,4 +476,47 @@ fn uart_reads_extracted_from_a_trace_replay_it_exactly() {
     let written = trace::format_uart_replay(&reads, "a test");
     let again = wasmicon_host::parse_uart_replay(&written).expect("the written replay parses");
     assert_eq!(run_uart_loopback(&wasm, Some(again)), first);
+}
+
+fn run_console_echo(wasm: &[u8], replies: Vec<wasmicon_host::hal::UartReply>) -> (String, Vec<u8>) {
+    let opts = wasmicon_host::Options {
+        trace: true,
+        console_echo: wasmicon_host::hal::ConsoleEcho::Quiet,
+        console_input: wasmicon_host::hal::ConsoleInput::Replay(replies),
+        ..Default::default()
+    };
+    match wasmicon_host::run_wasm_opts(wasm, opts) {
+        Ok(out) => (out.trace, out.console),
+        Err(e) => panic!(
+            "console-echo-rs failed: {} [{}]",
+            e.reason(),
+            e.kind().name()
+        ),
+    }
+}
+
+/// The console reads of a trace (`trace replay --console`), replayed with
+/// `run --console-replay`, give the same trace, as for the UART; and the
+/// echo app answers what was typed.
+#[test]
+fn console_reads_extracted_from_a_trace_replay_it_exactly() {
+    use wasmicon_host::hal::UartReply;
+    let wasm = build("console-echo-rs");
+    let mut typed: Vec<UartReply> = b"hi\r\nquit\r"
+        .iter()
+        .map(|b| UartReply::Bytes(vec![*b]))
+        .collect();
+    typed.insert(2, UartReply::Timeout);
+    let (first, console) = run_console_echo(&wasm, typed);
+    assert_eq!(
+        String::from_utf8(console).expect("ASCII"),
+        "[info] console-echo start\r\n> echo: hi\r\n> [info] console-echo done\r\n"
+    );
+
+    let reads = trace::console_reads(&trace::normalize(first.as_bytes())).expect("console reads");
+    assert_eq!(reads.len(), 10, "{reads:?}");
+    assert!(reads.contains(&UartReply::Timeout), "{reads:?}");
+    let written = trace::format_console_replay(&reads, "a test");
+    let again = wasmicon_host::parse_console_replay(&written).expect("the written replay parses");
+    assert_eq!(run_console_echo(&wasm, again).0, first);
 }
