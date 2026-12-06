@@ -395,7 +395,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         // The RTT capture flashes through the port it resets and reads through.
         _ if rtt.is_some() => rtt.as_ref().map(|t| t.port.clone()),
         (None, 2.., Flasher::Espflash { .. }) => Some(
-            monitor::choose(&monitor::ports(), None)
+            monitor::choose_flash(&monitor::ports())
                 .context("the espflash calls must reach one board")?,
         ),
         (p, ..) => p,

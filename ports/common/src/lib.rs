@@ -14,10 +14,12 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 pub mod assets;
+pub mod fifo_console;
 pub mod fmt;
 pub mod identity;
 pub mod idle;
 pub mod ili9341;
+pub mod line_queue;
 pub mod profile;
 pub mod roles;
 pub mod serial;
