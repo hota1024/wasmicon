@@ -831,7 +831,8 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     verified on hardware
   - [x] **Stage 3: the ESP32-S3, C5 and P4 receive paths** (docs/guest-uart-proposal.md §5.3,
     §5.7). Implemented 2026-12-02 (`ports/esp-common/uart1.rs`:
-    UART1 through UHCI0 and GDMA channel 0 into a ring of 130 descriptors of 32 bytes (33 of
+    UART1 through UHCI0 and GDMA channel 0 into a ring of 160 descriptors of 32 bytes (130 until
+    the review of PR #39, which found 130 too few for 32 bursts; 33 of
     128 until the review of PR #37, which also lowered the UHCI idle threshold to about 2 ms so
     that a short reply is readable within 20 ms at 1200 baud; docs/abi-spec.md §7), in
     `dram2` on the S3 and C5 and in `.bss` on the P4; loss on an RX FIFO overflow, a parity or
@@ -853,8 +854,11 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
       ring, which reaches descriptors and data only through the uncached alias
       (docs/verification-report.md §80); the loopback matches the host there on the S3, C5
       and P4, and the S3 and C5 read the external stream. The stale bytes §77 put on the
-      uncached build, and the breaks in the S3 and C5 streams, came from the sender's first
-      seconds, not the firmware (§80)
+      uncached build came from the sender's first seconds, not the firmware (§80). Of the
+      breaks in the S3 and C5 streams, the C5's run was checked in the ring and came in with
+      the stream; the S3's two runs, one of which lost 589 bytes without an `io`, look the
+      same but were not checked there (§80). Check them with the counting build of §80 if an
+      S3 run breaks again
     - the stage in `uart1.rs` stays with the port's own ring: a read of fewer bytes than a
       descriptor holds keeps the rest there.
     The 9-10 KB/s under probe polling was the trace waiting for RTT room, not the DMA (§77 result
@@ -873,7 +877,9 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
     `io`, until more bytes arrive, if a descriptor before it became visible at the same poll.
     The paragraph above is the record from before the fix: the port's own ring of §80 no longer
     uses esp-hal's `consume`, and the P4's stream showed no stall with it. Done 2026-12-06
-    (docs/verification-report.md §80). Still open, none of them blocking: the probe-stop run
+    (docs/verification-report.md §80). The ring of 160 descriptors that the review of PR #39
+    asked for ran on the C5 only; repeat the loopback on the S3 and P4 with it. Still open,
+    none of them blocking: the probe-stop run
     (a) with a `trace-uart` build and no probe (no UART0 adapter was connected, §72), and why
     the C5 and P4 hand a single byte over at once at 1200 baud (§76)
   - [x] **Stage 4: the RP2350 receive path**, the same way. The RP2040 stays `unsupported`

@@ -329,7 +329,8 @@ One path for every board, with no interrupt handler:
   `uart` call and while a `read` waits; `pop` returns consumed descriptors to the DMA. No
   interrupt is needed, which is the only option on the P4 and matches the S3 / C5 ports, which
   have none either.
-  The port as built uses 130 descriptors of 32 bytes, and sets UART1's `RX_IDLE_THRHD` (the
+  The port as built uses 160 descriptors of 32 bytes (`uart_rx::RING_DESCS`: 4096 bytes or 32
+  bursts, each with one partly filled descriptor), and sets UART1's `RX_IDLE_THRHD` (the
   idle time that ends a UHCI frame, 256 bit times at reset) to about 2 ms, at least 24 bit times
   (`uart_rx::rx_idle_bits`). A byte is readable only once its descriptor closes, so with 128-byte
   descriptors and the reset threshold a 1-byte reply at 1200 baud became readable 213 ms after
@@ -376,8 +377,7 @@ Rejected:
 
 About 4.4 KiB per firmware. On the S3 `dram2_seg` is about 72 KiB (docs/TODO.md §5-3) and
 already holds the RTT buffers (docs/verification-report.md §59). The ESP ports as built use
-130 descriptors of 32 bytes (4160 B of data and 1560 B of descriptors, 5.6 KiB with padding;
-§5.3).
+160 descriptors of 32 bytes (5120 B of data and 1920 B of descriptors, 6.9 KiB; §5.3).
 
 ### 5.5 What is lost, and when
 

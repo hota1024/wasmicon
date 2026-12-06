@@ -342,7 +342,7 @@ fn paint_stack() {
     unsafe { wasmicon_port::stack::paint_unused(core::ptr::addr_of!(__stack_chk_guard)) };
 }
 
-/// The guest UART's receive ring (`uart1::Ring`, 5.6 KiB): in the RAM
+/// The guest UART's receive ring (`uart1::Ring`, 6.9 KiB): in the RAM
 /// reclaimed from the bootloader (`dram2`) with `SCRATCH`, not next to the
 /// arena, where it would come out of the native stack (docs/decisions.md
 /// A-17). The GDMA reaches it (docs/verification-report.md §72). The region

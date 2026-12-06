@@ -3951,6 +3951,22 @@ descriptors at the very end).
 - **Short runs:** four runs on each board read 4.0 to 4.6 MB instead of 5.5 MB, the sender's
   pause; there was no break and no `io` in them.
 
+After the review of PR #39 (same day): the ring grew from 130 to 160 descriptors, since a burst
+that ends partway through a descriptor leaves it partly filled, and 32 such bursts of 4096 bytes in
+all need up to 159 (`uart_rx::RING_DESCS`; 130 met the 4096 bytes and the 32 bursts only one at a
+time). The stall watch counts descriptors instead of bytes; the CPU reads the ring's bytes a word
+at a time and orders its accesses with `fence iorw, iorw` on RISC-V; `Uart1::new` refuses a ring
+outside the P4's uncached alias. Checked on the C5 (default build, the CP2102N's TX on GPIO0):
+
+| Run | Result |
+|---|---|
+| A throwaway build that counts closed descriptors by length; 100 rounds of bursts of 32, 64 and 5 bytes, 50 ms apart | 399 descriptors: 300 full, 99 partly filled, **none empty**. UHCI closes no empty descriptor after one that filled up, so the ring needs no room for those |
+| 31 bursts of 129 bytes (5 descriptors each, 155 in all, 3,999 bytes), 60 ms apart, while the guest does not read; then it reads them all and checks every byte | the ring of 130: `io`, nothing kept, both of 2 runs. The ring of 160: **all 3,999 bytes, in order**, all of 3 runs |
+| The stream of above, 5 runs of 60 s | 4 runs with no break; 1 with 395 breaks (181 bytes lost) in its first 0.5 s and none after 10 s, right after a run in which the sender paused for 16 s, as in the runs above. This build does not count the ring's own bytes, so that run is not checked in the ring |
+
+Not run on the new ring: the S3 (no jumper and no sender on it) and the P4 (off USB).
+
 What this does not say:
 
 - Why the CP2102N's stream jumps in its first seconds, and why after a run in which it paused.
+- The loopback and the stream on the S3 and the P4 with 160 descriptors.

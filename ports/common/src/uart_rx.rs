@@ -11,8 +11,9 @@
 //!   `rx_idle_bits` bit times. Both bound how late a read on an ESP board can
 //!   see a byte that has arrived, so they are kept small (`RING_CHUNK`).
 //! - `StallWatch` decides when the ESP32-P4's ring has stalled: the DMA says it
-//!   finished a descriptor, and no new byte becomes visible to the port within
-//!   `STALL_US`. Only the P4 needs it (docs/verification-report.md §72).
+//!   finished a descriptor, and no new descriptor becomes visible to the port
+//!   within `STALL_US`. Only the P4 runs it (docs/verification-report.md §72
+//!   and docs/verification-report.md §80).
 
 /// Bytes per DMA descriptor. UHCI closes a descriptor at this length
 /// (`chunk_limit`) or when the line goes idle (`rx_idle_bits`).
@@ -23,25 +24,29 @@
 /// for just under the idle time stretches that to 31 times (frame time plus
 /// idle time), 0.88 s at 1200 baud. No register of the GDMA counts the bytes
 /// of the descriptor it is filling, so a smaller bound needs smaller
-/// descriptors: more of them for the same 4096 bytes, a longer list for
-/// `available_bytes` to walk at every poll, and on the P4 more cache lines
-/// to invalidate. 32 bytes is the trade-off.
+/// descriptors: more of them for the same 4096 bytes, and a longer list for
+/// `available_bytes` to walk at every poll. 32 bytes is the trade-off.
 pub const RING_CHUNK: usize = 32;
 
-/// Descriptors in the ring. One more than 4096 bytes need: the DMA may stop
-/// as soon as it finishes the last descriptor, before a byte is lost, and
-/// the ring has to report a loss only past the promise. Then rounded up so
-/// that the data buffer is a multiple of 64 bytes long (the P4's cache
-/// line, `uart1::Ring`).
-pub const RING_DESCS: usize = 130;
+/// Descriptors in the ring: enough for what wit/uart.wit promises, 4096
+/// bytes or 32 bursts separated by an idle line, whichever fills first.
+///
+/// Each burst starts a new descriptor (the idle line closed the one before),
+/// so a burst of `b` bytes takes `ceil(b / RING_CHUNK)` descriptors. Up to
+/// 32 bursts of 4096 bytes in all then take at most `4096 / RING_CHUNK + 31`
+/// = 159: one partly filled descriptor per burst, beyond the full ones. One
+/// more, since the DMA may stop as soon as it enters the last descriptor,
+/// before a byte is lost, and the ring has to report a loss only past the
+/// promise. UHCI closes no empty descriptor after one that filled up
+/// (docs/verification-report.md §80), so none of them is needed for that.
+pub const RING_DESCS: usize = 160;
 
 /// Bytes in the ring's data buffer.
 pub const RING_LEN: usize = RING_CHUNK * RING_DESCS;
 
-// The ring holds at least what wit/uart.wit promises before the DMA can
-// stop: 4096 bytes, and 32 bursts of one descriptor each.
-const _: () = assert!((RING_DESCS - 1) * RING_CHUNK >= 4096);
-const _: () = assert!(RING_DESCS > 32);
+// The ring holds what wit/uart.wit promises before the DMA can stop: 32
+// bursts of 4096 bytes in all, each with one partly filled descriptor.
+const _: () = assert!(RING_DESCS - 1 >= 4096_usize.div_ceil(RING_CHUNK) + 31);
 // A descriptor's length field has 12 bits.
 const _: () = assert!(RING_CHUNK <= 4095);
 // The idle threshold's bounds: above one 12-bit frame, inside the 10-bit
@@ -103,10 +108,18 @@ pub const STALL_US: u64 = 30_000;
 /// Watches the ESP32-P4's receive ring for a stall: a descriptor the DMA has
 /// finished that never becomes visible, so the bytes behind it stay hidden.
 ///
-/// The cause is not known (docs/verification-report.md §72). The watch needs
-/// no sender to be running: it starts its clock only when the DMA reports a
-/// finished descriptor that the port cannot see, so an idle line never trips
-/// it.
+/// The stall of docs/verification-report.md §72 was esp-hal's ring writing
+/// its descriptors back over what the DMA had written
+/// (docs/verification-report.md §77); the port's own ring no longer does, and
+/// the watch never fired on it (docs/verification-report.md §80). It stays as a
+/// guard: a ring that stalls for any other reason would otherwise hide every
+/// byte behind it, with no `io`, until the guest closes the port. The watch
+/// needs no sender to be running: it starts its clock only when the DMA
+/// reports a finished descriptor that the port cannot see, so an idle line
+/// never trips it.
+///
+/// Progress is counted in descriptors, not bytes: a descriptor closed with no
+/// byte in it still counts, so it cannot look like a stall.
 ///
 /// One case it misses: the DMA's status is one bit, so when the stalled
 /// descriptor and one before it finish between two polls and the earlier one
@@ -115,7 +128,7 @@ pub const STALL_US: u64 = 30_000;
 /// arrive (docs/TODO.md §4).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct StallWatch {
-    /// Bytes the port has seen so far: taken plus available.
+    /// Descriptors the port has seen closed so far: taken plus available.
     seen: u64,
     /// The first poll at which the DMA had finished a descriptor that was not
     /// yet visible.
@@ -134,8 +147,9 @@ impl StallWatch {
 
     /// Returns whether the ring has stalled, at a poll at `now_us`.
     ///
-    /// `visible` is the bytes the port has taken since the ring started plus
-    /// the bytes it can take now; it never decreases while the ring runs.
+    /// `visible` is the descriptors the port has taken since the ring started
+    /// plus the closed ones it can take now; it never decreases while the
+    /// ring runs.
     /// `dma_done` says whether the DMA finished a descriptor since the last
     /// poll (its done or EOF status), read and cleared after `visible`: a
     /// descriptor that finishes between the two reads then shows up at the

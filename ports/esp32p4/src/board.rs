@@ -21,7 +21,6 @@
 
 use core::mem::MaybeUninit;
 
-use esp_hal::dma::{BurstConfig, DmaDescriptor, Preparation};
 use esp_hal::gpio::{AnyPin, Flex};
 use esp_hal::i2c::master::{Config as HalI2cConfig, Error as HalI2cError, I2c, SoftwareTimeout};
 use esp_hal::peripherals::{DMA, GPIO, I2C0, IO_MUX, SPI2, UART1};
@@ -296,7 +295,12 @@ impl crate::uart1::Chip for UartChip {
     // The HP internal RAM's uncached alias (docs/verification-report.md §77).
     const UNCACHED: usize = 0x4000_0000;
 
-    // `StallWatch` covers the ring stall of docs/verification-report.md §72.
+    // The HP L2MEM, where the alias above holds (`memory.x` of esp-hal;
+    // `UART_RING` is in `.bss` there).
+    const UNCACHED_SPAN: core::ops::Range<usize> = 0x4FF0_0000..0x4FFC_0000;
+
+    // `StallWatch` guards the ring against a stall such as the one of
+    // docs/verification-report.md §72 (see `uart_rx::StallWatch`).
     const WATCH_STALL: bool = true;
 
     fn sync_uart1() {
@@ -326,16 +330,6 @@ impl crate::uart1::Chip for UartChip {
         // `len` describe a static of this firmware in internal RAM, so they
         // fit in 32 bits.
         unsafe { Cache_WriteBack_Addr(1 << 4, addr as u32, len as u32) };
-    }
-
-    fn preparation(start: *mut DmaDescriptor) -> Preparation {
-        Preparation {
-            start,
-            accesses_psram: false,
-            burst_transfer: BurstConfig::default(),
-            check_owner: None,
-            auto_write_back: true,
-        }
     }
 }
 

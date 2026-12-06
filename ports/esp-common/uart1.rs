@@ -45,12 +45,15 @@
 //!   (docs/verification-report.md §80).
 
 use core::marker::PhantomData;
-use core::mem::MaybeUninit;
-use core::ptr::{self, addr_of, addr_of_mut};
+use core::mem::{offset_of, size_of, MaybeUninit};
+use core::ops::Range;
+use core::ptr;
 use core::sync::atomic::{fence, Ordering};
 
 use esp_hal::delay::Delay;
-use esp_hal::dma::{DmaDescriptor, DmaDescriptorFlags, DmaRxBuffer, Owner, Preparation};
+use esp_hal::dma::{
+    BurstConfig, DmaDescriptor, DmaDescriptorFlags, DmaRxBuffer, Owner, Preparation,
+};
 use esp_hal::gpio::AnyPin;
 use esp_hal::peripherals::{DMA_CH0, UART1, UHCI0};
 use esp_hal::uart::uhci::{self, Uhci, UhciDmaRxTransfer, UhciRx, UhciTx};
@@ -72,8 +75,12 @@ pub trait Chip {
     /// internal RAM is not cached.
     const UNCACHED: usize;
 
-    /// Whether the ring needs the stall watchdog (`StallWatch`, on the P4
-    /// only; docs/verification-report.md §72).
+    /// The addresses at which `UNCACHED` reaches the same memory past the
+    /// cache. `Uart1::new` refuses a ring outside it.
+    const UNCACHED_SPAN: Range<usize>;
+
+    /// Whether the ring runs the stall watchdog (`StallWatch`, on the P4
+    /// only).
     const WATCH_STALL: bool;
 
     /// Latches UART1's configuration registers, on a chip whose UART takes
@@ -93,11 +100,19 @@ pub trait Chip {
     /// Writes the data cache back to memory over `len` bytes at `addr`, on a
     /// chip whose internal RAM is cached (P4); nothing elsewhere.
     fn writeback(addr: usize, len: usize);
+}
 
-    /// What the GDMA needs to start a receive transfer at `start`: no PSRAM,
-    /// the default burst, the owner check left to the channel. Per chip only
-    /// because esp-hal has `Preparation::accesses_psram` on some chips.
-    fn preparation(start: *mut DmaDescriptor) -> Preparation;
+/// Orders the CPU's accesses to the ring, and to the DMA's registers, before
+/// and after it: none moves across. On RISC-V (C5, P4) `fence iorw, iorw`,
+/// which also covers device and I/O memory, where the `fence rw, rw` of a
+/// Rust fence does not; on Xtensa (S3) the Rust fence, a `memw`.
+fn order() {
+    fence(Ordering::SeqCst);
+    #[cfg(target_arch = "riscv32")]
+    // SAFETY: a fence instruction; it touches no memory and no register.
+    unsafe {
+        core::arch::asm!("fence iorw, iorw", options(nostack, preserves_flags));
+    }
 }
 
 /// The body of `Chip::dma_rx_status` for the interrupt registers of GDMA
@@ -138,8 +153,13 @@ pub(crate) use dma_rx_clear;
 /// The receive ring's memory: the data buffer, then its descriptors.
 ///
 /// 64-byte aligned and padded to it, so that on the P4 no cache line holds
-/// both this ring and another static: the write-back in `Uart1::new` touches
-/// nothing else.
+/// both this ring and anything else. That is what keeps the ring's lines
+/// clean: a line shared with another static would turn dirty when the CPU
+/// writes that static, and its write-back, whenever the cache evicts it,
+/// would put old ring bytes over what the DMA wrote (the fault of
+/// docs/verification-report.md §77). It also keeps the write-back in
+/// `Uart1::new` off everything else. Keep the alignment, and keep `Ring` a
+/// static of its own, not a field of another struct.
 #[repr(C, align(64))]
 pub struct Ring {
     buf: [u8; RING_LEN],
@@ -155,9 +175,9 @@ type Transfer<C> = UhciDmaRxTransfer<'static, Blocking, RxRing<C>>;
 /// port has read is put back at the end (`RingView::pop`). The DMA stops at
 /// the end of the chain, which `take` reports as a loss. It may also stop
 /// with one descriptor free, if it entered the last one before `pop` linked
-/// another behind it; the ring then held at least `(RING_DESCS - 1) *
-/// RING_CHUNK` bytes, which `uart_rx` keeps at or above the 4096 that
-/// wit/uart.wit promises.
+/// another behind it; the ring then held `RING_DESCS - 1` closed
+/// descriptors, which `uart_rx::RING_DESCS` keeps enough for what
+/// wit/uart.wit promises (4096 bytes or 32 bursts, whichever fills first).
 ///
 /// The DMA gets the addresses the CPU's data cache uses; the CPU itself
 /// reads and writes the ring only at `Chip::UNCACHED` past them, with
@@ -168,36 +188,42 @@ pub struct RxRing<C: Chip> {
 }
 
 impl<C: Chip> RxRing<C> {
-    /// Descriptor `i`, at the address the DMA uses.
-    fn desc(&self, i: usize) -> *mut DmaDescriptor {
-        // SAFETY: `i < RING_DESCS`, so the pointer stays inside `Ring`.
-        unsafe {
-            addr_of_mut!((*self.ring).desc)
-                .cast::<DmaDescriptor>()
-                .add(i)
-        }
+    /// The address of descriptor `i`, as the DMA uses it.
+    ///
+    /// Addresses are computed as integers: the CPU's addresses lie past the
+    /// end of `Ring` (the P4's alias), where pointer arithmetic on a pointer
+    /// into `Ring` would leave its allocation.
+    fn desc_addr(&self, i: usize) -> usize {
+        debug_assert!(i < RING_DESCS);
+        self.ring as usize + offset_of!(Ring, desc) + i * size_of::<DmaDescriptor>()
     }
 
-    /// Descriptor `i`, at the address the CPU uses.
-    fn desc_cpu(&self, i: usize) -> *mut DmaDescriptor {
-        (self.desc(i) as usize + C::UNCACHED) as *mut DmaDescriptor
+    /// Descriptor `i`, at the address the DMA uses.
+    fn desc(&self, i: usize) -> *mut DmaDescriptor {
+        self.desc_addr(i) as *mut DmaDescriptor
     }
 
     /// The bytes of descriptor `i`, at the address the DMA uses.
     fn chunk(&self, i: usize) -> *mut u8 {
-        // SAFETY: `i < RING_DESCS`, so the pointer stays inside `Ring`.
-        unsafe {
-            addr_of_mut!((*self.ring).buf)
-                .cast::<u8>()
-                .add(i * RING_CHUNK)
-        }
+        debug_assert!(i < RING_DESCS);
+        (self.ring as usize + offset_of!(Ring, buf) + i * RING_CHUNK) as *mut u8
+    }
+
+    /// The field at `offset` of descriptor `i`, at the address the CPU uses:
+    /// past the data cache, `Chip::UNCACHED` beyond the DMA's.
+    fn field<T>(&self, i: usize, offset: usize) -> *mut T {
+        (self.desc_addr(i) + C::UNCACHED + offset) as *mut T
     }
 
     /// The flags of descriptor `i` as the DMA last wrote them.
     fn flags(&self, i: usize) -> DmaDescriptor {
-        // SAFETY: the address is descriptor `i` past the data cache, which
-        // `Chip::UNCACHED` keeps valid.
-        let flags = unsafe { ptr::read_volatile(addr_of!((*self.desc_cpu(i)).flags)) };
+        let p = self.field::<DmaDescriptorFlags>(i, offset_of!(DmaDescriptor, flags));
+        // SAFETY: `p` is the flags word of descriptor `i` (`i < RING_DESCS`,
+        // inside `Ring`), reached through `Chip::UNCACHED`, which
+        // `Uart1::new` checked covers the ring; the word is aligned and the
+        // ring lives as long as `self`. A volatile read of it races with
+        // nothing the CPU does, and the DMA writes the word whole.
+        let flags = unsafe { ptr::read_volatile(p) };
         DmaDescriptor {
             flags,
             ..DmaDescriptor::EMPTY
@@ -208,20 +234,30 @@ impl<C: Chip> RxRing<C> {
     /// `next` is cleared first: once the previous descriptor points here,
     /// the DMA may enter it at once.
     fn give(&self, i: usize) {
-        let d = self.desc_cpu(i);
-        // SAFETY: as `flags`. The DMA does not own descriptor `i`: the CPU
-        // has read it (`pop`), or the transfer has not started (`prepare`).
+        let next = self.field::<*mut DmaDescriptor>(i, offset_of!(DmaDescriptor, next));
+        let flags = self.field::<DmaDescriptorFlags>(i, offset_of!(DmaDescriptor, flags));
+        // SAFETY: `next` and `flags` are those words of descriptor `i`
+        // (`i < RING_DESCS`, inside `Ring`), aligned, reached through
+        // `Chip::UNCACHED`, which `Uart1::new` checked covers the ring. The
+        // DMA does not own descriptor `i` and no descriptor points at it:
+        // the CPU has just read it (`pop`, before `link` points the previous
+        // one here), or the transfer has not started (`prepare`). So the DMA
+        // neither reads nor writes these words now.
         unsafe {
-            ptr::write_volatile(addr_of_mut!((*d).next), ptr::null_mut());
-            ptr::write_volatile(addr_of_mut!((*d).flags), empty_flags());
+            ptr::write_volatile(next, ptr::null_mut());
+            ptr::write_volatile(flags, empty_flags());
         }
     }
 
     /// Points descriptor `i` at descriptor `j`.
     fn link(&self, i: usize, j: usize) {
-        // SAFETY: as `flags`. Only `next` is written; the DMA writes only the
-        // flags word of a descriptor it owns, so the two never overlap.
-        unsafe { ptr::write_volatile(addr_of_mut!((*self.desc_cpu(i)).next), self.desc(j)) };
+        let next = self.field::<*mut DmaDescriptor>(i, offset_of!(DmaDescriptor, next));
+        // SAFETY: `next` is that word of descriptor `i` (`i < RING_DESCS`,
+        // inside `Ring`), aligned, reached through `Chip::UNCACHED`, which
+        // `Uart1::new` checked covers the ring. The DMA writes only the flags
+        // word of a descriptor it owns and reads `next` only to move on, so a
+        // volatile write of `next` never tears what it reads.
+        unsafe { ptr::write_volatile(next, self.desc(j)) };
     }
 }
 
@@ -242,17 +278,27 @@ unsafe impl<C: Chip> DmaRxBuffer for RxRing<C> {
 
     fn prepare(&mut self) -> Preparation {
         for i in 0..RING_DESCS {
-            let d = self.desc_cpu(i);
-            // SAFETY: as `RxRing::flags`; no transfer holds the ring.
-            unsafe { ptr::write_volatile(addr_of_mut!((*d).buffer), self.chunk(i)) };
+            let buffer = self.field::<*mut u8>(i, offset_of!(DmaDescriptor, buffer));
+            // SAFETY: `buffer` is that word of descriptor `i`
+            // (`i < RING_DESCS`, inside `Ring`), aligned, reached through
+            // `Chip::UNCACHED`, which `Uart1::new` checked covers the ring.
+            // No transfer holds the ring, so the DMA reads none of it.
+            unsafe { ptr::write_volatile(buffer, self.chunk(i)) };
             self.give(i);
             if i > 0 {
                 self.link(i - 1, i);
             }
         }
         // Every write above reaches memory before the DMA is started.
-        fence(Ordering::SeqCst);
-        C::preparation(self.desc(0))
+        order();
+        // No PSRAM, the default burst, the owner check left to the channel.
+        Preparation {
+            start: self.desc(0),
+            accesses_psram: false,
+            burst_transfer: BurstConfig::default(),
+            check_owner: None,
+            auto_write_back: true,
+        }
     }
 
     fn into_view(self) -> RingView<C> {
@@ -271,17 +317,18 @@ pub struct RingView<C: Chip> {
 }
 
 impl<C: Chip> RingView<C> {
-    /// Bytes in the descriptors the DMA has closed and the port not read.
-    fn available_bytes(&self) -> usize {
-        let mut n = 0;
+    /// The descriptors the DMA has closed and the port not read: (how many,
+    /// the bytes in them).
+    fn available(&self) -> (usize, usize) {
+        let mut bytes = 0;
         for k in 0..RING_DESCS {
             let d = self.ring.flags((self.idx + k) % RING_DESCS);
             if d.owner() == Owner::Dma {
-                break;
+                return (k, bytes);
             }
-            n += d.len();
+            bytes += d.len();
         }
-        n
+        (RING_DESCS, bytes)
     }
 
     /// Moves the next descriptor's bytes into `out` and hands the descriptor
@@ -295,18 +342,24 @@ impl<C: Chip> RingView<C> {
             return None;
         }
         // The bytes are read after the flags that say they are there.
-        fence(Ordering::SeqCst);
+        order();
         let n = d.len().min(RING_CHUNK);
-        let src = (self.ring.chunk(i) as usize + C::UNCACHED) as *const u8;
-        for (k, b) in out[..n].iter_mut().enumerate() {
-            // SAFETY: `k < RING_CHUNK`, inside descriptor `i`'s bytes, past
-            // the data cache.
-            *b = unsafe { ptr::read_volatile(src.add(k)) };
+        let src = self.ring.chunk(i) as usize + C::UNCACHED;
+        // Whole words: `chunk` is `RING_CHUNK`-aligned (`Ring` is 64-byte
+        // aligned and `buf` comes first), so the words stay inside it.
+        for (w, dst) in out[..n].chunks_mut(4).enumerate() {
+            // SAFETY: word `w` of descriptor `i`'s bytes (`w < RING_CHUNK /
+            // 4`), aligned, inside `Ring`, reached through `Chip::UNCACHED`,
+            // which `Uart1::new` checked covers the ring. The DMA closed the
+            // descriptor (its flags say so, read before this) and writes it
+            // again only after `give` below.
+            let word = unsafe { ptr::read_volatile((src + 4 * w) as *const u32) };
+            dst.copy_from_slice(&word.to_le_bytes()[..dst.len()]);
         }
         // The bytes are read before the DMA may write the descriptor again.
-        fence(Ordering::SeqCst);
+        order();
         self.ring.give(i);
-        fence(Ordering::SeqCst);
+        order();
         self.ring.link((i + RING_DESCS - 1) % RING_DESCS, i);
         self.idx = (i + 1) % RING_DESCS;
         Some(n)
@@ -320,7 +373,8 @@ const STAGE: usize = UART_MAX_READ - 1 + RING_CHUNK;
 /// A running receive ring.
 struct Running<C: Chip> {
     transfer: Transfer<C>,
-    /// Bytes consumed from the ring since it started, for `StallWatch`.
+    /// Descriptors consumed from the ring since it started, for
+    /// `StallWatch`.
     taken: u64,
     watch: StallWatch,
     /// Bytes consumed from the ring and not yet handed out: the ring is
@@ -355,10 +409,18 @@ pub struct Uart1<C: Chip> {
 
 impl<C: Chip> Uart1<C> {
     /// Takes the ring's memory and builds the ring.
+    ///
+    /// # Panics
+    /// If the ring lies outside `Chip::UNCACHED_SPAN`: the CPU would then
+    /// reach other memory than the DMA, or none at all.
     pub fn new(mem: &'static mut MaybeUninit<Ring>) -> Self {
         let addr = mem.as_ptr() as usize;
+        assert!(
+            C::UNCACHED_SPAN.start <= addr && addr + size_of::<Ring>() <= C::UNCACHED_SPAN.end,
+            "uart1: ring outside the uncached alias"
+        );
         // The memory may be uninitialized (`.dram2_uninit`): zero all of it,
-        // in place, not through a 5.6 KiB value on the stack
+        // in place, not through a 6.9 KiB value on the stack
         // (docs/decisions.md A-17).
         // SAFETY: `mem` is valid for writes of one `Ring`.
         unsafe { ptr::write_bytes(mem.as_mut_ptr(), 0, 1) };
@@ -366,7 +428,7 @@ impl<C: Chip> Uart1<C> {
         // in the P4's cache; written back late they would overwrite what the
         // DMA received. After this the CPU reaches the ring only past the
         // cache (`RxRing`), so no line of it becomes dirty again.
-        C::writeback(addr, core::mem::size_of::<Ring>());
+        C::writeback(addr, size_of::<Ring>());
         Uart1 {
             open: None,
             ring: Some(RxRing {
@@ -517,7 +579,7 @@ impl<C: Chip> Uart1<C> {
     /// once. A ring that did not start over reports `io` once more when it
     /// finally does, for what it missed while stopped.
     pub fn take(&mut self, buf: &mut [u8], now_us: u64) -> BoardResult<UartTake> {
-        let Uart1 { open, ring, .. } = self;
+        let Uart1 { open, ring } = self;
         let open = open.as_mut().ok_or(ErrorCode::InvalidHandle)?;
         if let Some(Rx::Stopped(_)) = open.rx {
             // The ring did not start again after a loss, which `io` already
@@ -551,13 +613,13 @@ impl<C: Chip> Uart1<C> {
         //   descriptor that closed between the two reads as good data, and
         //   report their error one `take` late (the RP2350 port reads its
         //   count before `UARTRIS` for the same reason).
-        let available = run.transfer.available_bytes();
+        let (closed, available) = run.transfer.available();
         let (dma_stopped, dma_done) = C::dma_rx_status();
         let uart_lost = take_uart_errors();
         let stalled = C::WATCH_STALL
             && run
                 .watch
-                .stalled(now_us, dma_done, run.taken + available as u64);
+                .stalled(now_us, dma_done, run.taken + closed as u64);
         if uart_lost || dma_stopped || stalled {
             restart::<C>(&mut open.rx, ring);
             return Err(ErrorCode::Io);
@@ -573,10 +635,10 @@ impl<C: Chip> Uart1<C> {
                 break;
             };
             run.staged += k;
-            run.taken += k as u64;
+            run.taken += 1;
         }
         if run.staged < buf.len() {
-            // `available_bytes` counted bytes the ring did not hand over:
+            // `available` counted bytes the ring did not hand over:
             // the ring is not what it said, so treat it as a loss.
             restart::<C>(&mut open.rx, ring);
             return Err(ErrorCode::Io);
