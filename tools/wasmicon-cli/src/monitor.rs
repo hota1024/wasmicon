@@ -975,7 +975,8 @@ pub fn hand_build_hint(id: &str, board: &Profile) -> String {
     );
     format!(
         "the board runs `{id}`, a build by hand, which no installed build matches: \
-         pass its ELF with --elf\n  (`cargo build --release` in the port leaves it at `{file}`)"
+         pass its ELF with --elf\n  (`{}` leaves it at `{file}`)",
+        crate::fw::build_command(board, &["trace"])
     )
 }
 
@@ -1522,6 +1523,7 @@ mod tests {
         let hint = hand_build_hint("0.1.0+dev/esp32s3/trace", &profile::ESP32S3);
         assert!(hint.contains("--elf"), "{hint}");
         assert!(hint.contains("wasmicon-esp32s3"), "{hint}");
+        assert!(hint.contains("build.sh"), "{hint}");
         // A build by hand is never taken for the release it was made from.
         assert_eq!(crate::fw::installed_release("0.1.0+dev"), None);
     }
