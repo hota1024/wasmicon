@@ -15,6 +15,7 @@
 
 pub mod assets;
 pub mod backends;
+pub mod console_in;
 pub mod fifo_console;
 pub mod fmt;
 pub mod identity;
@@ -34,7 +35,6 @@ use wasmicon_core::error::{Error, Result, Trap};
 use wasmicon_core::generated::display::PixelFormat;
 use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
-use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_core::generated::uart::{Parity, StopBits};
 use wasmicon_core::generated::{self, ErrorCode, HostFn};
@@ -92,6 +92,10 @@ pub fn uart_pause_us(baud: u32) -> u32 {
 /// Most bytes one `uart.port.read` takes, so the trace carries every byte
 /// (docs/abi-spec.md §9) and a hardware trace replays on the host.
 pub const UART_MAX_READ: usize = 32;
+
+/// How long `console.read` sleeps between two looks at the input: a USB
+/// packet comes at most once a millisecond on a full-speed bus.
+const CONSOLE_PAUSE_US: u32 = 1000;
 
 const _: () = assert!(
     UART_MAX_READ <= TRACE_BYTES_IN_FULL && UART_MAX_READ <= SCRATCH,
@@ -232,8 +236,29 @@ pub trait Board {
     fn sleep_ms(&mut self, ms: u32);
     fn sleep_us(&mut self, us: u32);
 
-    /// The guest's `log` output. UTF-8 is not validated (docs/abi-spec.md §4.2).
-    fn log(&mut self, level: LogLevel, message: &[u8]);
+    /// The guest's `console.write` bytes (wit/console.wit), at least one.
+    /// Never waits for a PC: bytes that do not fit are dropped whole and
+    /// counted by the port.
+    fn console_write(&mut self, data: &[u8]);
+
+    /// The app imports `console.read`: from now on the port keeps what the
+    /// PC sends, and drops what came before, in its buffer and still in the
+    /// peripheral (`console_in::ConsoleIn::keep`). The default is for a port
+    /// without console input.
+    fn console_keep_input(&mut self) {}
+
+    /// The app is over (`Hal::release_all`, after `run` or a failed
+    /// instantiate): the port drops input again and empties its buffer.
+    fn console_release_input(&mut self) {}
+
+    /// Takes exactly `buf.len()` bytes (1 to `UART_MAX_READ`) the PC sent if
+    /// that many are buffered, without waiting, as `uart_take` does for the
+    /// UART; `Hal` runs the timeout loop. The default is for a port without
+    /// console input: `Waiting`, so a read waits out its timeout as it would
+    /// on a board where nothing was typed.
+    fn console_take(&mut self, _buf: &mut [u8]) -> UartTake {
+        UartTake::Waiting
+    }
 
     /// One trace line (without a newline). The port sends it to the serial port or similar.
     fn trace(&mut self, line: &[u8]);
@@ -756,6 +781,10 @@ impl<B: Board> Hal<B> {
         if self.uart_baud.take().is_some() {
             board.uart_close(UART_GUEST_INDEX);
         }
+        // The app is over, so nothing reads the console any more: drop input
+        // again, or a terminal still typing into the board would stall
+        // (docs/console-proposal.md §5).
+        board.console_release_input();
     }
 
     /// The UART behind an open port handle.
@@ -788,13 +817,28 @@ impl<B: Board> Hal<B> {
         timeout_ms: u32,
         pause_us: u32,
     ) -> BoardResult<()> {
+        self.wait_take(len, timeout_ms, pause_us, |board, buf| {
+            board.uart_take(index, buf)
+        })
+    }
+
+    /// The loop of `uart_read`, shared with `console.read`: tries `take` on
+    /// `scratch[..len]` until it reports the bytes taken or the deadline
+    /// passes.
+    fn wait_take(
+        &mut self,
+        len: usize,
+        timeout_ms: u32,
+        pause_us: u32,
+        mut take: impl FnMut(&mut B, &mut [u8]) -> BoardResult<UartTake>,
+    ) -> BoardResult<()> {
         let deadline = self
             .board
             .now_us()
             .saturating_add(u64::from(timeout_ms) * 1000);
         loop {
             let expired = self.board.now_us() >= deadline;
-            match self.board.uart_take(index, &mut self.scratch[..len])? {
+            match take(&mut self.board, &mut self.scratch[..len])? {
                 UartTake::Taken => return Ok(()),
                 UartTake::Never => return Err(ErrorCode::Timeout),
                 UartTake::Waiting if expired => return Err(ErrorCode::Timeout),
@@ -1102,6 +1146,55 @@ fn write_bytes(out: &mut Buf<'_>, data: &[u8]) {
     }
 }
 
+/// The longest escaped `console.write` text traced whole; a longer one is
+/// cut to `CONSOLE_TRACE_HEAD` bytes and a length and CRC-32, so the line
+/// fits `LINE` on every board instead of being cut where the buffer ends.
+pub const CONSOLE_TRACE_FULL: usize = 120;
+
+/// The bytes of a long `console.write` traced before its length and CRC.
+pub const CONSOLE_TRACE_HEAD: usize = 31;
+
+// The folded form: two quotes, at most 4 characters a byte, and
+// `..len=<10 digits> crc32=<8>` (`..len=` 6, ` crc32=` 7: 31).
+const _: () = assert!(
+    CONSOLE_TRACE_FULL + 2 <= LINE && 2 + 4 * CONSOLE_TRACE_HEAD + 31 <= LINE,
+    "a console.write trace argument must fit LINE"
+);
+
+/// Length of `data` as `Buf::escaped` writes it.
+fn escaped_len(data: &[u8]) -> usize {
+    data.iter()
+        .map(|&b| match b {
+            b'\n' | b'\r' | b'\t' | b'"' | b'\\' => 2,
+            0x20..=0x7e => 1,
+            _ => 4,
+        })
+        .sum()
+}
+
+/// The `data` of `console.write` as escaped text (docs/abi-spec.md §9):
+/// whole when its escaped form is at most `CONSOLE_TRACE_FULL` characters,
+/// otherwise its first `CONSOLE_TRACE_HEAD` bytes, then `..len=<n>
+/// crc32=<hex>` after the closing quote, as `write_bytes` folds a long list.
+fn write_console_text(out: &mut Buf<'_>, data: &[u8]) {
+    if !out.is_on() {
+        return;
+    }
+    out.byte(b'"');
+    if escaped_len(data) <= CONSOLE_TRACE_FULL {
+        out.escaped(data);
+        out.byte(b'"');
+    } else {
+        // Fewer than `CONSOLE_TRACE_HEAD` bytes can escape past the limit too
+        // (30 control or non-ASCII bytes and a line end).
+        out.escaped(&data[..data.len().min(CONSOLE_TRACE_HEAD)]);
+        out.str("\"..len=");
+        out.u32(data.len() as u32);
+        out.str(" crc32=");
+        out.hex(crc32(data), 8);
+    }
+}
+
 impl<B: Board> Resolver for Hal<B> {
     fn resolve(&mut self, module: &str, name: &str, ty: &ExternType<'_>) -> Option<Extern> {
         // AssemblyScript's env.abort is the one import outside world app
@@ -1126,6 +1219,11 @@ impl<B: Board> Resolver for Hal<B> {
         }
         if desc.module.starts_with("wasmicon:device/touch@") && !self.board.touch_supported() {
             return None;
+        }
+        // Input is kept only for an app that can read it, so a terminal
+        // typing into any other app never stalls (docs/console-proposal.md §5).
+        if desc.host_fn == HostFn::ConsoleRead {
+            self.board.console_keep_input();
         }
         Some(Extern::Func(u32::from(desc.host_fn.index())))
     }
@@ -2021,19 +2119,46 @@ impl<B: Board> Resolver for Hal<B> {
             HostFn::TimeSleepMs => self.board.sleep_ms(args[0] as u32),
             HostFn::TimeSleepUs => self.board.sleep_us(args[0] as u32),
 
-            HostFn::LogLog => {
-                let level = args[0] as u32;
-                let msg = guest_slice(mem, args[1], args[2])?;
-                a.u32(level);
+            HostFn::ConsoleWrite => {
+                // Pass guest memory directly. Traced as text, so a log line
+                // stays readable (docs/abi-spec.md §9).
+                let data = guest_slice(mem, args[0], args[1])?;
+                write_console_text(&mut a, data);
+                if !data.is_empty() {
+                    self.board.console_write(data);
+                }
+            }
+            HostFn::ConsoleRead => {
+                let len = args[0] as u32;
+                let timeout_ms = args[1] as u32;
+                let cap = args[3] as u32;
+                a.u32(len);
                 a.str(", ");
-                a.byte(b'"');
-                a.escaped(msg);
-                a.byte(b'"');
-                let l = LogLevel::from_u32(level).unwrap_or(LogLevel::Info);
-                // Pass guest memory directly. A copy would truncate long messages
-                // and break them when cut in the middle of a UTF-8 sequence.
-                let msg = guest_slice(mem, args[1], args[2])?;
-                self.board.log(l, msg);
+                // A constant of the guest, as for `uart.port.read`.
+                a.u32(timeout_ms);
+                status = if len == 0 || len as usize > UART_MAX_READ || len > cap {
+                    ErrorCode::InvalidArgument.status()
+                } else {
+                    let n = len as usize;
+                    // Checked before the bytes are consumed, as for the UART.
+                    guest_slice(mem, args[2], u64::from(cap))?;
+                    guest_slice(mem, args[4], 4)?;
+                    match self.wait_take(n, timeout_ms, CONSOLE_PAUSE_US, |board, buf| {
+                        Ok(board.console_take(buf))
+                    }) {
+                        Ok(()) => {
+                            let dst = args[2] as u32 as usize;
+                            mem[dst..dst + n].copy_from_slice(&self.scratch[..n]);
+                            put_u32(mem, args[4], len)?;
+                            o.str("len=");
+                            o.u32(len);
+                            o.str(" data=");
+                            write_bytes(&mut o, &self.scratch[..n]);
+                            0
+                        }
+                        Err(e) => e.status(),
+                    }
+                };
             }
         }
 

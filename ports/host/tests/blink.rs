@@ -87,7 +87,7 @@ fn trace_escapes_guest_strings() {
         "one host call should be two lines:\n{trace}"
     );
     assert_eq!(
-        lines[0], r#"> wasmicon:hal/log@0.1.0/log(2, "a\nb\"c")"#,
+        lines[0], r#"> wasmicon:hal/console@0.1.0/write("a\nb\"c")"#,
         "not escaped"
     );
     assert_eq!(lines[1], "<");

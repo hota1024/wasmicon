@@ -3986,3 +3986,118 @@ What this does not say:
 
 - Why the CP2102N's stream jumps in its first seconds, and why after a run in which it paused.
 - The stream on the S3 and the P4 with 160 descriptors (the C5 ran it).
+
+## 81. `wasmicon:hal/console` on the ESP32-S3, C5, P4 and the RP2350 (2026-12-06)
+
+Question: stages 0 and 5 of docs/console-proposal.md §9 on the boards on the Mac. Does a full
+console input buffer hold the PC back without losing bytes? Does opening the port like a plain
+terminal reset an ESP chip? Does `apps/console-echo-rs` answer what is typed, and does its trace
+match a host run fed the board's reads?
+
+Setup:
+
+- **Boards:**
+  - the Freenove ESP32-S3 on its native USB
+  - the Tab5's ESP32-P4 on its USB-C
+  - the ESP32-C5 kit on its `USB` port
+  - a Pico 2 W on its USB, its UART0 TX (GP0) on the Raspberry Pi Debug Probe's UART
+  - nothing else on their pins
+- **Firmware:** the ports of `feat/console` built with `trace`.
+  - ESP32-S3 / P4: 60714e7; ESP32-C5 / RP2350: 34a5081, the same port code.
+  - The ESP chips trace over RTT, flashed with `espflash flash`, with the ELF passed to probe-rs
+    with `--elf`.
+  - The RP2350 traces on UART0, flashed with `picotool load -u -v -x -t elf`.
+- **PC side:** pyserial 3.5 on macOS.
+
+Results:
+
+1. **A full input buffer holds the PC back, and nothing is lost.**
+   - **Guest:** a throwaway guest waits for a start byte and says `ready`. It then sleeps 5 s
+     without reading, reads in 32-byte reads (1-byte reads for the tail) until 3 s of silence,
+     and echoes every read.
+   - **PC side:** the PC sends a sequence of 4 KiB and of 16 KiB right after `ready`.
+
+   | Board | Bytes | Echoed equal | PC's send finished after `ready` |
+   |---|---|---|---|
+   | ESP32-S3 | 4,096 | yes | 4.85 s |
+   | ESP32-S3 | 16,384 | yes | 5.01 s |
+   | ESP32-P4 | 4,096 | yes | 4.86 s |
+   | ESP32-P4 | 16,384 | yes | 5.04 s |
+   | ESP32-C5 | 4,096 | yes | 4.85 s |
+   | ESP32-C5 | 16,384 | yes | 5.02 s |
+   | RP2350 | 4,096 | yes | 5.14 s |
+   | RP2350 | 16,384 | yes | 6.25 s |
+
+   - **The PC waits:** its writes finish only when the guest starts reading, so the
+     USB-Serial-JTAG refuses packets while the 256-byte buffer and the 64-byte FIFO are full.
+   - **The echo holds the sequence whole**, after the one or two start bytes the PC sent while it
+     waited for `ready`.
+   - **The RP2350 does not hang:** the firmware ran on through the 5 s with a packet left on the
+     console's OUT endpoint, its per-buffer interrupt off. With the interrupt on, an unread
+     packet would keep `USBCTRL_IRQ` pending and stop the core. It drains more slowly than the
+     ESP chips, since the endpoint is polled.
+
+2. **Opening the port resets the chip only when DTR is low.** Each port was opened while
+   `console-echo-rs` waited for input. A reset shows as the ROM banner (`rst:0x15
+   (USB_UART_CHIP_RESET)` on the S3, `rst:0x17 (CHIP_USB_UART_RESET)` on the P4).
+
+   | Open with | S3 | P4 | C5 |
+   |---|---|---|---|
+   | DTR and RTS high (pyserial's default; `cat`; `wasmicon monitor --console`) | no reset | no reset | no reset |
+   | DTR low, RTS low or high (set by pyserial before `open`) | reset | reset | reset (`rst:0x15 (USB_UART_HPSYS)`) |
+
+   The RP2350's console does not reset the chip on DTR; it sends only while DTR is high
+   (docs/decisions.md A-12).
+
+   A terminal that keeps both lines high, as `cat` and the CLI do, talks to the app without
+   resetting it.
+
+3. **`console-echo-rs` answers on all four boards.**
+   - **Run:** `wasmicon monitor --board <board> --elf <elf> --idle 0 --timeout 25` captured the
+     ESP traces, and `wasmicon monitor --port <Debug Probe UART> --idle 0` the RP2350's. Meanwhile a script typed `hello\r`, `wasmicon console\r\n`, 70 × `x` + `\r` and `quit\r`.
+   - **The console showed:**
+     - `echo: hello`, then `echo: wasmicon console`: CR LF ended one line, not two
+     - the 70-byte line, cut at 64 bytes into two echoes
+     - `[info] console-echo done`
+   - **Traces:** each board traced 230 lines, with 100 console reads, the first of them a
+     `timeout`. `wasmicon trace replay --console` turned them into a replay;
+     `wasmicon run --console-replay` with it gave `match: 230 lines` against the board on all
+     four.
+
+4. **Typing into `wasmicon monitor --console` reaches the app**, after a fix.
+   - **Bug:** the first try, through `script` for a terminal, typed a line and then read
+     `console gone` again and again. `monitor::open` opened the port read-only, so every write
+     failed.
+   - **Fix:** it now opens it for writing too when it sends input (`monitor::open_for`).
+   - **After the fix:** `typed at a terminal` came back as `echo: typed at a terminal`, and
+     `quit` ended the app, on the RP2350 and the C5.
+
+5. **The probe takes the console's queued output.**
+   - **Lost:** in result 3 the console showed nothing from before the script opened it. The boot
+     lines, `[info] console-echo start` and the first prompt were gone.
+   - **Kept without the probe:** after a plain `espflash reset` they were still queued a few
+     seconds later, and `cat` read them.
+   - **Lost again with the probe:** after a `probe-rs attach`, nothing was queued.
+   - **Not new:** the guest's `log` lines took the same path before this change.
+   - **The talk script missed them on the RP2350 too, for another reason:** pyserial empties the
+     input when it opens a port (the macOS flush of `tools/wasmicon-cli/src/console.rs` item 3).
+     `wasmicon monitor --console` read the RP2350's boot lines and first prompt in full.
+
+6. **After the review fixes, input is dropped again once the app is over.**
+   - **Firmware:** the C5 and the RP2350 were rebuilt with the fixes of the code review of #43:
+     `release_all` drops input, the port drops bytes left from before the app, and a short
+     `console.write` that escapes past the limit is folded instead of panicking.
+   - **Test:** `console-echo-rs` was ended with `quit`, then the PC sent 32 KiB with a 5 s write
+     timeout. On both boards it went out in 0.05 s or less. Before the fix the board would have
+     kept holding input: 256 bytes in the buffer and a packet in the peripheral, then the PC
+     blocked.
+   - **Still holds the PC back while the app runs:** result 1's 16 KiB run passed again on both
+     (5.02 s on the C5, 6.24 s on the RP2350).
+   - **Echo and trace:** on the RP2350, typing through `monitor --console` and the trace against
+     a host replay (`match: 230 lines`) passed again.
+
+What this does not say:
+
+- Why the probe's attach empties the USB-Serial-JTAG output.
+- A guest that computes for long without a host call while the PC types (the ESP ports move
+  input only when polled). The FIFO should hold the PC back the same way, but it was not tried.

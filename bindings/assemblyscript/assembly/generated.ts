@@ -254,24 +254,38 @@ export declare function time_sleep_ms(ms: u32): void;
 @external("wasmicon:hal/time@0.1.0", "sleep-us")
 export declare function time_sleep_us(us: u32): void;
 
-// ---- wasmicon:hal/log@0.1.0 ----
+// ---- wasmicon:hal/console@0.1.0 ----
 
 /**
- * Debug output. The host usually writes it to the serial console.
+ * The board's console: a byte stream between the app and the developer's PC.
+ * On a board it is the board's own USB serial port (USB CDC), the port that
+ * `wasmicon monitor --console` reads; on the host it is the terminal.
+ * The firmware writes its own lines (the identity, the trap reason) to the same
+ * stream, always at the start of a line.
  */
-
-export enum LogLevel {
-  Error = 0,
-  Warn = 1,
-  Info = 2,
-  Debug = 3,
-}
 
 /**
- * Writes `message` (UTF-8) to the log. The host appends the newline.
+ * Sends `data` to the PC. Never waits for the PC: when no PC is reading, or the
+ * host's buffer is full, the whole of `data` is dropped and counted, and the count
+ * is shown to the PC later. The call behaves the same either way, so an app cannot
+ * tell whether anything was read. Bytes go out unchanged; end a line with "\r\n"
+ * for a plain terminal. Empty `data` does nothing. A write of up to 512 bytes fits
+ * on every board; a longer one may be dropped whole.
  */
-@external("wasmicon:hal/log@0.1.0", "log")
-export declare function log_log(level: u32, messagePtr: usize, messageLen: u32): void;
+@external("wasmicon:hal/console@0.1.0", "write")
+export declare function console_write(dataPtr: usize, dataLen: u32): void;
+
+/**
+ * Reads exactly `len` bytes (1 to 32) sent by the PC, waiting at most `timeout-ms`
+ * milliseconds for them; 0 takes them only if they are already buffered.
+ * When fewer than `len` bytes arrive in time, it returns `timeout` and consumes
+ * nothing, so the bytes stay for the next read. Bytes sent before the app started
+ * are discarded.
+ * In the Wasmicon ABI the returned `list<u8>` is written into a buffer the caller
+ * provides.
+ */
+@external("wasmicon:hal/console@0.1.0", "read")
+export declare function console_read(len: u32, timeoutMs: u32, buf: usize, cap: u32, lenOut: usize): u32;
 
 // ---- wasmicon:hal/board@0.1.0 ----
 

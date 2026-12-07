@@ -305,27 +305,38 @@ void wasmicon_time_sleep_ms(uint32_t ms);
 WASMICON_IMPORT("wasmicon:hal/time@0.1.0", "sleep-us")
 void wasmicon_time_sleep_us(uint32_t us);
 
-// ---- wasmicon:hal/log@0.1.0 ----
+// ---- wasmicon:hal/console@0.1.0 ----
 
 /**
- * Debug output. The host usually writes it to the serial console.
+ * The board's console: a byte stream between the app and the developer's PC.
+ * On a board it is the board's own USB serial port (USB CDC), the port that
+ * `wasmicon monitor --console` reads; on the host it is the terminal.
+ * The firmware writes its own lines (the identity, the trap reason) to the same
+ * stream, always at the start of a line.
  */
-
-typedef enum wasmicon_log_level {
-    WASMICON_LOG_LEVEL_ERROR = 0,
-    WASMICON_LOG_LEVEL_WARN = 1,
-    WASMICON_LOG_LEVEL_INFO = 2,
-    WASMICON_LOG_LEVEL_DEBUG = 3,
-} wasmicon_log_level_t;
-
-/** Number of cases. Any other value is invalid (docs/abi-spec.md §4.1). */
-#define WASMICON_LOG_LEVEL_COUNT 4u
 
 /**
- * Writes `message` (UTF-8) to the log. The host appends the newline.
+ * Sends `data` to the PC. Never waits for the PC: when no PC is reading, or the
+ * host's buffer is full, the whole of `data` is dropped and counted, and the count
+ * is shown to the PC later. The call behaves the same either way, so an app cannot
+ * tell whether anything was read. Bytes go out unchanged; end a line with "\r\n"
+ * for a plain terminal. Empty `data` does nothing. A write of up to 512 bytes fits
+ * on every board; a longer one may be dropped whole.
  */
-WASMICON_IMPORT("wasmicon:hal/log@0.1.0", "log")
-void wasmicon_log_log(uint32_t level, const char *message_ptr, uint32_t message_len);
+WASMICON_IMPORT("wasmicon:hal/console@0.1.0", "write")
+void wasmicon_console_write(const uint8_t *data_ptr, uint32_t data_len);
+
+/**
+ * Reads exactly `len` bytes (1 to 32) sent by the PC, waiting at most `timeout-ms`
+ * milliseconds for them; 0 takes them only if they are already buffered.
+ * When fewer than `len` bytes arrive in time, it returns `timeout` and consumes
+ * nothing, so the bytes stay for the next read. Bytes sent before the app started
+ * are discarded.
+ * In the Wasmicon ABI the returned `list<u8>` is written into a buffer the caller
+ * provides.
+ */
+WASMICON_IMPORT("wasmicon:hal/console@0.1.0", "read")
+uint32_t wasmicon_console_read(uint32_t len, uint32_t timeout_ms, uint8_t *buf, uint32_t cap, uint32_t *len_out);
 
 // ---- wasmicon:hal/board@0.1.0 ----
 

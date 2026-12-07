@@ -432,7 +432,7 @@ fn a_trace_fix_names_a_release_only_when_it_is_installed() {
         let off = home.join("off.log");
         std::fs::write(
             &off,
-            format!("wasmicon id rp2350 fw={fw} git=x trace=off pages=4\n[wasm] hi\n"),
+            format!("wasmicon id rp2350 fw={fw} git=x trace=off pages=4\n[info] hi\n"),
         )
         .expect("writes");
         let (ok, out) = wasmicon(

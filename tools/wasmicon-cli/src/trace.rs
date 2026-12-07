@@ -16,8 +16,10 @@
 //!   or power-on. Left in, `grep` treats the file as binary and returns one
 //!   line (docs/verification-report.md §8).
 //! - Keep only lines starting with `>` or `<`. Banners and the guest's
-//!   `[wasm] ...` lines differ per board, so they are dropped. That is safe
-//!   because the same content appears in the trace as the `log` host call.
+//!   console output differ per board, so they are dropped. That is safe
+//!   because the guest's bytes appear in the trace as the `console.write`
+//!   host call, and a build that traces on a stream writes no guest bytes to
+//!   it, so none can pass for a trace line (docs/decisions.md A-21).
 //!
 //! The firmware identity (`wasmicon id ...`; docs/app-workflow.md §3.8) is
 //! not compared, but a warning is printed when the two logs disagree. The
@@ -56,6 +58,9 @@ pub struct ReplayOptions {
     pub touch: bool,
     /// Extract the UART reads (`run --uart-replay`) instead of the I2C reads.
     pub uart: bool,
+    /// Extract the console reads (`run --console-replay`) instead of the I2C
+    /// reads.
+    pub console: bool,
 }
 
 /// A normalized trace.
@@ -353,14 +358,19 @@ fn at(t: &Trace, i: usize) -> String {
     )
 }
 
-/// Reads and normalizes. Zero trace lines is an error, which names a build
-/// without the trace when the capture's identity line says `trace=off`.
+/// Reads and normalizes. A capture whose identity line says `trace=off` is
+/// an error, and so is one with zero trace lines.
+///
+/// `trace=off` is checked first, whatever lines are left: such a build
+/// copies the guest's console bytes to UART0 (docs/decisions.md A-21), and a
+/// guest line that starts with `> ` would otherwise pass for a trace line,
+/// so two such captures could compare as a match.
 fn read(path: &Path) -> Result<Trace> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read `{}`", path.display()))?;
     let t = normalize(&bytes);
-    if t.lines.is_empty() {
-        // The firmware says why: a build without the trace, the default
-        // one (docs/decisions.md A-20).
+    {
+        // The firmware says why there is no trace: a build without it, the
+        // default one (docs/decisions.md A-20).
         let identity = firmware_identity(&bytes);
         if let Some(id) = identity
             .as_deref()
@@ -379,11 +389,13 @@ fn read(path: &Path) -> Result<Trace> {
                     .to_string(),
             };
             bail!(
-                "no trace line in `{}`: its firmware says `trace=off`, a build without the trace\n  \
+                "no trace in `{}`: its firmware says `trace=off`, a build without the trace\n  \
                  (the default build). To capture one, {fix}",
                 path.display()
             );
         }
+    }
+    if t.lines.is_empty() {
         bail!(
             "no trace line found in `{}`.\n  \
              Lines starting with '> ' / '< ' (docs/abi-spec.md §9) are required. Check that\n  \
@@ -505,15 +517,30 @@ pub fn touch_reads(t: &Trace) -> Result<Vec<Vec<(u16, u16)>>> {
 /// When a successful read has no complete `data=` (a read is at most 32
 /// bytes, so a CRC-folded result means the trace is broken).
 pub fn uart_reads(t: &Trace) -> Result<Vec<UartReply>> {
+    reads_of(t, "uart", |line| {
+        line.starts_with(b"> wasmicon:hal/uart@") && contains(line, b"/[method]port.read(")
+    })
+}
+
+/// Extracts the result of each `console.read`, in trace order, as
+/// `uart_reads` does for the UART (the console never reports `io`).
+///
+/// # Errors
+/// As `uart_reads`.
+pub fn console_reads(t: &Trace) -> Result<Vec<UartReply>> {
+    reads_of(t, "console", |line| {
+        line.starts_with(b"> wasmicon:hal/console@") && contains(line, b"/read(")
+    })
+}
+
+/// The reads of the calls `is_read` picks, as replay lines.
+fn reads_of(t: &Trace, what: &str, is_read: impl Fn(&[u8]) -> bool) -> Result<Vec<UartReply>> {
     let timeout = format!(
         "< {}",
         wasmicon_core::generated::ErrorCode::Timeout.status()
     );
     let io = format!("< {}", wasmicon_core::generated::ErrorCode::Io.status());
     let mut out = Vec::new();
-    let is_read = |line: &[u8]| {
-        line.starts_with(b"> wasmicon:hal/uart@") && contains(line, b"/[method]port.read(")
-    };
     for result in call_results(t, is_read) {
         if result == timeout.as_bytes() {
             out.push(UartReply::Timeout);
@@ -528,7 +555,7 @@ pub fn uart_reads(t: &Trace) -> Result<Vec<UartReply>> {
         }
         let Some(bytes) = read_data(result).ok().filter(|b| !b.is_empty()) else {
             bail!(
-                "a uart read result does not carry its bytes in full: {}",
+                "a {what} read result does not carry its bytes in full: {}",
                 String::from_utf8_lossy(result)
             );
         };
@@ -553,6 +580,27 @@ pub fn format_uart_replay(reads: &[UartReply], source: &str) -> String {
             }
             UartReply::Timeout => s.push_str("timeout"),
             UartReply::Io => s.push_str("io"),
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// The form `run --console-replay` reads: the UART form without `io`.
+#[must_use]
+pub fn format_console_replay(reads: &[UartReply], source: &str) -> String {
+    let mut s =
+        format!("# Console reads extracted from {source} by wasmicon trace replay --console.\n");
+    s.push_str(
+        "# One line per console read: the bytes in hex separated by spaces, or `timeout`.\n",
+    );
+    for r in reads {
+        match r {
+            UartReply::Bytes(b) => {
+                let line: Vec<String> = b.iter().map(|b| format!("{b:02x}")).collect();
+                s.push_str(&line.join(" "));
+            }
+            UartReply::Timeout | UartReply::Io => s.push_str("timeout"),
         }
         s.push('\n');
     }
@@ -614,6 +662,14 @@ pub fn replay(opts: &ReplayOptions) -> Result<bool> {
             bail!("no uart read in `{}`", opts.log.display());
         }
         let text = format_uart_replay(&reads, &short(&opts.log));
+        return write_replay(opts.out.as_deref(), &text, reads.len());
+    }
+    if opts.console {
+        let reads = console_reads(&t)?;
+        if reads.is_empty() {
+            bail!("no console read in `{}`", opts.log.display());
+        }
+        let text = format_console_replay(&reads, &short(&opts.log));
         return write_replay(opts.out.as_deref(), &text, reads.len());
     }
     if opts.touch {
@@ -697,7 +753,7 @@ mod tests {
 
     #[test]
     fn drops_banners_and_guest_logs() {
-        let raw = b"wasmicon rp2040\n[wasm] blink start\n> a/b(1)\n< 0 [1]\n";
+        let raw = b"wasmicon rp2040\n[info] blink start\n> a/b(1)\n< 0 [1]\n";
         assert_eq!(text(&normalize(raw)), ["> a/b(1)", "< 0 [1]"]);
     }
 
@@ -714,7 +770,7 @@ mod tests {
     #[test]
     fn drops_cr_and_nul() {
         // A board's serial port emits NUL (docs/verification-report.md §8).
-        let raw = b"wasmicon esp32s3\r\n\0\0[wasm] x\r\n\0> a/b(1)\r\n< 0 [1]\r\n";
+        let raw = b"wasmicon esp32s3\r\n\0\0[info] x\r\n\0> a/b(1)\r\n< 0 [1]\r\n";
         assert_eq!(text(&normalize(raw)), ["> a/b(1)", "< 0 [1]"]);
     }
 
@@ -861,7 +917,7 @@ mod tests {
                 .expect("parsed")
                 .trace_off
         );
-        assert_eq!(IdLine::parse("[wasm] wasmicon id rp2350 trace=off"), None);
+        assert_eq!(IdLine::parse("[info] wasmicon id rp2350 trace=off"), None);
         assert_eq!(IdLine::parse("wasmicon id "), None);
     }
 

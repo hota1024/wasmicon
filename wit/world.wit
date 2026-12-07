@@ -9,7 +9,7 @@ world app {
     import i2c;
     import spi;
     import time;
-    import log;
+    import console;
     import board;
     import assets;
     import uart;

@@ -12,11 +12,13 @@
 # (docs/decisions.md A-20); a capture of it says `trace=off` in its identity
 # line and is refused here as having no trace line.
 #
-# A serial capture also contains the boot banner and the guest's log output
-# (`[wasm] ...`). The trace is only the `> ...` / `< ...` lines of
-# docs/abi-spec.md §9, so those are extracted. Dropping the `[wasm]` lines is
-# safe because the same content appears in the trace as the log host call
-# (if they were kept, a difference in one board's banner alone would be a mismatch).
+# A serial capture also contains the boot banner and, in a build whose UART0
+# carries no trace, the guest's console output. The trace is only the `> ...` /
+# `< ...` lines of docs/abi-spec.md §9, so those are extracted. Dropping the
+# other lines is safe because the guest's bytes appear in the trace as the
+# `console.write` host call (if they were kept, a difference in one board's
+# banner alone would be a mismatch). A build that traces on UART0 writes no
+# guest bytes there, so none can pass for a trace line (docs/decisions.md A-21).
 #
 # By docs/abi-spec.md §9, time never appears in the trace and GPIO numbers
 # looked up by role are already normalized to `role:led`, so no further
@@ -62,18 +64,23 @@ prepare() {
         echo "  capture again from the reset (wasmicon monitor --board <board>)" >&2
         exit 1
     fi
+    # The firmware's identity line says when it was built without the trace
+    # (docs/decisions.md A-20). Checked whatever lines are left: such a build
+    # copies the guest's console bytes to UART0, where a guest line starting
+    # with `> ` would pass for a trace line (docs/decisions.md A-21). The last
+    # identity line counts, as in `wasmicon trace diff`.
+    if LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -E '^wasmicon id ' | tail -n 1 \
+        | LC_ALL=C grep -q -E ' trace=off( |$)'; then
+        echo "$label ($src): no trace" >&2
+        echo "  the firmware says trace=off: it was built without the trace (the default build)." >&2
+        echo "  Flash a trace build (wasmicon fw install <version> --board <board> --variant trace," >&2
+        echo "  then wasmicon fw flash; or build the port with --features trace) and capture again" >&2
+        exit 1
+    fi
     normalize "$src" > "$dst"
     n=$(wc -l < "$dst" | tr -d ' ')
     if [ "$n" -eq 0 ]; then
         echo "$label ($src): no trace line found" >&2
-        # The firmware's identity line says when it was built without the
-        # trace (docs/decisions.md A-20).
-        if LC_ALL=C tr -d '\r\000' < "$src" | LC_ALL=C grep -a -q -E '^wasmicon id .* trace=off( |$)'; then
-            echo "  the firmware says trace=off: it was built without the trace (the default build)." >&2
-            echo "  Flash a trace build (wasmicon fw install <version> --board <board> --variant trace," >&2
-            echo "  then wasmicon fw flash; or build the port with --features trace) and capture again" >&2
-            exit 1
-        fi
         echo "  lines starting with '> ' / '< ' (docs/abi-spec.md §9) are required; check" >&2
         echo "  that the capture was not cut short and that no timestamp prefixes each line" >&2
         exit 1
@@ -84,16 +91,16 @@ prepare() {
 self_test() {
     cat > "$work/a.log" <<'SAMPLE'
 wasmicon rp2040
-[wasm] blink start
-> wasmicon:hal/log@0.1.0/log(2, "blink start")
+[info] blink start
+> wasmicon:hal/console@0.1.0/write("[info] blink start")
 <
 > wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)
 < 0 [1]
 SAMPLE
     # The same trace with a different banner and log line (as it is with a
     # different board).
-    printf 'wasmicon esp32s3\r\n[wasm] blink start\r\n' > "$work/b.log"
-    printf '> wasmicon:hal/log@0.1.0/log(2, "blink start")\r\n<\r\n' >> "$work/b.log"
+    printf 'wasmicon esp32s3\r\n[info] blink start\r\n' > "$work/b.log"
+    printf '> wasmicon:hal/console@0.1.0/write("[info] blink start")\r\n<\r\n' >> "$work/b.log"
     printf '> wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)\r\n< 0 [1]\r\n' >> "$work/b.log"
 
     normalize "$work/a.log" > "$work/a.trace"
@@ -112,15 +119,15 @@ SAMPLE
     fi
 
     # Two files without trace lines are not reported as a match.
-    printf 'wasmicon rp2040\r\n[wasm] blink start\r\n' > "$work/empty1.log"
-    printf 'wasmicon esp32s3\r\n[wasm] blink start\r\n' > "$work/empty2.log"
+    printf 'wasmicon rp2040\r\n[info] blink start\r\n' > "$work/empty1.log"
+    printf 'wasmicon esp32s3\r\n[info] blink start\r\n' > "$work/empty2.log"
     if sh "$0" "$work/empty1.log" "$work/empty2.log" > /dev/null 2>&1; then
         echo "self-test failed: two empty traces are reported as a match" >&2
         exit 1
     fi
 
     # A capture of a firmware without the trace is refused with the reason.
-    printf 'wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 trace=off pages=4\r\n[wasm] blink start\r\n' \
+    printf 'wasmicon rp2350\r\nwasmicon id rp2350 fw=0.1.0 trace=off pages=4\r\n[info] blink start\r\n' \
         > "$work/notrace.log"
     if sh "$0" "$work/a.log" "$work/notrace.log" > /dev/null 2> "$work/notrace.err"; then
         echo "self-test failed: a capture without the trace is reported as a match" >&2
@@ -128,6 +135,14 @@ SAMPLE
     fi
     if ! grep -q 'variant trace' "$work/notrace.err"; then
         echo "self-test failed: a trace=off capture does not name the fix" >&2
+        exit 1
+    fi
+
+    # Guest console lines that look like trace lines do not make a trace=off
+    # capture comparable (docs/decisions.md A-21).
+    printf '> echo: hi\r\n' >> "$work/notrace.log"
+    if sh "$0" "$work/notrace.log" "$work/notrace.log" > /dev/null 2>&1; then
+        echo "self-test failed: a trace=off capture with guest '> ' lines is reported as a match" >&2
         exit 1
     fi
 
@@ -140,8 +155,8 @@ SAMPLE
     # `grep -a` alone still passes (tr has removed the NUL, so grep does not
     # see binary data). `-a` is insurance against grep implementations that
     # treat other noise as binary; it cannot be detected here, but keep it.
-    printf 'wasmicon esp32s3\r\n\000\000[wasm] blink start\r\n' > "$work/nul.log"
-    printf '> wasmicon:hal/log@0.1.0/log(2, "blink start")\r\n<\r\n' >> "$work/nul.log"
+    printf 'wasmicon esp32s3\r\n\000\000[info] blink start\r\n' > "$work/nul.log"
+    printf '> wasmicon:hal/console@0.1.0/write("[info] blink start")\r\n<\r\n' >> "$work/nul.log"
     printf '\000> wasmicon:hal/gpio@0.1.0/[static]pin.open(role:led, 3)\r\n< 0 [1]\r\n' >> "$work/nul.log"
     normalize "$work/nul.log" > "$work/nul.trace"
     if ! diff -u "$work/a.trace" "$work/nul.trace" > /dev/null; then

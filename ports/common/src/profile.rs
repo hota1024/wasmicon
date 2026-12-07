@@ -37,7 +37,7 @@ pub struct Interfaces {
     pub i2c: bool,
     pub spi: bool,
     pub time: bool,
-    pub log: bool,
+    pub console: bool,
     pub board: bool,
     pub assets: bool,
     /// `wasmicon:device/display`.
@@ -67,7 +67,7 @@ impl Interfaces {
         i2c: true,
         spi: true,
         time: true,
-        log: true,
+        console: true,
         board: true,
         assets: true,
         display: false,

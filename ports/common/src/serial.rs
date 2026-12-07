@@ -1,19 +1,20 @@
-//! Serial output of the ports, one line at a time.
+//! Serial output of the ports: the firmware's lines and the guest's console.
 //!
 //! Every line the firmware prints goes through `Serial::write_line` whole: the
-//! guest `log`, the trace, and the firmware's own messages (banner, slot lines,
-//! trap reason). An output that may drop (a USB console of
-//! docs/decisions.md A-18, which must not hang without a host) can then drop a
-//! whole line and never cut one in two, which would glue the next trace line
-//! to its tail (docs/TODO.md §5-11). The kind lets an output pick what it
-//! carries. There is no method for bare bytes, so a caller cannot write half a
-//! line.
+//! trace and the firmware's own messages (banner, slot lines, trap reason).
+//! An output that may drop (a USB console of docs/decisions.md A-18, which
+//! must not hang without a host) can then drop a whole line and never cut one
+//! in two, which would glue the next trace line to its tail
+//! (docs/TODO.md §5-11). The kind lets an output pick what it carries.
+//!
+//! The guest's `console.write` is bytes, not lines (wit/console.wit), and
+//! goes through `Serial::write_console`. A guest may leave a line open, so an
+//! output that carries both starts each firmware line on a line of its own
+//! (`LineStart`): the trap reason is never glued to a guest's prompt.
 
 /// What a line is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LineKind {
-    /// A guest `log` call (`[wasm] ...`).
-    Log,
     /// A trace line (docs/abi-spec.md §9).
     Trace,
     /// The firmware's own output: banner, identity, slot lines, trap reason,
@@ -34,10 +35,27 @@ pub const UART_BAUD: u32 = 921_600;
 /// Serial output of a port.
 pub trait Serial {
     /// Writes `parts` back to back as one line and ends it with `LINE_END`.
-    /// `parts` hold no line end themselves, with one exception: a `Log` line
-    /// carries the guest's message as the guest wrote it, so a line end in it
-    /// shows as more than one line on the wire (docs/TODO.md §5-11).
+    /// `parts` hold no line end themselves.
     fn write_line(&mut self, kind: LineKind, parts: &[&[u8]]);
+
+    /// Writes the guest's `console.write` bytes as they are, to the outputs
+    /// that carry the console: the USB console, and UART0 where no trace
+    /// shares it (docs/console-proposal.md §3.3). Never waits for a host.
+    fn write_console(&mut self, data: &[u8]);
+
+    /// Keeps what the PC sends on the console from now on (the app imports
+    /// `console.read`). Does nothing by default: an output with no input.
+    fn keep_input(&mut self) {}
+
+    /// Drops input again, and what is buffered: the app is over. Does
+    /// nothing by default.
+    fn release_input(&mut self) {}
+
+    /// Takes exactly `out.len()` bytes the PC sent, if that many are
+    /// buffered, and returns whether it did. Never waits. False by default.
+    fn take_input(&mut self, _out: &mut [u8]) -> bool {
+        false
+    }
 
     /// Lets an output that sends in the background, with no interrupt of its
     /// own, move queued bytes on while the firmware waits (`sleep`, parking).
@@ -52,6 +70,42 @@ pub fn write_parts<F: FnMut(&[u8])>(parts: &[&[u8]], mut write: F) {
         write(part);
     }
     write(LINE_END);
+}
+
+/// Whether an output that carries the guest's console bytes is at the start
+/// of a line, so a firmware line written next needs no line end before it.
+pub struct LineStart(bool);
+
+impl LineStart {
+    /// At the start of a line: nothing has been written.
+    #[must_use]
+    pub const fn new() -> Self {
+        LineStart(true)
+    }
+
+    /// Notes guest bytes written to the output. Empty `data` changes nothing.
+    pub fn guest(&mut self, data: &[u8]) {
+        if let Some(&last) = data.last() {
+            self.0 = last == b'\n';
+        }
+    }
+
+    /// Notes a firmware line about to be written, and returns the line end
+    /// to write before it: `LINE_END` when a guest left a line open, else
+    /// nothing.
+    pub fn firmware(&mut self) -> &'static [u8] {
+        if core::mem::replace(&mut self.0, true) {
+            b""
+        } else {
+            LINE_END
+        }
+    }
+}
+
+impl Default for LineStart {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Start of the line a port writes where lines are missing

@@ -64,6 +64,8 @@ fn the_host_run_fills_in_the_run_time_fields() {
             touch_script: Vec::new(),
             jit,
             uart_replay: None,
+            console_echo: wasmicon_host::hal::ConsoleEcho::Quiet,
+            console_input: wasmicon_host::hal::ConsoleInput::Nothing,
         };
         let (out, result) = run_wasm_capture(wasm, opts);
         assert!(result.is_ok());

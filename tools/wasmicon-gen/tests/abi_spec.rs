@@ -41,8 +41,9 @@ const SPEC_SECTION_7: &[(&str, &str, &str)] = &[
     ("wasmicon:hal/time@0.1.0", "now-us", ":I"),
     ("wasmicon:hal/time@0.1.0", "sleep-ms", "i:"),
     ("wasmicon:hal/time@0.1.0", "sleep-us", "i:"),
-    // wasmicon:hal/log@0.1.0
-    ("wasmicon:hal/log@0.1.0", "log", "iii:"),
+    // wasmicon:hal/console@0.1.0
+    ("wasmicon:hal/console@0.1.0", "write", "ii:"),
+    ("wasmicon:hal/console@0.1.0", "read", "iiiii:i"),
     // wasmicon:hal/board@0.1.0
     ("wasmicon:hal/board@0.1.0", "pin-by-role", "iii:i"),
     // wasmicon:hal/assets@0.1.0
@@ -181,7 +182,7 @@ fn interfaces_follow_world_import_order() {
     assert_eq!(
         names,
         [
-            "types", "gpio", "i2c", "spi", "time", "log", "board", "assets", "uart"
+            "types", "gpio", "i2c", "spi", "time", "console", "board", "assets", "uart"
         ],
         "does not follow the import order of world app"
     );

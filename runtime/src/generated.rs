@@ -62,8 +62,10 @@ pub enum HostFn {
     TimeSleepMs,
     /// `sleep-us` in `wasmicon:hal/time@0.1.0`
     TimeSleepUs,
-    /// `log` in `wasmicon:hal/log@0.1.0`
-    LogLog,
+    /// `write` in `wasmicon:hal/console@0.1.0`
+    ConsoleWrite,
+    /// `read` in `wasmicon:hal/console@0.1.0`
+    ConsoleRead,
     /// `pin-by-role` in `wasmicon:hal/board@0.1.0`
     BoardPinByRole,
     /// `[static]blob.open` in `wasmicon:hal/assets@0.1.0`
@@ -139,36 +141,37 @@ impl HostFn {
             15 => Some(Self::TimeNowUs),
             16 => Some(Self::TimeSleepMs),
             17 => Some(Self::TimeSleepUs),
-            18 => Some(Self::LogLog),
-            19 => Some(Self::BoardPinByRole),
-            20 => Some(Self::AssetsBlobOpen),
-            21 => Some(Self::AssetsBlobLen),
-            22 => Some(Self::AssetsBlobRead),
-            23 => Some(Self::AssetsBlobDrop),
-            24 => Some(Self::UartPortOpen),
-            25 => Some(Self::UartPortWrite),
-            26 => Some(Self::UartPortFlush),
-            27 => Some(Self::UartPortRead),
-            28 => Some(Self::UartPortDrop),
-            29 => Some(Self::DisplayScreenOpen),
-            30 => Some(Self::DisplayScreenWidth),
-            31 => Some(Self::DisplayScreenHeight),
-            32 => Some(Self::DisplayScreenFormat),
-            33 => Some(Self::DisplayScreenFillRect),
-            34 => Some(Self::DisplayScreenWriteRect),
-            35 => Some(Self::DisplayScreenSetPalette),
-            36 => Some(Self::DisplayScreenPresent),
-            37 => Some(Self::DisplayScreenDrop),
-            38 => Some(Self::TouchPanelOpen),
-            39 => Some(Self::TouchPanelRead),
-            40 => Some(Self::TouchPanelDrop),
+            18 => Some(Self::ConsoleWrite),
+            19 => Some(Self::ConsoleRead),
+            20 => Some(Self::BoardPinByRole),
+            21 => Some(Self::AssetsBlobOpen),
+            22 => Some(Self::AssetsBlobLen),
+            23 => Some(Self::AssetsBlobRead),
+            24 => Some(Self::AssetsBlobDrop),
+            25 => Some(Self::UartPortOpen),
+            26 => Some(Self::UartPortWrite),
+            27 => Some(Self::UartPortFlush),
+            28 => Some(Self::UartPortRead),
+            29 => Some(Self::UartPortDrop),
+            30 => Some(Self::DisplayScreenOpen),
+            31 => Some(Self::DisplayScreenWidth),
+            32 => Some(Self::DisplayScreenHeight),
+            33 => Some(Self::DisplayScreenFormat),
+            34 => Some(Self::DisplayScreenFillRect),
+            35 => Some(Self::DisplayScreenWriteRect),
+            36 => Some(Self::DisplayScreenSetPalette),
+            37 => Some(Self::DisplayScreenPresent),
+            38 => Some(Self::DisplayScreenDrop),
+            39 => Some(Self::TouchPanelOpen),
+            40 => Some(Self::TouchPanelRead),
+            41 => Some(Self::TouchPanelDrop),
             _ => None,
         }
     }
 }
 
 /// All imports of the HAL and the device layer (docs/abi-spec.md §7).
-pub static IMPORTS: [ImportDesc; 41] = [
+pub static IMPORTS: [ImportDesc; 42] = [
     ImportDesc {
         module: "wasmicon:hal/gpio@0.1.0",
         name: "[static]pin.open",
@@ -278,10 +281,16 @@ pub static IMPORTS: [ImportDesc; 41] = [
         host_fn: HostFn::TimeSleepUs,
     },
     ImportDesc {
-        module: "wasmicon:hal/log@0.1.0",
-        name: "log",
-        sig: "iii:",
-        host_fn: HostFn::LogLog,
+        module: "wasmicon:hal/console@0.1.0",
+        name: "write",
+        sig: "ii:",
+        host_fn: HostFn::ConsoleWrite,
+    },
+    ImportDesc {
+        module: "wasmicon:hal/console@0.1.0",
+        name: "read",
+        sig: "iiiii:i",
+        host_fn: HostFn::ConsoleRead,
     },
     ImportDesc {
         module: "wasmicon:hal/board@0.1.0",
@@ -609,35 +618,6 @@ pub mod spi {
                 1 => Some(Self::Mode1),
                 2 => Some(Self::Mode2),
                 3 => Some(Self::Mode3),
-                _ => None,
-            }
-        }
-    }
-}
-
-/// Debug output. The host usually writes it to the serial console.
-pub mod log {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    #[repr(u32)]
-    pub enum Level {
-        Error = 0,
-        Warn = 1,
-        Info = 2,
-        Debug = 3,
-    }
-
-    impl Level {
-        /// Number of cases.
-        pub const COUNT: u32 = 4;
-
-        /// Converts from a discriminant. Out of range gives `None` (docs/abi-spec.md §4.1).
-        #[must_use]
-        pub const fn from_u32(v: u32) -> Option<Self> {
-            match v {
-                0 => Some(Self::Error),
-                1 => Some(Self::Warn),
-                2 => Some(Self::Info),
-                3 => Some(Self::Debug),
                 _ => None,
             }
         }

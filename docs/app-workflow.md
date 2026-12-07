@@ -267,8 +267,9 @@ path depends on the board family:
 
 - **RP2350 / RP2040**: the trace is on UART0, read through a USB-serial adapter.
 - **ESP32-S3, -C5, -P4**: the trace goes over RTT through the chip's USB-Serial-JTAG, read
-  with probe-rs (docs/decisions.md A-16). The guest `log` stays on UART0, and the
-  firmware's own lines (identity, slot, JIT, trap) go to both. RTT uses the JTAG interface
+  with probe-rs (docs/decisions.md A-16). The guest's `console` output goes to UART0 and
+  the USB console (A-21), and the firmware's own lines (identity, slot, JIT, trap) go to
+  both. RTT uses the JTAG interface
   of that USB device, not its serial interface. A firmware built with the `trace-uart`
   feature keeps the trace on UART0 instead.
 
@@ -818,7 +819,7 @@ existing thing that does the job today.
 | `new <name> --lang rust\|as` | Scaffold. Fills in the ABI-conformant build flags (§4.4) | Nothing |
 | ~~`build`~~ | **Not built.** It would be a thin wrapper that picks `cargo build --release` / `npm run build` by language; the flags live in the files `new` wrote (§4.4), so there is nothing to add | - |
 | `check <app.wasm> --board X` | Runs decode / validate / `Exec` / instantiate **on the real runtime**, **with that board's actual arena size** (§4.3) | Nothing (`wasm-tools validate` sees neither the import table nor the board limits) |
-| `run <app.wasm> [--trace] [--i2c-replay f] [--uart-replay f] [--asset n=f] [--touch-script f]` | Runs on the host port. `--i2c-replay` corresponds to the existing env var `WASMICON_I2C_REPLAY`. `--uart-replay` answers each `uart.port.read` with the next line of a board's reads (`trace replay --uart`): the bytes, `timeout` or `io`. Every read takes one line: a line of another length than the read asks for is consumed and gives `io` once, with a warning on stderr naming the read and both lengths. Past the end every read is `timeout`, as on a board where nothing arrives; a warning on stderr says once at which read the file ran out, since a real timeout looks the same in the trace. Without it `uart.port` 1 is a loopback of its own writes, into a 4096-byte buffer that overruns like a board's (docs/abi-spec.md §7). `--touch-script` is what the mock touch panel reports, one line per read (docs/device-layer.md §11.4). The `[assets]` table of `wasmicon.toml` is served from its files; `--asset` adds or replaces one (§3.10). After the run, prints on stderr how deep the stacks went and which boards that is over (§4.3) | `cargo run -p wasmicon-host` (the crate stays, used as a lib) |
+| `run <app.wasm> [--trace] [--i2c-replay f] [--uart-replay f] [--console-replay f] [--asset n=f] [--touch-script f]` | Runs on the host port. The app's `console` output goes to stdout, or to stderr with `--trace`; `console.read` reads stdin, or with `--console-replay` a board's console reads (`trace replay --console`: hex bytes or `timeout`, one line per read), and times out at once once the input has ended (docs/decisions.md A-21). `--i2c-replay` corresponds to the existing env var `WASMICON_I2C_REPLAY`. `--uart-replay` answers each `uart.port.read` with the next line of a board's reads (`trace replay --uart`): the bytes, `timeout` or `io`. Every read takes one line: a line of another length than the read asks for is consumed and gives `io` once, with a warning on stderr naming the read and both lengths. Past the end every read is `timeout`, as on a board where nothing arrives; a warning on stderr says once at which read the file ran out, since a real timeout looks the same in the trace. Without it `uart.port` 1 is a loopback of its own writes, into a 4096-byte buffer that overruns like a board's (docs/abi-spec.md §7). `--touch-script` is what the mock touch panel reports, one line per read (docs/device-layer.md §11.4). The `[assets]` table of `wasmicon.toml` is served from its files; `--asset` adds or replaces one (§3.10). After the run, prints on stderr how deep the stacks went and which boards that is over (§4.3) | `cargo run -p wasmicon-host` (the crate stays, used as a lib) |
 | `deploy <app.wasm>` | Sends the app over USB / HTTP. `--persist` for the flash slot. Never touches the assets slot. On espflash boards `--flash-baud n` raises the flashing speed (espflash's default otherwise: 115200, or `ESPFLASH_BAUD`); on picotool boards `--ser s` picks the Pico by USB serial number when several are connected; `--monitor` reads UART0 on the Pico boards and, on the ESP32 boards, flashes through the board's own USB port, resets it and reads RTT as `monitor --board` does (`--elf f` for the ELF, `--uart` for UART0 with a `trace-uart` firmware); `--monitor` needs a firmware built with the trace, which the default build is not (docs/decisions.md A-20): it refuses a `notrace` build ID or an ELF without the RTT control block before flashing, and stops at a `trace=off` identity line with the fix (`fw install --variant trace`, or a port built with `--features trace`), while `deploy` without it runs the app on any build; `--monitor` takes `--idle s` / `--timeout s` like `monitor`, for an app that is quiet while it starts (set `--idle` above the longest silence; `--idle 0` waits for `--timeout` even after the app ends) | Nothing |
 | `assets pack [--board X] [-o f]` | Builds the assets slot image from `[assets]` (§3.10). With a board, checks that it fits the slot and prints the flash command | Nothing |
 | `assets write --board X` | `assets pack`, then flashes the image to the board's assets slot through the same flasher as `deploy` (`--flash-baud` too). Per device, not per app: the last write wins | Nothing |
@@ -827,8 +828,8 @@ existing thing that does the job today.
 | `fw list` / `fw current` | The builds on hand / the board's build, read from flash with no firmware running (`--port` / `--ser`; docs/firmware-manager.md §6) | Nothing |
 | `pack <app.wasm>` | Builds the slot image (§3.4). In stage 1, the input for an external flasher | Nothing |
 | `config show` / `set` / `apply` / `reset` | View / write / push from `wasmicon.toml` / erase the role map (§3.9 / §4.7) | Nothing (today: reflash the firmware) |
-| `monitor` | Captures the trace and **records the identity at the head** (§3.8). Without `--board` it opens a serial port (`/dev/cu.usb*`) and reads UART0: the Pico boards, and an ESP32 firmware built with `trace-uart`. With `--board <esp32 board>` it resets the board and reads the trace over RTT with probe-rs through the board's own USB port; `--elf f` names the firmware's ELF (default: the installed build the board names, `fw current`), and `--uart` reads UART0 instead. A capture with a `! dropped` line is reported incomplete (docs/abi-spec.md §9). The firmware must be built with the trace, which the default build is not (docs/decisions.md A-20): with `--board` a `notrace` build is refused and a `trace=off` identity line ends the capture with the fix; without it the capture goes on (UART0 carries the log too) and says at that line why no trace comes, with the fix, for an app that logs without a pause and so never ends on silence | `cat /dev/cu.usbmodemXXXX \| tee` |
-| `trace replay log [--touch \| --uart] [-o f]` | Extracts what the board read from a hardware trace (docs/abi-spec.md §9): the I2C responses in the `--i2c-replay` form, with `--touch` the touch reads in the `--touch-script` form, with `--uart` the UART reads in the `--uart-replay` form (one line per read that reached the board: hex bytes, `timeout` or `io`). Refuses a capture with `! dropped` | `verify/sht4x-replay.txt` written by hand |
+| `monitor` | Captures the trace and **records the identity at the head** (§3.8). Without `--board` it opens a serial port (`/dev/cu.usb*`) and reads UART0: the Pico boards, and an ESP32 firmware built with `trace-uart`. With `--board <esp32 board>` it resets the board and reads the trace over RTT with probe-rs through the board's own USB port; `--elf f` names the firmware's ELF (default: the installed build the board names, `fw current`), and `--uart` reads UART0 instead. A capture with a `! dropped` line is reported incomplete (docs/abi-spec.md §9). The firmware must be built with the trace, which the default build is not (docs/decisions.md A-20): with `--board` a `notrace` build is refused and a `trace=off` identity line ends the capture with the fix; without it the capture goes on (UART0 carries the app's console output too) and says at that line why no trace comes, with the fix, for an app that logs without a pause and so never ends on silence. `--console` reads the board's own USB console instead (the app's `console` output and the firmware's lines); at a terminal what is typed goes to the app's `console.read`, and only `--idle` ends it on silence (docs/decisions.md A-21) | `cat /dev/cu.usbmodemXXXX \| tee` |
+| `trace replay log [--touch \| --uart \| --console] [-o f]` | Extracts what the board read from a hardware trace (docs/abi-spec.md §9): the I2C responses in the `--i2c-replay` form, with `--touch` the touch reads in the `--touch-script` form, with `--uart` the UART reads in the `--uart-replay` form (one line per read that reached the board: hex bytes, `timeout` or `io`), with `--console` the console reads in the `--console-replay` form. Refuses a capture with `! dropped` | `verify/sht4x-replay.txt` written by hand |
 | `trace diff a.log b.log [--ignore text]` | Normalizes and cross-checks. **Prints the first mismatching line** (traces are append-only, so that is closest to the cause). `--ignore` first drops, from both sides, each host call (`>` line and its `<` result) with a line containing the text, for log lines that differ by design (timings); a different number dropped is a mismatch. A log with no trace line whose identity line says `trace=off` is refused as a build without the trace, with the fix (docs/decisions.md A-20); `trace replay` does the same | `verify/diff-traces.sh` (**kept**; a test cross-checks that the CLI gives the same verdict) |
 | `size [target]` | Core code size | `tools/measure-size.sh` |
 | `doctor` | Toolchain check | Nothing |
@@ -1062,7 +1063,7 @@ abi        wasmicon:hal@0.1.0
 protocol   1
 slot       65536 B / format 1 / empty
 config     memory 4 pages, call depth 32, table 256 elems
-interfaces gpio, i2c, spi, time, log, board
+interfaces gpio, i2c, spi, time, console, board
 features   trace on
 roles      led, lcd-cs, lcd-dc, lcd-rst
 ```
@@ -1125,7 +1126,7 @@ roles    led, lcd-cs, lcd-dc, lcd-rst                present on rp2350 (informat
 
 $ wasmicon run target/wasm32-unknown-unknown/release/room_monitor.wasm --trace --i2c-replay sht4x-replay.txt > host.log
 $ head -6 host.log
-> wasmicon:hal/log@0.1.0/log(2, "sensor-display start")
+> wasmicon:hal/console@0.1.0/write("[info] sensor-display start\r\n")
 <
 > wasmicon:hal/board@0.1.0/pin-by-role("lcd-cs")
 < 0 [role:lcd-cs]
@@ -1173,7 +1174,7 @@ both. Without `--monitor` it only sends and runs. The head of the log carries th
 ```
 $ head -2 pico.log
 # wasmicon rp2350 0.1.0 (g6b1a2c3) abi=wasmicon:hal@0.1.0 trace=on app=1f3a9c21
-> wasmicon:hal/log@0.1.0/log(2, "sensor-display start")
+> wasmicon:hal/console@0.1.0/write("[info] sensor-display start\r\n")
 ```
 
 #### 6. Cross-check on two boards (the point of this project)

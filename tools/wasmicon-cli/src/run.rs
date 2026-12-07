@@ -23,6 +23,9 @@ pub struct Options {
     /// A board's UART reads to replay (`wasmicon trace replay --uart`).
     /// `None`: `uart.port` index 1 is a loopback of its own writes.
     pub uart_replay: Option<PathBuf>,
+    /// A board's console reads to replay (`wasmicon trace replay
+    /// --console`). `None`: `console.read` reads stdin.
+    pub console_replay: Option<PathBuf>,
     /// Assets the guest may open, as `(name, file)`: the `[assets]` table of
     /// `wasmicon.toml` with `--asset` applied on top
     /// (docs/app-workflow.md §3.10).
@@ -69,6 +72,13 @@ pub fn run(opts: &Options) -> Result<bool> {
         Some(p) => Some(load_uart_replay(p)?),
     };
 
+    // Stdin unless a replay is given: piped input makes a scripted run, and
+    // a closed stdin times every read out at once (docs/console-proposal.md §3.4).
+    let console_input = match &opts.console_replay {
+        None => wasmicon_host::hal::ConsoleInput::Stdin,
+        Some(p) => wasmicon_host::hal::ConsoleInput::Replay(load_console_replay(p)?),
+    };
+
     let touch_script = match &opts.touch_script {
         None => Vec::new(),
         Some(p) => {
@@ -105,6 +115,14 @@ pub fn run(opts: &Options) -> Result<bool> {
         touch_script,
         jit: opts.jit,
         uart_replay,
+        // Stdout is the trace with --trace; guest bytes beside it could read
+        // as trace lines (docs/console-proposal.md §3.3).
+        console_echo: if opts.trace {
+            wasmicon_host::hal::ConsoleEcho::Stderr
+        } else {
+            wasmicon_host::hal::ConsoleEcho::Stdout
+        },
+        console_input,
     };
 
     // The entry point that returns the trace even on failure. A trap is
@@ -157,6 +175,17 @@ pub fn load_uart_replay(path: &Path) -> Result<Vec<wasmicon_host::hal::UartReply
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("cannot read `{}`", path.display()))?;
     wasmicon_host::parse_uart_replay(&text)
+        .map_err(|(line, why)| anyhow::anyhow!("{}:{line}: {why}", path.display()))
+}
+
+/// Reads a console replay (`wasmicon trace replay --console`).
+///
+/// # Errors
+/// When the file cannot be read or a line does not parse.
+pub fn load_console_replay(path: &Path) -> Result<Vec<wasmicon_host::hal::UartReply>> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read `{}`", path.display()))?;
+    wasmicon_host::parse_console_replay(&text)
         .map_err(|(line, why)| anyhow::anyhow!("{}:{line}: {why}", path.display()))
 }
 

@@ -51,7 +51,6 @@ use esp_hal::Blocking;
 use esp_storage::FlashStorage;
 use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
-use wasmicon_core::generated::log::Level as LogLevel;
 use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_port::roles::{BusPins, UartPins};
@@ -980,9 +979,24 @@ impl<S: Serial> Board for EspBoard<S> {
 
     // --- Output ---
 
-    fn log(&mut self, _level: LogLevel, message: &[u8]) {
-        self.serial
-            .write_line(LineKind::Log, &[b"[wasm] ", message]);
+    fn console_write(&mut self, data: &[u8]) {
+        self.serial.write_console(data);
+    }
+
+    fn console_keep_input(&mut self) {
+        self.serial.keep_input();
+    }
+
+    fn console_release_input(&mut self) {
+        self.serial.release_input();
+    }
+
+    fn console_take(&mut self, buf: &mut [u8]) -> UartTake {
+        if self.serial.take_input(buf) {
+            UartTake::Taken
+        } else {
+            UartTake::Waiting
+        }
     }
 
     fn trace(&mut self, line: &[u8]) {
