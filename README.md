@@ -230,8 +230,8 @@ $w trace diff host.log pico.log
   the board with `espflash` and captures the trace with `probe-rs` (install it; `wasmicon
   doctor` lists it). probe-rs needs the firmware's ELF: by default the CLI reads the build
   ID on the board (`wasmicon fw current`) and takes that build as installed by
-  `wasmicon fw install` (docs/firmware-manager.md §6); for a firmware you built yourself,
-  pass `--elf <file>` (the build ID is still read and checked). `wasmicon monitor --board esp32s3` resets the board and captures the
+  `wasmicon fw install` or `wasmicon fw build` (docs/firmware-manager.md §6, §8); for a
+  firmware you built by hand in a port's workspace, pass `--elf <file>` (the build ID is still read and checked). `wasmicon monitor --board esp32s3` resets the board and captures the
   same way. Both need a build with the trace: a `notrace` build ID (the default variant) or
   an ELF without the RTT control block is refused before anything is flashed or reset. The
   app's `console` output goes to the USB console and to UART0 (docs/decisions.md A-18, A-21),
@@ -277,7 +277,7 @@ sh tools/measure-size.sh                                   # core code size
 | [`docs/decisions.md`](docs/decisions.md) | Frozen decisions (D-NN), adopted defaults (A-NN) and pitfalls (P-NN), with stable IDs that code cites |
 | [`docs/style-guide.md`](docs/style-guide.md) | Language, comment, file-header, citation, error-string and commit conventions |
 | [`docs/app-workflow.md`](docs/app-workflow.md) | Design of the app workflow: firmware that loads apps over USB / HTTP, and the `wasmicon` CLI |
-| [`docs/firmware-manager.md`](docs/firmware-manager.md) | The `wasmicon fw` firmware manager (install, flash, pin, local builds with chosen backends and the JIT). Adopted; `fw install` / `list` / `flash` / `current` and the pin are implemented, `fw build` is not, and no release is published yet |
+| [`docs/firmware-manager.md`](docs/firmware-manager.md) | The `wasmicon fw` firmware manager (install, flash, pin, local builds with chosen backends and the JIT). Adopted; `fw install` / `build` / `list` / `flash` / `current` and the pin are implemented, `fw build --backends auto` is not, and no release is published yet |
 | [`docs/guest-uart-proposal.md`](docs/guest-uart-proposal.md) | A `uart` resource for the guest (`wasmicon:hal/uart`): WIT draft, traces and replay, pins, the receive path per chip. Approved (docs/decisions.md A-19); implemented on the ESP32-S3 / C5 / P4 and the RP2350, not yet verified on hardware |
 | [`docs/sensor-proposal.md`](docs/sensor-proposal.md) | Sensors that Wasmicon supports, read through `wasmicon:device/sensor`; unsupported ones stay in the guest. Draft, waiting for the owner (docs/TODO.md §9) |
 | [`tools/wasmicon-cli`](tools/wasmicon-cli) | The `wasmicon` CLI: `new` / `check` / `run` / `pack` / `deploy` / `monitor` / `trace diff` / `doctor`. Also the source of truth for the guest build flags (`src/flags.rs`) |

@@ -2431,12 +2431,20 @@ this manager (the owner, 2026-11-30; §4).
           ESP32-S3 the note for a build without a manifest was printed (2026-12-07)
     - [ ] A hand build is judged by `check` against the full driver list (no manifest
           says what it has); `deploy` says it did not check
-    - [ ] `fw build --backends <list>` with a `+local.<hash>` build name and a manifest
-          that lists its backends (docs/firmware-manager.md §4, §8)
+    - [x] `fw build --backends <list>|none` (2026-12-07): a `+local.<hash>` build name, the
+          ELF and a manifest that lists its drivers in the store; a dirty tree built as
+          `+dev` and not stored; the tag fetched without `--source`. Tested end to end on
+          a fake source tree with a stand-in cargo. On the ESP32-S3: `fw build`, `fw list`,
+          `fw flash` and `fw current` of local builds, the first real stop of
+          `driver_gate`, and the RTT capture finding a local build's ELF without `--elf`
+          (docs/verification-report.md §83). **The tag fetch has never run against
+          GitHub**: no release tag exists
     - [ ] `fw build --backends auto` (§8-14)
     - [ ] Whether `deploy` should read the board for an app that opens a driver even
-          without a pin or the JIT: one more flasher session per deploy, so it waits for
-          `fw build` and a check on hardware
+          without a pin or the JIT: one more flasher session per deploy. On the ESP32-S3 a
+          plain project wrote an ILI9341 app onto an ST7789-only local build unchecked,
+          and the app found no display at run time (docs/verification-report.md §83). A
+          question for the owner
 
 ## 9. Sensors (`wasmicon:device/sensor`)
 
