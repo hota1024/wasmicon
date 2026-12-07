@@ -100,8 +100,9 @@ impl<S: Serial> PicoBoard<S> {
 impl<S: Serial> Board for PicoBoard<S> {
     fn display_supported(&self) -> bool {
         // The ILI9341 backend in ports/common runs on this port's SPI
-        // (docs/device-layer.md §5.3); the profile says whether there is one.
-        wasmicon_port::profile::RP2040.interfaces.display
+        // (docs/device-layer.md §5.3); the profile and the backends built in
+        // (`Interfaces::display_built`) say whether there is one.
+        const { wasmicon_port::profile::RP2040.interfaces.display_built() }
     }
 
     fn gpio_count(&self) -> u32 {

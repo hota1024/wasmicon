@@ -495,14 +495,15 @@ fn bank(index: u32) -> (bool, u32) {
 impl<S: Serial> Board for EspBoard<S> {
     fn display_supported(&self) -> bool {
         // The ILI9341 backend in ports/common runs on this port's SPI
-        // (docs/device-layer.md §5.3); the profile says whether there is one.
-        crate::PROFILE.interfaces.display
+        // (docs/device-layer.md §5.3); the profile and the backends built in
+        // (`Interfaces::display_built`) say whether there is one.
+        const { crate::PROFILE.interfaces.display_built() }
     }
 
     fn touch_supported(&self) -> bool {
         // The XPT2046 backend in ports/common shares the ILI9341's bus
         // (docs/device-layer.md §11.4).
-        crate::PROFILE.interfaces.touch
+        const { crate::PROFILE.interfaces.touch_built() }
     }
 
     fn gpio_count(&self) -> u32 {

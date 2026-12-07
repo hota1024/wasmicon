@@ -25,6 +25,10 @@
 //!   calibration, then to the configured rotation, as MADCTL lays the
 //!   picture out (`Ili9341::madctl`). Only rotation 90 has run on hardware.
 
+// A build without the ILI9341 leaves this backend unused; `Hal` then
+// holds `backends::Absent` (`backends`).
+#![cfg_attr(not(feature = "backend-ili9341"), allow(dead_code))]
+
 use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::spi::Mode as SpiMode;
 

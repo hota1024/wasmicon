@@ -79,7 +79,7 @@ pub fn describe(id: &Identity<'_>, out: &mut Buf<'_>) {
     out.str(wasmicon_core::generated::PACKAGE);
     // The device layer moves independently of the HAL (docs/decisions.md D-05),
     // so a port that implements a device interface names its version too.
-    if p.interfaces.display || p.interfaces.touch {
+    if p.interfaces.display_built() || p.interfaces.touch_built() {
         out.str(" device=");
         out.str(wasmicon_core::generated::DEVICE_PACKAGE);
     }
@@ -104,8 +104,8 @@ pub fn describe(id: &Identity<'_>, out: &mut Buf<'_>) {
         (i.board, "board"),
         (i.assets, "assets"),
         (i.uart, "uart"),
-        (i.display, "display"),
-        (i.touch, "touch"),
+        (i.display_built(), "display"),
+        (i.touch_built(), "touch"),
     ] {
         if on {
             if !first {

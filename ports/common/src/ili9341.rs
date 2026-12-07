@@ -19,6 +19,13 @@
 //!   the panel's power-on contents stay dark. Its MADCTL values follow
 //!   LovyanGFX's rotation table; none has run on hardware.
 
+// A build without one of the two controllers leaves its constructor unused;
+// `Hal` then holds `backends::Absent` or the other one (`backends`).
+#![cfg_attr(
+    not(all(feature = "backend-ili9341", feature = "backend-st7789")),
+    allow(dead_code)
+)]
+
 use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::spi::Mode as SpiMode;
 

@@ -251,7 +251,12 @@ fn at_most_max_roles_entries() {
     roles::describe(&Ok(back), &mut out);
     let len = out.as_bytes().len();
     assert!(len < roles::DESCRIBE_LEN, "{len} bytes");
-    assert!(out.as_bytes().ends_with(b" y-max=4094"));
+    // A build without the XPT2046 backend appends `NOT_BUILT` after it.
+    let line = out.as_bytes();
+    let line = line
+        .strip_suffix(roles::NOT_BUILT.as_bytes())
+        .unwrap_or(line);
+    assert!(line.ends_with(b" y-max=4094"));
 
     // And with both bus lines at two-digit pins on top of all of it.
     let moved = Limits {

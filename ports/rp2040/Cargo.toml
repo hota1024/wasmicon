@@ -21,7 +21,7 @@ jit = ["wasmicon-core/jit"]
 
 [dependencies]
 wasmicon-core = { path = "../../runtime" }
-wasmicon-port = { path = "../common" }
+wasmicon-port = { path = "../common", default-features = false }
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
 rp2040-hal = { version = "0.12", features = ["rt", "critical-section-impl", "binary-info"] }

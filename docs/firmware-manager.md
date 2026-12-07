@@ -5,8 +5,9 @@ added since, `picotool load -F`).
 Status: **adopted by the owner on 2026-11-30, with every question of docs/TODO.md §8-1 ...
 §8-11 decided as recommended** (docs/decisions.md A-15). Partly implemented: the release
 job, `fw install` / `list` / `flash` / `current`, the build ID embedded in the firmware and
-the `[firmware]` pin exist; `fw build`, the backend features and `fw list --remote` do
-not, no release has been published, and the board side has barely run on hardware. The
+the `[firmware]` pin and the display backend features (§8) exist; `fw build` and
+`fw list --remote` do not, no release has been published, and the board side has barely
+run on hardware. The
 remaining work and the stages live in docs/TODO.md §8 only. docs/app-workflow.md was
 changed in the places listed in §11.
 Related: docs/app-workflow.md §3.8, §4.3, §4.5, docs/device-layer.md §5.1,
@@ -198,8 +199,10 @@ So:
   formats, and the backends compiled in. The release job writes it; `fw build`
   writes the same for a local build.
 - **The firmware's own profile follows its features.** `Interfaces::display_drivers`
-  is derived from the backend features with `cfg(feature)`, so the profile in the
-  firmware and the one in its manifest agree.
+  stays the list a release carries, which the CLI judges by. The firmware narrows it to
+  what it was built with (`Interfaces::display_built` / `touch_built`, from
+  `ports/common/src/backends.rs`): without one of its display drivers it does not link
+  the `display` imports and drops `display` from `if=` in the identity line.
 - **The identity line does not grow.** It names the build ID, and the CLI looks the
   manifest up by that. The line is assembled in a 256-byte buffer that truncates
   silently (`ports/common/src/identity.rs` says it stays under 232 bytes). The
@@ -224,11 +227,23 @@ So:
   would get the same name. `fw build --source` of a dirty tree can be flashed, but it
   gets no build ID, is not stored under `~/.wasmicon` and cannot be pinned. The
   identity line still says `-dirty`, as it does today.
-- **Backend features.** Each port gets one feature per backend (`backend-ili9341`,
-  `backend-st7789`, `backend-tab5`), default on, next to `trace`. Cargo features are
-  additive: a plain `--features` list cannot remove a default. So `fw build` always
+- **Backend features** (implemented). Each port has one feature per display backend of
+  its profile (`backend-ili9341`, `backend-st7789`, and `backend-tab5` on the ESP32-P4),
+  default on, next to `trace`, and forwards it to `ports/common`, which takes it with
+  `default-features = false`. The touch backends come with their display's: the XPT2046
+  shares the ILI9341's bus, and the Tab5's touch panel is the Tab5's. A backend left out
+  is a type with no values in its place (`backends::Absent`, `ports/esp32p4/src/tab5_off.rs`),
+  so none of its code is linked. A config slot entry that names it is still read: the
+  roles stay, the boot line appends ` (not in this firmware)` to the entry, and the
+  guest's `open` is `unsupported`. Cargo features are additive: a plain `--features`
+  list cannot remove a default. So a build with fewer backends, by hand or by `fw build`,
   passes `--no-default-features` and lists what it keeps: the variant (`trace`, `jit`,
-  both or nothing) and the chosen backends.
+  both or nothing) and the chosen backends. `fw release-build` does the same with every
+  backend of the profile (`fw::backend_features`).
+- **What leaving them out saves** (text, notrace, 2026-12-07): every display backend of
+  the RP2350 9.7 KB, the ESP32-S3 10.6 KB, the ESP32-C5 9.3 KB, the ESP32-P4 31.3 KB
+  (the Tab5 panel 21 KB of it). The default build grew by up to 0.8 KB, the note on the
+  boot line; the RP2040, which has no display, shrank by 2.7 KB.
 - **Features that are not backends** stay out of `fw build --features`:
   - `psram` selects a board profile (`esp32s3-psram`, 112 pages; `esp32p4-psram`), and
     `lcd2` the `esp32s3-lcd2` profile. `fw build --board esp32s3-psram` sets it; the

@@ -9,10 +9,12 @@ use wasmicon_core::generated::{self, ErrorCode};
 use wasmicon_core::instance::Resolver;
 use wasmicon_port::{Board, BoardResult, Hal};
 
-/// A board with one 4x4 display that counts its bring-ups.
+/// A board with one 4x4 display that counts its bring-ups, or, without
+/// `own`, a board with no display of its own (an ILI9341 board).
 struct PanelBoard {
     opens: u32,
     fail: bool,
+    own: bool,
 }
 
 impl Board for PanelBoard {
@@ -21,7 +23,7 @@ impl Board for PanelBoard {
     }
 
     fn display_size(&self, index: u32) -> Option<(u32, u32)> {
-        (index == 0).then_some((4, 4))
+        (self.own && index == 0).then_some((4, 4))
     }
 
     fn display_open(&mut self, _index: u32) -> BoardResult<()> {
@@ -135,6 +137,7 @@ fn the_board_brings_its_display_up_at_each_open() {
         PanelBoard {
             opens: 0,
             fail: false,
+            own: true,
         },
         false,
     );
@@ -154,6 +157,7 @@ fn a_failed_bring_up_is_the_open_error() {
         PanelBoard {
             opens: 0,
             fail: true,
+            own: true,
         },
         false,
     );
@@ -169,6 +173,7 @@ fn an_open_refused_as_busy_does_not_reach_the_board() {
         PanelBoard {
             opens: 0,
             fail: false,
+            own: true,
         },
         false,
     );
@@ -203,6 +208,7 @@ fn the_touch_backend_pins_are_not_the_guests() {
     let board = || PanelBoard {
         opens: 0,
         fail: false,
+        own: true,
     };
     let mut mem = [0u8; 64];
     let mut hal = Hal::new(board(), false).with_display(Some(DisplayConfig::TAB5));
@@ -214,5 +220,44 @@ fn the_touch_backend_pins_are_not_the_guests() {
     assert_eq!(
         open_pin(&mut hal, 23, &mut mem),
         u64::from(ErrorCode::InvalidArgument.status())
+    );
+}
+
+/// An ILI9341 entry on a board with no display of its own: with the backend
+/// built in the guest's `open` brings the panel up; in a build without it
+/// (docs/firmware-manager.md §8) the entry selects nothing and `open` is
+/// `unsupported`, also when another SPI backend is built in.
+#[test]
+fn an_entry_for_a_backend_left_out_does_not_open() {
+    use wasmicon_port::backends;
+    use wasmicon_port::roles::DisplayConfig;
+
+    let mut hal = Hal::new(
+        PanelBoard {
+            opens: 0,
+            fail: false,
+            own: false,
+        },
+        false,
+    )
+    .with_display(Some(DisplayConfig::Ili9341 {
+        spi: 0,
+        cs: 10,
+        dc: 14,
+        rst: 15,
+        rotation: 90,
+        scale: 1,
+    }));
+    let mut mem = [0u8; 64];
+    let want = if backends::has_display("ili9341") {
+        0
+    } else {
+        u64::from(ErrorCode::Unsupported.status())
+    };
+    assert_eq!(open(&mut hal, &mut mem), want);
+    assert_eq!(
+        hal.board_mut().opens,
+        0,
+        "the board has no display to bring up"
     );
 }

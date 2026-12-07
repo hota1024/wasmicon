@@ -16,16 +16,23 @@ rust-version = "1.85"
 [features]
 # Build that writes the trace to UART0. Off by default: the default build runs
 # faster and is the release's `notrace` variant (docs/decisions.md A-20).
-default = []
+default = ["backend-ili9341", "backend-st7789"]
 trace = []
 # The JIT tier (docs/decisions.md A-14). Off by default: without it the
 # compiler and executor are left out, and an app that asks for the JIT runs
 # interpreted and says so at boot.
 jit = ["wasmicon-core/jit"]
 
+# The display backends (docs/firmware-manager.md §8), on by default: a release
+# carries every one. Building with --no-default-features and only the ones an
+# app needs leaves the rest out; a config slot entry for a missing one costs
+# only the display, and the boot line says so.
+backend-ili9341 = ["wasmicon-port/backend-ili9341"]
+backend-st7789 = ["wasmicon-port/backend-st7789"]
+
 [dependencies]
 wasmicon-core = { path = "../../runtime" }
-wasmicon-port = { path = "../common" }
+wasmicon-port = { path = "../common", default-features = false }
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
 # dcp-fast-f64 is not enabled. It swaps __aeabi_dadd / __aeabi_dmul for DCP

@@ -233,18 +233,34 @@ pub fn build_argv(p: &Profile, v: Variant) -> (String, Vec<String>) {
     cargo_argv(p, &v.features(), true)
 }
 
+/// The port features of `p`'s display backends, one per driver of its
+/// profile (`backend-ili9341`, ...; docs/firmware-manager.md §8). A release
+/// carries every one; the XPT2046 and the Tab5's touch panel come with their
+/// display's.
+#[must_use]
+pub fn backend_features(p: &Profile) -> Vec<String> {
+    p.interfaces
+        .display_drivers
+        .iter()
+        .map(|d| format!("backend-{d}"))
+        .collect()
+}
+
 /// The cargo invocation that builds `p` with the port features `features`,
 /// as an argv: `cargo` in the port's directory, or the ESP32-S3's wrapper
 /// from the repository root (docs/decisions.md P-10). A profile that is a
 /// firmware variant adds the port's feature for it after them
-/// (`esp32s3-psram` is `ports/esp32s3` with `psram`).
+/// (`esp32s3-psram` is `ports/esp32s3` with `psram`). Without the default
+/// features it names the backends, which are default features, so the
+/// build still carries every one (`backend_features`).
 fn cargo_argv(p: &Profile, features: &[&str], no_default: bool) -> (String, Vec<String>) {
     let (dir, feature) = port_of(p);
-    let mut features: Vec<&str> = features.to_vec();
-    features.extend(feature);
+    let mut features: Vec<String> = features.iter().map(|f| (*f).to_string()).collect();
+    features.extend(feature.map(str::to_string));
     let mut args = vec!["build".to_string(), "--release".to_string()];
     if no_default {
         args.push("--no-default-features".to_string());
+        features.extend(backend_features(p));
     }
     if !features.is_empty() {
         args.push("--features".to_string());

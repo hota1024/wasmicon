@@ -7,3 +7,14 @@ rust-version.workspace = true
 
 [dependencies]
 wasmicon-core.workspace = true
+
+# The device backends this build carries (docs/firmware-manager.md §8), all on
+# by default so the CLI and the host port judge and run with every one. A port
+# takes this crate with default-features = false and forwards its own.
+[features]
+default = ["backend-ili9341", "backend-st7789", "backend-tab5"]
+backend-ili9341 = []
+backend-st7789 = []
+# The Tab5 panel's code lives in ports/esp32p4; here the flag only tells the
+# profile and the boot line that the firmware carries it.
+backend-tab5 = []

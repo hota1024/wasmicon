@@ -14,6 +14,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 pub mod assets;
+pub mod backends;
 pub mod console_in;
 pub mod fifo_console;
 pub mod fmt;
@@ -41,9 +42,21 @@ use wasmicon_core::instance::{Extern, ExternType, Resolver};
 
 use assets::{Directory, MAX_ENTRIES};
 use fmt::Buf;
-use ili9341::Ili9341;
 use roles::{DisplayConfig, MAX_ROLES, MAX_SCALE, RoleMap, TouchConfig, UartPins};
-use xpt2046::Xpt2046;
+
+/// The ILI9341 / ST7789 backend, or `Absent` in a build without both
+/// (`backends`).
+#[cfg(any(feature = "backend-ili9341", feature = "backend-st7789"))]
+type SpiPanel = ili9341::Ili9341;
+#[cfg(not(any(feature = "backend-ili9341", feature = "backend-st7789")))]
+type SpiPanel = backends::Absent;
+
+/// The XPT2046 backend, or `Absent` in a build without the ILI9341, whose
+/// bus it shares (`backends`).
+#[cfg(feature = "backend-ili9341")]
+type SpiTouch = xpt2046::Xpt2046;
+#[cfg(not(feature = "backend-ili9341"))]
+type SpiTouch = backends::Absent;
 
 /// Number of simultaneous handles docs/abi-spec.md §5.3 guarantees.
 pub const MAX_PINS: usize = 16;
@@ -530,7 +543,7 @@ pub struct Hal<B: Board> {
     display: Option<DisplayConfig>,
     /// The backend when the entry is an ILI9341 or an ST7789; otherwise the
     /// board's own.
-    ili9341: Option<Ili9341>,
+    ili9341: Option<SpiPanel>,
     /// Panel pixels per guest pixel in each direction (docs/TODO.md §6-10):
     /// the display entry's `scale`, or what `with_scale` set for the host
     /// mock. Every display size, rectangle and touch point the guest sees
@@ -541,7 +554,7 @@ pub struct Hal<B: Board> {
     touch: Option<TouchConfig>,
     /// The backend when the entry is an XPT2046 over the ILI9341; otherwise
     /// the board's own.
-    xpt2046: Option<Xpt2046>,
+    xpt2046: Option<SpiTouch>,
 }
 
 impl<B: Board> Hal<B> {
@@ -576,11 +589,14 @@ impl<B: Board> Hal<B> {
     /// Sets the display entry: on a board what the firmware read from the
     /// config slot (docs/device-layer.md §5.2). An ILI9341 or ST7789 entry
     /// selects the backend in `ili9341`; any other entry, or none, leaves the
-    /// display to the board (the host mock, the Tab5 panel).
+    /// display to the board (the host mock, the Tab5 panel). An entry whose
+    /// backend this build leaves out selects none, so the guest's `open`
+    /// is `unsupported` (`backends`).
     #[must_use]
     pub fn with_display(mut self, display: Option<DisplayConfig>) -> Self {
         self.display = display;
         self.ili9341 = match display {
+            #[cfg(feature = "backend-ili9341")]
             Some(DisplayConfig::Ili9341 {
                 spi,
                 cs,
@@ -588,7 +604,8 @@ impl<B: Board> Hal<B> {
                 rst,
                 rotation,
                 ..
-            }) => Some(Ili9341::new(spi, cs, dc, rst, rotation)),
+            }) => Some(ili9341::Ili9341::new(spi, cs, dc, rst, rotation)),
+            #[cfg(feature = "backend-st7789")]
             Some(DisplayConfig::St7789 {
                 spi,
                 cs,
@@ -597,7 +614,7 @@ impl<B: Board> Hal<B> {
                 bl,
                 rotation,
                 ..
-            }) => Some(Ili9341::st7789(spi, cs, dc, rst, bl, rotation)),
+            }) => Some(ili9341::Ili9341::st7789(spi, cs, dc, rst, bl, rotation)),
             _ => None,
         };
         // The firmware checked the entry at boot (`DisplayConfig::check`);
@@ -626,6 +643,7 @@ impl<B: Board> Hal<B> {
     pub fn with_touch(mut self, touch: Option<TouchConfig>) -> Self {
         self.touch = touch;
         self.xpt2046 = match (touch, self.display) {
+            #[cfg(feature = "backend-ili9341")]
             (
                 Some(TouchConfig::Xpt2046 {
                     cs,
@@ -636,7 +654,7 @@ impl<B: Board> Hal<B> {
                     y_max,
                 }),
                 Some(DisplayConfig::Ili9341 { spi, rotation, .. }),
-            ) => Some(Xpt2046::new(
+            ) => Some(xpt2046::Xpt2046::new(
                 spi,
                 cs,
                 irq,

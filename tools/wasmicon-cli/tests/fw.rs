@@ -73,7 +73,7 @@ fn a_build_names_its_variant_features_only() {
             "--release",
             "--no-default-features",
             "--features",
-            "jit,lcd2"
+            "jit,lcd2,backend-ili9341,backend-st7789"
         ]
     );
     let (cmd, args) = fw::build_argv(
@@ -84,7 +84,64 @@ fn a_build_names_its_variant_features_only() {
         },
     );
     assert_eq!(cmd, "cargo");
-    assert_eq!(args, ["build", "--release", "--no-default-features"]);
+    assert_eq!(
+        args,
+        [
+            "build",
+            "--release",
+            "--no-default-features",
+            "--features",
+            "backend-ili9341,backend-st7789"
+        ]
+    );
+    // The RP2040 has no display, so no backend to keep.
+    let (_, args) = fw::build_argv(
+        &profile::RP2040,
+        Variant {
+            trace: true,
+            jit: false,
+        },
+    );
+    assert_eq!(
+        args,
+        [
+            "build",
+            "--release",
+            "--no-default-features",
+            "--features",
+            "trace"
+        ]
+    );
+}
+
+/// A release build keeps every backend through `--no-default-features`, so
+/// each feature `backend_features` names must exist in the port and be one of
+/// its defaults (docs/firmware-manager.md §8).
+#[test]
+fn every_backend_feature_is_a_default_of_its_port() {
+    let root = repo_root();
+    for p in fw::firmware_profiles() {
+        let (dir, _) = fw::port_of(p);
+        let toml = std::fs::read_to_string(root.join("ports").join(dir).join("Cargo.toml"))
+            .expect("reads the port manifest");
+        let default = toml
+            .lines()
+            .find(|l| l.starts_with("default = "))
+            .unwrap_or_else(|| panic!("{dir}: no default features"));
+        for f in fw::backend_features(p) {
+            assert!(
+                toml.lines()
+                    .any(|l| l.starts_with(&format!("{f} = [\"wasmicon-port/{f}\"]"))),
+                "{}: ports/{dir} has no feature `{f}` forwarded to wasmicon-port",
+                p.name
+            );
+            assert!(
+                default.contains(&format!("\"{f}\"")),
+                "{}: `{f}` is not a default of ports/{dir}",
+                p.name
+            );
+        }
+    }
 }
 
 #[test]
