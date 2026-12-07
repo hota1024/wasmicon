@@ -30,7 +30,7 @@
 //! Last, at 115200 baud on a fresh port, `WRAP_MESSAGES` messages of 2
 //! bytes, each written, flushed and read back one byte at a time. An ESP
 //! chip receives each message into a descriptor of its own, so the messages
-//! go round its ring of 130 descriptors more than once and the second byte
+//! go round its ring of 160 descriptors more than once and the second byte
 //! of one message is read from the middle of the ring's last descriptor,
 //! where esp-hal 1.2.2 handed out the first byte again
 //! (docs/verification-report.md §77).
@@ -80,9 +80,10 @@ const CHUNK: usize = 1024;
 /// 4096 bytes every board holds.
 const FLOOD: usize = 8192;
 
-/// The 2-byte messages of the last part: more than the 130 descriptors of
-/// an ESP chip's ring (`uart_rx::RING_DESCS`).
-const WRAP_MESSAGES: u32 = 140;
+/// The 2-byte messages of the last part: more than the 160 descriptors of
+/// an ESP chip's ring (`uart_rx::RING_DESCS`; ports/host/tests/apps.rs
+/// checks that this stays true).
+const WRAP_MESSAGES: u32 = 170;
 
 /// How long to wait after the flood left the TX pin before reading, so the
 /// last bytes have arrived on every board.
