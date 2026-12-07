@@ -1053,19 +1053,40 @@ fn uart_hello_rs_sends_hello_world() {
 /// the console, as the README's first example promises.
 #[test]
 fn hello_rs_says_hello_on_the_console() {
-    let wasm = build_rust_app("hello-rs");
+    assert_says_hello(&build_rust_app("hello-rs"), "hello-rs");
+}
+
+/// `hello-as` makes the same single call as `hello-rs`.
+#[test]
+fn hello_as_says_hello_on_the_console() {
+    let wasm = build_as_app("hello-as", "hello_as.wasm");
+    assert_within_feature_set(&wasm, "hello-as");
+    assert_says_hello(&wasm, "hello-as");
+}
+
+/// `hello-c` makes the same single call as `hello-rs`.
+#[test]
+fn hello_c_says_hello_on_the_console() {
+    let wasm = build_c_app("hello-c", "hello_c.wasm");
+    assert_within_feature_set(&wasm, "hello-c");
+    assert_says_hello(&wasm, "hello-c");
+}
+
+/// Runs `wasm` and checks that its only host call wrote `hello, world` and
+/// a line end to the console.
+fn assert_says_hello(wasm: &[u8], name: &str) {
     let opts = wasmicon_host::Options {
         trace: true,
         console_echo: wasmicon_host::hal::ConsoleEcho::Quiet,
         ..Default::default()
     };
-    let out = match wasmicon_host::run_wasm_opts(&wasm, opts) {
+    let out = match wasmicon_host::run_wasm_opts(wasm, opts) {
         Ok(out) => out,
-        Err(e) => panic!("hello-rs failed: {} [{}]", e.reason(), e.kind().name()),
+        Err(e) => panic!("{name} failed: {} [{}]", e.reason(), e.kind().name()),
     };
-    assert_eq!(out.console, b"hello, world\r\n");
+    assert_eq!(out.console, b"hello, world\r\n", "{name}");
     assert_eq!(
-        out.trace,
-        "> wasmicon:hal/console@0.1.0/write(\"hello, world\\r\\n\")\n<\n"
+        out.trace, "> wasmicon:hal/console@0.1.0/write(\"hello, world\\r\\n\")\n<\n",
+        "{name}"
     );
 }
