@@ -1015,9 +1015,14 @@ fn uart_loopback_rs_traces_the_loopback() {
         want += &drop;
         want += &log(&format!("{baud} baud: match"));
     }
-    // The ring wrap: 140 two-byte messages, each read back a byte at a time.
+    // The ring wrap: two-byte messages, each read back a byte at a time,
+    // one more round of an ESP chip's ring than it has descriptors and then
+    // some, so the second byte of one is read from the middle of the last
+    // descriptor (docs/verification-report.md §77).
+    const WRAP_MESSAGES: u32 = 170;
+    const _: () = assert!(WRAP_MESSAGES as usize > wasmicon_port::uart_rx::RING_DESCS);
     want += &format!("{uart}static]port.open(1, 115200, 0, 0)\n< 0 [1]\n");
-    for i in 0..140u32 {
+    for i in 0..WRAP_MESSAGES {
         let message = [(2 * i) as u8, (2 * i + 1) as u8];
         want += &format!(
             "{uart}method]port.write(1, 0x{})\n< 0\n{uart}method]port.flush(1)\n< 0\n",
