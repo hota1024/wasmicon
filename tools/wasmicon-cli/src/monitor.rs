@@ -963,9 +963,11 @@ pub fn is_hand_build(id: &str) -> bool {
 
 /// Why the RTT capture of a build by hand needs `--elf`, and the file a
 /// build in the port's workspace leaves, when the current directory is the
-/// repository.
+/// repository. The build command keeps the JIT the build has or the app
+/// asks for (`jit`).
 #[must_use]
-pub fn hand_build_hint(id: &str, board: &Profile) -> String {
+pub fn hand_build_hint(id: &str, board: &Profile, jit: bool) -> String {
+    let jit = jit || id.ends_with("+jit");
     let file = crate::fw::elf_path(Path::new(""), board).map_or_else(
         |_| {
             let (dir, _) = crate::fw::port_of(board);
@@ -976,7 +978,7 @@ pub fn hand_build_hint(id: &str, board: &Profile) -> String {
     format!(
         "the board runs `{id}`, a build by hand, which no installed build matches: \
          pass its ELF with --elf\n  (`{}` leaves it at `{file}`)",
-        crate::fw::build_command(board, &["trace"])
+        crate::fw::trace_build_command(board, jit, false)
     )
 }
 
@@ -1020,7 +1022,7 @@ fn board_elf(
             eprintln!("the board runs `{id}`");
             check_board_build(&id, board, jit).and_then(|()| match elf {
                 Some(e) => Ok(e.to_path_buf()),
-                None if is_hand_build(&id) => bail!("{}", hand_build_hint(&id, board)),
+                None if is_hand_build(&id) => bail!("{}", hand_build_hint(&id, board, jit)),
                 None => crate::fw::installed_elf(&id).context(hint),
             })
         }
@@ -1520,10 +1522,19 @@ mod tests {
         assert!(is_hand_build("0.1.0+dev/esp32s3/trace"));
         assert!(!is_hand_build("0.1.0/esp32s3/trace"));
         assert!(!is_hand_build("0.1.0+local.1a2b/esp32s3/trace"));
-        let hint = hand_build_hint("0.1.0+dev/esp32s3/trace", &profile::ESP32S3);
+        let hint = hand_build_hint("0.1.0+dev/esp32s3/trace", &profile::ESP32S3, false);
         assert!(hint.contains("--elf"), "{hint}");
         assert!(hint.contains("wasmicon-esp32s3"), "{hint}");
         assert!(hint.contains("build.sh"), "{hint}");
+        assert!(hint.contains("--features trace`"), "{hint}");
+        // The JIT the build has, or the app asks for, is kept.
+        for (id, jit) in [
+            ("0.1.0+dev/esp32s3/trace+jit", false),
+            ("0.1.0+dev/esp32s3/trace", true),
+        ] {
+            let hint = hand_build_hint(id, &profile::ESP32S3, jit);
+            assert!(hint.contains("trace,jit"), "{hint}");
+        }
         // A build by hand is never taken for the release it was made from.
         assert_eq!(crate::fw::installed_release("0.1.0+dev"), None);
     }

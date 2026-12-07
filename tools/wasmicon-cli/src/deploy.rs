@@ -434,11 +434,11 @@ pub fn run(opts: &Options) -> Result<bool> {
         })?;
         let built = match &board {
             crate::fw::current::BoardBuild::Build(id) => crate::fw::build_facts(id),
-            _ => None,
+            _ => Ok(None),
         };
         let (gate, drivers) = (
             gate(&plan.expect, &board, plan.board.name),
-            driver_gate(&plan.expect, &board, built.as_ref(), plan.board.name),
+            driver_gate(&plan.expect, &board, &built, plan.board.name),
         );
         match (gate, drivers) {
             (Gate::Stop(why), _) | (_, Gate::Stop(why)) => {
@@ -676,10 +676,26 @@ pub fn gate(expect: &Expect, board: &crate::fw::current::BoardBuild, name: &str)
             BoardBuild::Build(id) if id.ends_with("+jit") => Gate::Go(None),
             BoardBuild::Build(id) => {
                 let want = format!("{id}+jit");
+                let fix = match not_a_release(id) {
+                    // A build by hand or a local build names no release to
+                    // install: build the port again with the JIT, or flash
+                    // the release it was made from.
+                    Some((release, rest)) => {
+                        let rebuild = crate::pack::resolve_board(name)
+                            .ok()
+                            .zip(crate::fw::Variant::parse(&format!("{}+jit", leaf(id))).ok())
+                            .map(|(p, v)| crate::fw::variant_build_command(p, v));
+                        let release = flash(&format!("{release}/{rest}+jit"));
+                        match rebuild {
+                            Some(cmd) => format!("{cmd}\n  or a release's:\n    {release}"),
+                            None => release,
+                        }
+                    }
+                    None => flash(&want),
+                };
                 Gate::Stop(format!(
                     "the app asks for the JIT, but {name} runs {id}, which has none; \
-                     flash a JIT build first:\n    {}",
-                    flash(&want)
+                     flash a JIT build first:\n    {fix}"
                 ))
             }
             BoardBuild::Predates(_) | BoardBuild::Unreadable(_) => Gate::Go(Some(
@@ -691,19 +707,34 @@ pub fn gate(expect: &Expect, board: &crate::fw::current::BoardBuild, name: &str)
     Gate::Go(None)
 }
 
+/// The release a build ID was made from and the rest of the ID, when the
+/// ID is not a release's: a local build (`0.3.1+local.<hash>/...`) or a
+/// build by hand (`0.3.1+dev/...`), which `fw install` cannot fetch.
+fn not_a_release(id: &str) -> Option<(&str, &str)> {
+    let (version, rest) = id.split_once('/')?;
+    let (release, _) = version.split_once('+')?;
+    Some((release, rest))
+}
+
+/// The last part of a build ID, its variant.
+fn leaf(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}
+
 /// Decides whether the board's firmware has the device backends the app
 /// opens (`Expect::drivers`), from the manifest of the build it runs
 /// (`built`, docs/firmware-manager.md §7): a build without one would answer
 /// `open` with `unsupported`. A release has every backend of its board; a
 /// local build may not (docs/firmware-manager.md §8). Without a manifest
-/// for the build, as for a build by hand, it is not judged and said so; a
+/// for the build, as for a build by hand, or one that cannot be read, it
+/// is not judged and said so; a
 /// board that was not read, or runs a firmware from before build IDs, is
 /// not judged either.
 #[must_use]
 pub fn driver_gate(
     expect: &Expect,
     board: &crate::fw::current::BoardBuild,
-    built: Option<&crate::fw::manifest::Facts>,
+    built: &Result<Option<crate::fw::manifest::Facts>>,
     name: &str,
 ) -> Gate {
     let crate::fw::current::BoardBuild::Build(id) = board else {
@@ -712,12 +743,26 @@ pub fn driver_gate(
     if expect.drivers.is_empty() {
         return Gate::Go(None);
     }
-    let Some(f) = built else {
-        let list: Vec<_> = expect.drivers.iter().map(|(_, d)| *d).collect();
-        return Gate::Go(Some(format!(
-            "  drivers: no manifest of {id} on this machine, so whether it has {} is not checked",
-            list.join(", ")
-        )));
+    let list = || {
+        let l: Vec<_> = expect.drivers.iter().map(|(_, d)| *d).collect();
+        l.join(", ")
+    };
+    let f = match built {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            return Gate::Go(Some(format!(
+                "  drivers: no manifest of `{id}` on this machine, so whether it has {} is not \
+                 checked",
+                list()
+            )));
+        }
+        Err(e) => {
+            return Gate::Go(Some(format!(
+                "  drivers: cannot read the manifest of `{id}` ({e:#}), so whether it has {} is \
+                 not checked",
+                list()
+            )));
+        }
     };
     for (iface, d) in &expect.drivers {
         let has = if *iface == "touch" {
@@ -726,11 +771,26 @@ pub fn driver_gate(
             &f.display_drivers
         };
         if !has.iter().any(|h| h == d) {
-            let release = id.split(['/', '+']).next().unwrap_or(id);
+            // The port built with its default features has every driver.
+            let rebuild = crate::pack::resolve_board(name)
+                .ok()
+                .zip(crate::fw::Variant::parse(leaf(id)).ok())
+                .map(|(p, v)| crate::fw::variant_build_command(p, v));
+            let rebuild = rebuild.map_or_else(String::new, |c| {
+                format!("\n  build the port with every driver: `{c}`")
+            });
+            let release = match not_a_release(id) {
+                Some((release, rest)) => format!(
+                    "\n  or flash the release it was made from, which has every driver: \
+                     `wasmicon fw install {release} --board {name} --variant {v}` and \
+                     `wasmicon fw flash {release}/{rest}`",
+                    v = leaf(id)
+                ),
+                None => String::new(),
+            };
             return Gate::Stop(format!(
-                "the app opens the {d} {iface} driver, but {name} runs {id}, which was built \
-                 without it;\n  flash a build that has it: a release has every driver of the \
-                 board (`wasmicon fw install {release} --board {name}`, then `wasmicon fw flash`)"
+                "the app opens the `{d}` {iface} driver, but `{name}` runs `{id}`, which was \
+                 built without it{rebuild}{release}"
             ));
         }
     }
