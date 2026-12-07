@@ -723,8 +723,9 @@ fn leaf(id: &str) -> &str {
 
 /// Decides whether the board's firmware has the device backends the app
 /// opens (`Expect::drivers`), from the manifest of the build it runs
-/// (`built`, docs/firmware-manager.md §7): a build without one would answer
-/// `open` with `unsupported`. A release has every backend of its board; a
+/// (`built`, docs/firmware-manager.md §7): a build without it answers
+/// `open` with `unsupported`, or, with no driver of the interface at all,
+/// does not link the app. A release has every backend of its board; a
 /// local build may not (docs/firmware-manager.md §8). Without a manifest
 /// for the build, as for a build by hand, or one that cannot be read, it
 /// is not judged and said so; a

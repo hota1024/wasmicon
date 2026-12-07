@@ -2411,16 +2411,24 @@ this manager (the owner, 2026-11-30; §4).
           `backend-tab5` on the ESP32-P4; the firmware links `display` / `touch` only
           with one of its drivers built in and marks a config slot entry for a missing
           one on the boot line; `fw release-build` keeps every backend. Linted on every
-          port with none, each alone and all; sizes measured. **Not run on a board**
+          port with none, each alone and all; sizes measured. On the ESP32-S3 (2026-12-07)
+          a build with no display driver drops `display` / `touch` from `if=`, marks the
+          `ili9341` entry ` (not in this firmware)` and refuses display-demo-rs at
+          instantiate (`unknown import`; docs/verification-report.md §82); the default build was not
+          checked with a panel
     - [x] A build by hand names itself `<version>+dev` (§8-13), so a pin refuses it and
           the RTT capture asks for `--elf`. Checked: an rp2350 build embeds `0.1.0+dev`,
-          and `0.1.0` with `WASMICON_BUILD=0.1.0`. **Not run on a board**
+          and `0.1.0` with `WASMICON_BUILD=0.1.0`. On the ESP32-S3 (2026-12-07): the
+          boot line and `fw current` say `0.1.0+dev`, a pin on 0.1.0 and a JIT app stop
+          before writing with the fixes named, and `deploy --monitor` asks for `--elf`,
+          then captures over RTT with it
+          (docs/verification-report.md §82)
     - [x] `deploy` stops before writing when the board's build, by its manifest, lacks a
           driver the app opens (`deploy::driver_gate`, §8-14), and says so when it has no
           manifest of the build. Only where `deploy` reads the board already (a pin or
           `[runtime] jit`). Tested on made-up manifests: every manifest there is now is a
-          release's, with every driver, so it has not stopped on a real firmware.
-          **Not run on a board**
+          release's, with every driver, so it has not stopped on a real firmware. On the
+          ESP32-S3 the note for a build without a manifest was printed (2026-12-07)
     - [ ] A hand build is judged by `check` against the full driver list (no manifest
           says what it has); `deploy` says it did not check
     - [ ] `fw build --backends <list>` with a `+local.<hash>` build name and a manifest

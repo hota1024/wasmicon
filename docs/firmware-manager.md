@@ -244,7 +244,9 @@ So:
   is a type with no values in its place (`backends::Absent`, `ports/esp32p4/src/tab5_off.rs`),
   so none of its code is linked. A config slot entry that names it is still read: the
   roles stay, the boot line appends ` (not in this firmware)` to the entry, and the
-  guest's `open` is `unsupported`. Cargo features are additive: a plain `--features`
+  guest's `open` is `unsupported` when the build has another display driver. A build with
+  none links no `display` imports, so an app that imports them fails to instantiate
+  (`unknown import [unlinkable]` on the ESP32-S3, 2026-12-07). Cargo features are additive: a plain `--features`
   list cannot remove a default. So a build with fewer backends, by hand or by `fw build`,
   passes `--no-default-features` and lists what it keeps: the variant (`trace`, `jit`,
   both or nothing) and the chosen backends. `fw release-build` does the same with every

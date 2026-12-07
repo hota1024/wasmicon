@@ -4109,3 +4109,50 @@ What this does not say:
 - Why the S3's port cannot be opened for about 2 s after probe-rs exits (result 5).
 - A guest that computes for long without a host call while the PC types (the ESP ports move
   input only when polled). The FIFO should hold the PC back the same way, but it was not tried.
+
+## 82. Hand-build names and display backends left out, on the ESP32-S3 (2026-12-07)
+
+Question: does a firmware built by hand name itself `+dev` on the board, and do `deploy` and
+`deploy --monitor` act on that name as docs/TODO.md §8-13 and §8-14 decided? Does a build with
+no display backend (docs/firmware-manager.md §8) say so at boot and refuse a display app?
+
+Setup:
+
+- **Board:** the Freenove ESP32-S3 on its native USB, nothing on its pins (no panel).
+- **Firmware:** `ports/esp32s3` of `feat/build-name-dev` at `422642b`, built with
+  `ports/esp32s3/build.sh build --release` and flashed with `espflash flash`: the default
+  features, then `--no-default-features --features jit`, then `--features trace`.
+- **CLI:** `wasmicon` of the same commit.
+
+Results:
+
+1. **The name.** `fw current` read `0.1.0+dev/esp32s3/notrace (not installed on this
+   machine)`, and the boot line said `fw=0.1.0+dev git=422642b`.
+2. **A pin refuses it.** With `[firmware] version = "0.1.0"`, `deploy` of `hello-rs` stopped
+   before writing: `esp32s3 runs 0.1.0+dev/esp32s3/notrace, but wasmicon.toml pins
+   0.1.0/esp32s3/notrace`.
+3. **A JIT app is told how to get the JIT.** With `[runtime] jit = true`, `deploy` stopped and
+   named `sh ports/esp32s3/build.sh build --release --features jit`, or a release's
+   `notrace+jit` build of 0.1.0. Before the fixes of #51's review it named a release
+   `0.1.0+dev`, which does not exist.
+4. **No display backend.** On the `--no-default-features --features jit` build, `deploy` of
+   `display-demo-rs` with its `[board.esp32s3.display]` table and `[runtime] jit` printed
+   `drivers: no manifest of 0.1.0+dev/esp32s3/notrace+jit on this machine, so whether it has
+   ili9341 is not checked` and wrote the app. At boot:
+   - the identity line had no `device=`, and `if=` ended at `uart`, without `display` and
+     `touch`
+   - `roles none display=ili9341 spi=0 cs=10 dc=14 rst=15 rotation=90 (not in this firmware)`
+   - the app was refused: `wasmicon: unknown import [unlinkable]`
+5. **The RTT capture of a hand build.** On the `trace` build, `deploy --monitor` stopped before
+   writing: `a build by hand, which no installed build matches: pass its ELF with --elf`,
+   naming the S3's `build.sh` command and its ELF. With `--elf` it wrote the app and captured
+   over RTT: the boot lines and `wasmicon:hal/console@0.1.0/write("hello, world\r\n")`.
+
+What this does not say:
+
+- That `deploy` stops on a build without a driver the app opens. No manifest lists fewer
+  drivers until `fw build` writes one; result 4 is the case without a manifest.
+- Whether `open` answers `unsupported` on a build with another display driver than the app's.
+  A build with none does not link the app (result 4).
+- That the default build still draws on a panel: no panel was attached.
+- The other boards.
