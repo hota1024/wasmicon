@@ -42,7 +42,11 @@ fn emit_git_describe() {
 //
 // - `WASMICON_BUILD`: the build name, `0.3.1` or `0.3.1+local.<hash>`, from the
 //   environment variable of the same name that the release job and `fw build`
-//   set; the package version for a build by hand
+//   set; `<package version>+dev` for a build by hand, so that it never names
+//   a release: a build of the source tree may leave backends out
+//   (docs/firmware-manager.md §8) and differ from the tag, and with the
+//   release's name a `[firmware]` pin or the CLI's lookup of the installed
+//   build would take it for the release
 // - `WASMICON_ID`: `<profile>/<variant>`, `esp32s3-psram/trace+jit`, from the
 //   port and its features. The port asserts that the profile part names the
 //   profile it runs (`identity::is_id_of`)
@@ -51,7 +55,7 @@ fn emit_build_id() {
     println!("cargo:rerun-if-env-changed=WASMICON_BUILD");
     let build = match std::env::var("WASMICON_BUILD") {
         Ok(b) if !b.is_empty() => b,
-        _ => var("CARGO_PKG_VERSION"),
+        _ => format!("{}+dev", var("CARGO_PKG_VERSION")),
     };
     // The ESP app descriptor holds 31 bytes and would cut a longer name
     // silently; the characters are those of a version and a build hash.

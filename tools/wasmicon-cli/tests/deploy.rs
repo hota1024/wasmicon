@@ -958,7 +958,25 @@ fn only_a_pinned_or_jit_project_reads_the_board() {
         assert_eq!(plan.expect.reads_board(), pin.is_some() || jit, "{toml}");
     }
     // No manifest: as before, no read.
-    assert!(!prepared(&opts(app, Some("rp2350"))).expect.reads_board());
+    assert!(
+        !prepared(&opts(app.clone(), Some("rp2350")))
+            .expect
+            .reads_board()
+    );
+
+    // The drivers come from the board's tables, for what the app imports:
+    // blink opens none, touch-demo the display and the touch panel.
+    let toml = repo_root().join("apps/touch-demo-rs/wasmicon.toml");
+    let mut o = opts(app, Some("esp32s3"));
+    o.manifest = Some(manifest::load(&toml).expect("loads"));
+    assert_eq!(prepared(&o).expect.drivers, vec![]);
+    let touch = dir.join("touch.wasm");
+    std::fs::write(&touch, build("touch-demo-rs")).expect("cannot write");
+    o.path = touch;
+    assert_eq!(
+        prepared(&o).expect.drivers,
+        vec![("display", "ili9341"), ("touch", "xpt2046")]
+    );
 }
 
 #[test]
@@ -968,10 +986,12 @@ fn the_gate_stops_on_the_wrong_build_and_only_then() {
     let pinned = Expect {
         pin: Some("0.3.1/rp2350/trace+jit".to_string()),
         jit: true,
+        drivers: vec![],
     };
     let jit = Expect {
         pin: None,
         jit: true,
+        drivers: vec![],
     };
     let stops = |e: &Expect, b, want: &str| match gate(e, &b, "rp2350") {
         Gate::Stop(why) => assert!(why.contains(want), "{why}"),
@@ -1021,6 +1041,15 @@ fn the_gate_stops_on_the_wrong_build_and_only_then() {
         Build("0.4.0/rp2350/trace".to_string()),
         "--variant trace+jit",
     );
+    // A build by hand names no release: build it again with the JIT, or
+    // flash the release it came from.
+    for want in [
+        "cd ports/rp2350 && cargo build --release --features trace,jit",
+        "wasmicon fw install 0.4.0 --board rp2350 --variant trace+jit \
+         && wasmicon fw flash 0.4.0/rp2350/trace+jit",
+    ] {
+        stops(&jit, Build("0.4.0+dev/rp2350/trace".to_string()), want);
+    }
     assert!(matches!(
         gate(&jit, &Predates("x".to_string()), "rp2350"),
         Gate::Go(Some(_))
@@ -1033,9 +1062,93 @@ fn the_gate_stops_on_the_wrong_build_and_only_then() {
     let none = Expect {
         pin: None,
         jit: false,
+        drivers: vec![],
     };
     assert_eq!(
         gate(&none, &Unreadable("x".to_string()), "rp2350"),
+        Gate::Go(None)
+    );
+}
+
+#[test]
+fn the_driver_gate_stops_on_a_build_without_the_app_s_driver() {
+    use deploy::{Expect, Gate, driver_gate};
+    use wasmicon_cli::fw::current::BoardBuild::{Build, Predates, Unreadable};
+    use wasmicon_cli::fw::manifest::Facts;
+    use wasmicon_port::profile;
+    let expect = Expect {
+        pin: None,
+        jit: true,
+        drivers: vec![("display", "ili9341"), ("touch", "xpt2046")],
+    };
+    let id = Build("0.3.1+local.1a2b/esp32s3/notrace+jit".to_string());
+    let every = Facts::of(&profile::ESP32S3);
+    assert!(every.display_drivers.iter().any(|d| d == "ili9341"));
+    assert_eq!(
+        driver_gate(&expect, &id, &Ok(Some(every.clone())), "esp32s3"),
+        Gate::Go(None)
+    );
+    // A local build with only the ST7789: the app's ILI9341 is missing.
+    let mut st7789 = every.clone();
+    st7789.display_drivers = vec!["st7789".to_string()];
+    st7789.touch_drivers = vec![];
+    match driver_gate(&expect, &id, &Ok(Some(st7789.clone())), "esp32s3") {
+        Gate::Stop(why) => {
+            assert!(why.contains("`ili9341` display driver"), "{why}");
+            assert!(
+                why.contains("cd ports/esp32s3") || why.contains("build.sh"),
+                "{why}"
+            );
+            assert!(
+                why.contains("`wasmicon fw install 0.3.1 --board esp32s3 --variant notrace+jit`"),
+                "{why}"
+            );
+            assert!(
+                why.contains("`wasmicon fw flash 0.3.1/esp32s3/notrace+jit`"),
+                "{why}"
+            );
+        }
+        g @ Gate::Go(_) => panic!("should stop: {g:?}"),
+    }
+    // The display there, the touch panel not.
+    let mut no_touch = every.clone();
+    no_touch.touch_drivers = vec![];
+    assert!(matches!(
+        driver_gate(&expect, &id, &Ok(Some(no_touch.clone())), "esp32s3"),
+        Gate::Stop(why) if why.contains("`xpt2046` touch driver")
+    ));
+    // A release without the driver: no release to fall back on, only the
+    // build of the port.
+    let release = Build("0.3.1/esp32s3/notrace+jit".to_string());
+    assert!(matches!(
+        driver_gate(&expect, &release, &Ok(Some(st7789.clone())), "esp32s3"),
+        Gate::Stop(why) if why.contains("every driver") && !why.contains("fw install")
+    ));
+    // A manifest that cannot be read: said, with the reason, not judged.
+    assert!(matches!(
+        driver_gate(&expect, &id, &Err(anyhow::anyhow!("format 9")), "esp32s3"),
+        Gate::Go(Some(n)) if n.contains("cannot read") && n.contains("format 9")
+    ));
+    // No manifest (a build by hand): said, not judged.
+    let dev = Build("0.3.1+dev/esp32s3/notrace+jit".to_string());
+    assert!(matches!(
+        driver_gate(&expect, &dev, &Ok(None), "esp32s3"),
+        Gate::Go(Some(n)) if n.contains("not checked")
+    ));
+    // A board not read, or from before build IDs, and an app that opens
+    // no driver: nothing to judge.
+    for b in [Predates("x".to_string()), Unreadable("x".to_string())] {
+        assert_eq!(
+            driver_gate(&expect, &b, &Ok(None), "esp32s3"),
+            Gate::Go(None)
+        );
+    }
+    let none = Expect {
+        drivers: vec![],
+        ..expect
+    };
+    assert_eq!(
+        driver_gate(&none, &id, &Ok(Some(st7789.clone())), "esp32s3"),
         Gate::Go(None)
     );
 }

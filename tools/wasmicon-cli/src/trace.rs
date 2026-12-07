@@ -293,8 +293,8 @@ pub fn firmware_identity(bytes: &[u8]) -> Option<String> {
 pub struct IdLine<'a> {
     /// The board profile, the first word.
     pub profile: &'a str,
-    /// The build name (`fw=`): a release, a local build's name, or the
-    /// port's package version for a build by hand.
+    /// The build name (`fw=`): a release, a local build's name, or
+    /// `<package version>+dev` for a build by hand.
     pub fw: Option<&'a str>,
     /// `trace=off`: built without the trace (docs/decisions.md A-20).
     pub trace_off: bool,

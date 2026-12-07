@@ -410,8 +410,9 @@ fn install_all_names_the_default_and_the_trace_build_to_flash() {
 
 #[test]
 fn a_trace_fix_names_a_release_only_when_it_is_installed() {
-    // A build by hand carries the port's package version, which names no
-    // release; only the store tells it from one (`fw::installed_release`).
+    // A build by hand names itself `<version>+dev` and a local build
+    // `+local.<hash>`: neither names a release. A bare version is a release
+    // only when the store has it (`fw::installed_release`).
     // `trace diff` gives the fix for a `trace=off` capture without a board.
     let source = fake_release(
         "fix-release",
@@ -453,7 +454,7 @@ fn a_trace_fix_names_a_release_only_when_it_is_installed() {
         out.contains("install and flash its trace build: `wasmicon fw install 0.3.1 --board rp2350 --variant trace`"),
         "{out}"
     );
-    for name in ["0.1.0", "0.3.1+local.1a2b"] {
+    for name in ["0.1.0", "0.3.1+dev", "0.3.1+local.1a2b"] {
         let out = diff(name);
         assert!(
             out.contains("build the port with `trace`: `cd ports/rp2350")
