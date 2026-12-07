@@ -49,7 +49,8 @@ pub struct Identity<'a> {
     /// Board profile (name, memory limits, implemented interfaces, slots).
     pub profile: &'static Profile,
     /// Build name (`WASMICON_BUILD` from the build script: the release
-    /// version, a local build's name, or the port's `CARGO_PKG_VERSION`).
+    /// version, a local build's name, or `<CARGO_PKG_VERSION>+dev` for a
+    /// build by hand).
     pub fw: &'a str,
     /// `git describe --always --dirty` at build time (filled in by `build.rs`).
     pub git: &'a str,

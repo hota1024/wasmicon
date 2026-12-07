@@ -107,16 +107,17 @@ set and the source. A **build ID** names all of it:
   flashed and name `fw install --variant trace`. A release still ships all four variants
   (§9), built the same way. The fix keeps the JIT the firmware or the app's
   `[runtime] jit` has (`trace+jit`); it names the board's release only when that release
-  is installed, since a build by hand carries the port's package version, which names no
-  release, and then the build of the port comes first; for a capture of an ESP32 board's
+  is installed, since a build by hand names itself `+dev`, never a release, and then the
+  build of the port comes first; for a capture of an ESP32 board's
   UART0 it names `trace-uart`, which no release ships, or the RTT capture.
 - **Written form.** `0.3.1/esp32s3/trace` or `0.3.1/esp32s3/trace+jit` for a release;
   `0.3.1+local.<hash>/esp32s3/trace` for a local build, where `<hash>` covers the
-  commit and the backend set. Releases carry both JIT variants (docs/TODO.md §8-11).
+  commit and the backend set; `0.3.1+dev/esp32s3/trace` for a build by hand in a port's
+  workspace (docs/TODO.md §8-13). Releases carry both JIT variants (docs/TODO.md §8-11).
 - **The firmware reports its build name and ID** (implemented 2026-11-30). The build
   script (`ports/common/build/git.rs`) takes the build name (`0.3.1` or
   `0.3.1+local.<hash>`, at most 31 bytes) from `WASMICON_BUILD`, which the release job
-  and `fw build` set, with the port's `CARGO_PKG_VERSION` for a hand build, and
+  and `fw build` set, with `<CARGO_PKG_VERSION>+dev` for a hand build, and
   derives the ID `<profile>/<variant>` (`esp32s3-psram/trace+jit`) from the port and
   its features; each port asserts at compile time that the ID names its profile. Both
   go in the identity line (`fw=`), in the ESP app descriptor (`version` and
@@ -144,9 +145,10 @@ variant = "notrace"   # default (docs/decisions.md A-20)
   it differs, or cannot be read, `deploy` stops and names `wasmicon fw flash` as the
   fix (docs/TODO.md §8-5). Without a pin or `[runtime] jit`, `deploy` reads nothing
   and behaves as before (implemented 2026-11-30, `deploy::gate`).
-- **A hand build reads as the release of its version** (`0.1.0/esp32s3/notrace` built
-  from the source tree carries the same ID as the release), so a pin cannot tell them
-  apart; docs/TODO.md §8-13.
+- **A hand build is never the release** (docs/TODO.md §8-13): built in a port's workspace
+  without `WASMICON_BUILD`, it names itself `0.1.0+dev/esp32s3/notrace`, so a pin on
+  0.1.0 refuses it, and the RTT capture, which finds no installed ELF for it, asks for
+  `--elf` and names the file the port's build leaves.
 - **Pins name releases.** A local build exists only on the machine that built it, so
   a pin on it cannot be reproduced elsewhere, so a project pins releases only
   (docs/TODO.md §8-4).
@@ -213,6 +215,13 @@ So:
   that bound and the buffer revisited first.
 - **Unknown build ID** (a hand build, or a manifest not on this machine): `check`
   falls back to the `Profile` constant, as today, and says so.
+- **`deploy` checks the drivers the app opens** (`deploy::driver_gate`): when it reads
+  the board's build (a pinned or `[runtime] jit` project, §5), it looks the build's
+  manifest up and stops before writing when the app imports `display` or `touch` and the
+  build lacks the driver its `[board.<name>.*]` table names. Without a manifest for the
+  build it says the drivers were not checked. A release has every driver, so this stops
+  only on a local build, which `fw build` will make; until then it has not stopped on a
+  real firmware.
 - **The CLI and the firmware are separate versions.** CLI 0.4.0 can flash firmware
   0.3.1. Fetching the right tag (§8) does not keep them in step; the manifest's slot
   and config formats do. `deploy` refuses a firmware whose manifest does not read the
@@ -240,6 +249,14 @@ So:
   passes `--no-default-features` and lists what it keeps: the variant (`trace`, `jit`,
   both or nothing) and the chosen backends. `fw release-build` does the same with every
   backend of the profile (`fw::backend_features`).
+- **Which backends `fw build` takes** (the owner, 2026-12-07; docs/TODO.md §8-14):
+  every backend of the board by default, so a local build runs any app a release runs
+  and the firmware stays one per board. `--backends <list>` names them by hand;
+  `--backends auto` takes those of the project: a driver goes in when the app's Wasm
+  imports its interface (`wasmicon:device/display`, `touch`) and the project's
+  `[board.<name>.*]` table names it. That makes a firmware per app, so it is asked for,
+  never the default. `deploy` never builds firmware; it stops before writing when the
+  board's build lacks a driver the app opens (§7). Pins stay releases only (§5).
 - **What leaving them out saves** (text, notrace, 2026-12-07): every display backend of
   the RP2350 9.7 KB, the ESP32-S3 10.6 KB, the ESP32-C5 9.3 KB, the ESP32-P4 31.3 KB
   (the Tab5 panel 21 KB of it). The default build grew by up to 0.8 KB, the note on the
@@ -301,7 +318,7 @@ So:
 | `fw list` | The builds on this machine: build ID, origin (release or local) |
 | `fw list --remote` | The releases on GitHub |
 | `fw install <version> [--board <name>] [--variant <v>]` | Downloads release files and checks their sha256 against the manifest |
-| `fw build <version> --board <name> [--backends <list>] [--source <dir>]` | Builds a local firmware (§8) |
+| `fw build <version> --board <name> [--backends <list> \| auto] [--source <dir>]` | Builds a local firmware (§8): every backend of the board unless `--backends` names some, or `auto` takes those of the project |
 | `fw flash [<build>] [--board <name>] [--port <path> \| --ser <serial>]` | Flashes a firmware. Without a build, the project's pin (§5) |
 | `fw current [--port <path> \| --ser <serial>]` | The project's pin and the board's build ID (§6), side by side |
 | `fw uninstall <build>` | Removes a build from this machine |

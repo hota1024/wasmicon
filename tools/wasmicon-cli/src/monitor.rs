@@ -952,6 +952,33 @@ pub fn rtt_target(
     })
 }
 
+/// Whether build ID `id` names a build by hand: one made in a port's
+/// workspace without `WASMICON_BUILD`, which names itself
+/// `<package version>+dev` (`ports/common/build/git.rs`). No installed file
+/// is its ELF.
+#[must_use]
+pub fn is_hand_build(id: &str) -> bool {
+    id.split('/').next().is_some_and(|v| v.ends_with("+dev"))
+}
+
+/// Why the RTT capture of a build by hand needs `--elf`, and the file a
+/// build in the port's workspace leaves, when the current directory is the
+/// repository.
+#[must_use]
+pub fn hand_build_hint(id: &str, board: &Profile) -> String {
+    let file = crate::fw::elf_path(Path::new(""), board).map_or_else(
+        |_| {
+            let (dir, _) = crate::fw::port_of(board);
+            format!("ports/{dir}/target/<target>/release/wasmicon-{dir}")
+        },
+        |p| p.display().to_string(),
+    );
+    format!(
+        "the board runs `{id}`, a build by hand, which no installed build matches: \
+         pass its ELF with --elf\n  (`cargo build --release` in the port leaves it at `{file}`)"
+    )
+}
+
 /// The ELF of the firmware on the board: its build ID, read in the flasher
 /// session (`fw current`), and that build as installed on this machine
 /// (`fw install`, docs/decisions.md A-15), or `elf` when given. The ESP
@@ -992,6 +1019,7 @@ fn board_elf(
             eprintln!("the board runs `{id}`");
             check_board_build(&id, board, jit).and_then(|()| match elf {
                 Some(e) => Ok(e.to_path_buf()),
+                None if is_hand_build(&id) => bail!("{}", hand_build_hint(&id, board)),
                 None => crate::fw::installed_elf(&id).context(hint),
             })
         }
@@ -1022,9 +1050,10 @@ fn board_elf(
     }
     let found = found?;
     if elf.is_none() {
-        // A build of the source tree names the same build ID as the release
-        // (`0.1.0/esp32s3/trace`), so the installed file may not be the one
-        // flashed; said here, and `report` suspects it when nothing comes.
+        // A build by hand names itself `+dev` and never gets here; a
+        // release file can still have been replaced in the store by hand,
+        // so the file used is said, and `report` suspects it when nothing
+        // comes.
         eprintln!(
             "reading RTT with {}; pass --elf for a build of your own",
             found.display()
@@ -1482,6 +1511,19 @@ mod tests {
             !msg.contains("5B901647841"),
             "the bridge is left out: {msg}"
         );
+    }
+
+    #[test]
+    fn a_build_by_hand_is_told_to_pass_its_elf() {
+        use wasmicon_port::profile;
+        assert!(is_hand_build("0.1.0+dev/esp32s3/trace"));
+        assert!(!is_hand_build("0.1.0/esp32s3/trace"));
+        assert!(!is_hand_build("0.1.0+local.1a2b/esp32s3/trace"));
+        let hint = hand_build_hint("0.1.0+dev/esp32s3/trace", &profile::ESP32S3);
+        assert!(hint.contains("--elf"), "{hint}");
+        assert!(hint.contains("wasmicon-esp32s3"), "{hint}");
+        // A build by hand is never taken for the release it was made from.
+        assert_eq!(crate::fw::installed_release("0.1.0+dev"), None);
     }
 
     #[test]

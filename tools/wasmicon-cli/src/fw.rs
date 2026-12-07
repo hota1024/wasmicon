@@ -147,9 +147,9 @@ pub fn trace_build_command(board: &Profile, jit: bool, uart: bool) -> String {
 }
 
 /// `name` when it is a release installed on this machine (`fw install`).
-/// A build name without `+local.` is a release or a build by hand, which
-/// carries the port's package version, and only the store tells them
-/// apart: `fw flash` flashes only an installed build.
+/// A build name with a `+` is a local build (`+local.<hash>`) or a build by
+/// hand (`+dev`), never a release. One without may still be a release this
+/// machine has not installed: `fw flash` flashes only an installed build.
 #[must_use]
 pub fn installed_release(name: &str) -> Option<&str> {
     if name.contains('+') || store::check_version(name).is_err() {
@@ -541,6 +541,20 @@ pub fn installed_build(id: &str) -> Result<Installed> {
         path,
         file: b.entry.file.clone(),
     })
+}
+
+/// The facts of build `id` from its manifest on this machine: a release
+/// installed with `fw install`. `None` for a build this machine has no
+/// manifest of, as a build by hand (docs/firmware-manager.md §7).
+#[must_use]
+pub fn build_facts(id: &str) -> Option<manifest::Facts> {
+    let version = id.split('/').next()?;
+    store::check_version(version).ok()?;
+    store::manifest(version)
+        .ok()
+        .flatten()?
+        .find(id)
+        .map(|b| b.facts.clone())
 }
 
 /// The file of an installed build (`installed_build`).

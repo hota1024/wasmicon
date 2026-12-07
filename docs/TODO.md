@@ -1218,11 +1218,9 @@ change.**
         (§57), the C5 (§58), the S3 (§59). All four held, and the default switched on
         2026-12-02 (docs/verification-report.md §68). The stack it costs is measured on
         all three ports (§62-§64): the worst peak with the RTT trace is about 10 KB.
-        Open: a build of the source tree carries the release's build ID
-        (`0.1.0/esp32s3/trace`), so the CLI may read RTT with an installed release's ELF
-        that is not the one flashed; it says which ELF it uses, and `--elf` names another.
-        A local build could carry a mark of its own (docs/firmware-manager.md).
-        A `trace-uart` build names `.../trace` too, so neither the build ID nor the
+        A build of the source tree names itself `0.1.0+dev` (§8-13, 2026-12-07), so the
+        CLI no longer reads RTT with an installed release's ELF for it; it asks for `--elf`.
+        Open: a `trace-uart` build names `.../trace` too, so neither the build ID nor the
         `wasmicon id` line says which path a firmware's trace takes; marking it would
         change the build ID format (docs/decisions.md A-15), an owner question.
         Before UART goes to the guest:
@@ -2310,12 +2308,22 @@ this manager (the owner, 2026-11-30; §4).
       would let a Pico be flashed by dropping the file on its BOOTSEL drive, with no
       tool; it needs a converter in the release job (picotool, or the CLI's own UF2
       writer, `pack::uf2`)
-- [ ] **§8-13 Should a hand build name itself apart from the release?** A firmware built
+- [x] **§8-13 Should a hand build name itself apart from the release?** A firmware built
       from the source tree without `WASMICON_BUILD` names itself by the package version,
       the release's own name, so a `[firmware]` pin on 0.1.0 accepts it. Naming it
       `0.1.0+dev` would close that, but the RTT capture relies on the shared name to find
       the installed release's ELF for a hand build (`monitor::board_elf`), which would
-      then need `--elf`. Left as it is until the owner decides
+      then need `--elf`. -> **Decided** (owner, 2026-12-07): `<package version>+dev`; the
+      RTT capture of a hand build asks for `--elf` and names the file the port's build
+      leaves
+- [x] **§8-14 Which backends does `fw build` take?** -> **Decided** (owner, 2026-12-07):
+      every backend of the board by default; `--backends <list>` by hand, and
+      `--backends auto` from the project (the interfaces the app's Wasm imports and the
+      drivers its `[board.<name>.*]` tables name), asked for, never the default, since it
+      makes a firmware per app. `deploy` never builds; it stops before writing when the
+      board's build lacks a driver the app opens. Pins stay releases only (§8-4).
+      Order: the `+dev` name (§8-13), the `deploy` check, `fw build`, then `auto`
+      (docs/firmware-manager.md §8)
 ### Implementation
 
 - [x] (1) Checks that need no decision (2026-11-30): a firmware that reaches the app slot
@@ -2404,12 +2412,23 @@ this manager (the owner, 2026-11-30; §4).
           with one of its drivers built in and marks a config slot entry for a missing
           one on the boot line; `fw release-build` keeps every backend. Linted on every
           port with none, each alone and all; sizes measured. **Not run on a board**
-    - [ ] A hand build without a backend carries the release's build ID, so a pin and
-          `check` accept it and `check` judges it by the full driver list: the gap of
-          §8-13, wider now. A build ID or manifest that names the backend set needs
-          `fw build` (the `+local.<hash>` of docs/firmware-manager.md §4)
-    - [ ] `fw build --backends`; whether it may choose the backends from an app's
-          `wasmicon.toml` (a firmware per app, not per board) is a question for the owner
+    - [x] A build by hand names itself `<version>+dev` (§8-13), so a pin refuses it and
+          the RTT capture asks for `--elf`. Checked: an rp2350 build embeds `0.1.0+dev`,
+          and `0.1.0` with `WASMICON_BUILD=0.1.0`. **Not run on a board**
+    - [x] `deploy` stops before writing when the board's build, by its manifest, lacks a
+          driver the app opens (`deploy::driver_gate`, §8-14), and says so when it has no
+          manifest of the build. Only where `deploy` reads the board already (a pin or
+          `[runtime] jit`). Tested on made-up manifests: every manifest there is now is a
+          release's, with every driver, so it has not stopped on a real firmware.
+          **Not run on a board**
+    - [ ] A hand build is judged by `check` against the full driver list (no manifest
+          says what it has); `deploy` says it did not check
+    - [ ] `fw build --backends <list>` with a `+local.<hash>` build name and a manifest
+          that lists its backends (docs/firmware-manager.md §4, §8)
+    - [ ] `fw build --backends auto` (§8-14)
+    - [ ] Whether `deploy` should read the board for an app that opens a driver even
+          without a pin or the JIT: one more flasher session per deploy, so it waits for
+          `fw build` and a check on hardware
 
 ## 9. Sensors (`wasmicon:device/sensor`)
 

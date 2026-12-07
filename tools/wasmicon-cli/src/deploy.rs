@@ -254,6 +254,14 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         expect: Expect {
             pin: opts.manifest.as_ref().and_then(|m| m.pinned_build(board)),
             jit,
+            drivers: [
+                ("display", wiring.display.map(|d| d.driver())),
+                ("touch", wiring.touch.map(|t| t.driver())),
+            ]
+            .into_iter()
+            .filter(|(iface, _)| facts.per_iface.contains_key(*iface))
+            .filter_map(|(iface, d)| Some((iface, d?)))
+            .collect(),
         },
         roles: pack::describe_roles(&wiring.roles),
         display: pack::describe_display(&wiring),
@@ -411,7 +419,8 @@ pub fn run(opts: &Options) -> Result<bool> {
     };
 
     // A pinned or JIT project: read the board's build first, and write
-    // nothing when it is the wrong one (docs/decisions.md A-15). Other
+    // nothing when it is the wrong one (docs/decisions.md A-15) or, by its
+    // manifest, lacks a driver the app opens (`driver_gate`). Other
     // projects make exactly the calls of before. The RTT capture has read
     // and checked the board already and left an ESP chip halted in its
     // bootloader; this read keeps it there, and a stop restarts it.
@@ -423,8 +432,16 @@ pub fn run(opts: &Options) -> Result<bool> {
             ser: opts.ser.clone(),
             halt,
         })?;
-        match gate(&plan.expect, &board, plan.board.name) {
-            Gate::Stop(why) => {
+        let built = match &board {
+            crate::fw::current::BoardBuild::Build(id) => crate::fw::build_facts(id),
+            _ => None,
+        };
+        let (gate, drivers) = (
+            gate(&plan.expect, &board, plan.board.name),
+            driver_gate(&plan.expect, &board, built.as_ref(), plan.board.name),
+        );
+        match (gate, drivers) {
+            (Gate::Stop(why), _) | (_, Gate::Stop(why)) => {
                 if let (true, Some(chip), Some(p)) =
                     (halt, monitor::rtt_chip(plan.board), port.as_deref())
                     && !monitor::espflash_reset(chip, p)
@@ -433,9 +450,12 @@ pub fn run(opts: &Options) -> Result<bool> {
                 }
                 bail!("{why}");
             }
-            Gate::Go(note) => {
+            (Gate::Go(note), Gate::Go(drivers)) => {
                 if let crate::fw::current::BoardBuild::Build(id) = &board {
                     println!("  board runs: {id}");
+                }
+                if let Some(n) = drivers {
+                    println!("{n}");
                 }
                 if let Some(n) = note {
                     println!("{n}");
@@ -591,6 +611,10 @@ pub struct Expect {
     pub pin: Option<String>,
     /// `[runtime] jit`: the firmware needs the JIT tier.
     pub jit: bool,
+    /// The device backends the app opens: the interface (`display`,
+    /// `touch`) and the driver its `[board.<name>.*]` table names. Only for
+    /// an interface the app imports.
+    pub drivers: Vec<(&'static str, &'static str)>,
 }
 
 impl Expect {
@@ -663,6 +687,52 @@ pub fn gate(expect: &Expect, board: &crate::fw::current::BoardBuild, name: &str)
                     .to_string(),
             )),
         };
+    }
+    Gate::Go(None)
+}
+
+/// Decides whether the board's firmware has the device backends the app
+/// opens (`Expect::drivers`), from the manifest of the build it runs
+/// (`built`, docs/firmware-manager.md §7): a build without one would answer
+/// `open` with `unsupported`. A release has every backend of its board; a
+/// local build may not (docs/firmware-manager.md §8). Without a manifest
+/// for the build, as for a build by hand, it is not judged and said so; a
+/// board that was not read, or runs a firmware from before build IDs, is
+/// not judged either.
+#[must_use]
+pub fn driver_gate(
+    expect: &Expect,
+    board: &crate::fw::current::BoardBuild,
+    built: Option<&crate::fw::manifest::Facts>,
+    name: &str,
+) -> Gate {
+    let crate::fw::current::BoardBuild::Build(id) = board else {
+        return Gate::Go(None);
+    };
+    if expect.drivers.is_empty() {
+        return Gate::Go(None);
+    }
+    let Some(f) = built else {
+        let list: Vec<_> = expect.drivers.iter().map(|(_, d)| *d).collect();
+        return Gate::Go(Some(format!(
+            "  drivers: no manifest of {id} on this machine, so whether it has {} is not checked",
+            list.join(", ")
+        )));
+    };
+    for (iface, d) in &expect.drivers {
+        let has = if *iface == "touch" {
+            &f.touch_drivers
+        } else {
+            &f.display_drivers
+        };
+        if !has.iter().any(|h| h == d) {
+            let release = id.split(['/', '+']).next().unwrap_or(id);
+            return Gate::Stop(format!(
+                "the app opens the {d} {iface} driver, but {name} runs {id}, which was built \
+                 without it;\n  flash a build that has it: a release has every driver of the \
+                 board (`wasmicon fw install {release} --board {name}`, then `wasmicon fw flash`)"
+            ));
+        }
     }
     Gate::Go(None)
 }
