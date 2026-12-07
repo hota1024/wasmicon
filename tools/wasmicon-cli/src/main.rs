@@ -35,7 +35,8 @@ Commands:
     trace replay <log>       extract the I2C responses (or the touch / UART reads) from a hardware trace
     doctor                   report which tools are installed
     fw install [<ver>]       download a release's firmware for a board (default: [firmware])
-    fw list                  the firmware builds installed on this machine
+    fw build [<ver>]         build a firmware on this machine, with chosen display drivers
+    fw list                  the firmware builds on this machine (releases and local builds)
     fw flash [<build>]       flash an installed build (default: the [firmware] pin's); the only
                              command that writes firmware
     fw current               read the build on the board, with no firmware running
@@ -85,6 +86,15 @@ Options for fw install:
     --variant <v>            trace, trace+jit, notrace, notrace+jit or all
                              (default: notrace, or notrace+jit with [runtime] jit;
                              deploy --monitor and monitor --board need a trace one)
+
+Options for fw build:
+    --board <name>           the board (default: [defaults] board in wasmicon.toml)
+    --variant <v>            trace, trace+jit, notrace or notrace+jit (default: as fw install)
+    --backends <list>        the display drivers to build in, comma-separated, or `none`
+                             (default: every driver of the board; the touch panels come
+                             with their display's)
+    --source <dir>           build this source tree (default: fetch the tag v<ver>);
+                             one with uncommitted changes is built but not stored
 
 Options for fw flash and fw current:
     --board <name>           the board (default: [defaults] board in wasmicon.toml); fw flash
@@ -873,7 +883,7 @@ fn parse_assets(mut args: impl Iterator<Item = String>) -> Result<AssetsCmd> {
 /// `wasmicon fw ...` (docs/firmware-manager.md §11).
 fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
     let sub = args.next().context(
-        "fw needs a subcommand: install, list, flash, current, release-build or manifest",
+        "fw needs a subcommand: install, build, list, flash, current, release-build or manifest",
     )?;
     match sub.as_str() {
         "-h" | "--help" => help(),
@@ -969,6 +979,93 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             }
             Ok(true)
         }
+        "build" => {
+            let mut version = None;
+            let mut board = None;
+            let mut variant = None;
+            let mut backends = None;
+            let mut source = None;
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--board" => board = Some(args.next().context("--board needs a value")?),
+                    "--variant" => variant = Some(args.next().context("--variant needs a value")?),
+                    "--backends" => {
+                        backends = Some(args.next().context("--backends needs a value")?);
+                    }
+                    "--source" => {
+                        source = Some(PathBuf::from(
+                            args.next().context("--source needs a value")?,
+                        ));
+                    }
+                    other if other.starts_with('-') => {
+                        bail!("unknown option `{other}`\n\n{USAGE}")
+                    }
+                    other if version.is_none() => version = Some(other.to_string()),
+                    other => bail!("unexpected argument `{other}`"),
+                }
+            }
+            let project = if board.is_none() || variant.is_none() {
+                find_manifest()?
+            } else {
+                None
+            };
+            let board = board
+                .or_else(|| project.as_ref().and_then(|m| m.default_board.clone()))
+                .context("no board: pass --board or set [defaults] board in wasmicon.toml")?;
+            let p = pack::resolve_board(&board)?;
+            if p.slot.is_none() {
+                bail!("`{}` has no firmware", p.name);
+            }
+            // The variant `fw install` would take (an adopted default).
+            let jit = project.as_ref().is_some_and(|m| m.jit);
+            let variant = match (variant, project.as_ref().and_then(|m| m.firmware.as_ref())) {
+                (Some(v), _) => wasmicon_cli::fw::Variant::parse(&v)?,
+                (None, Some(f)) => wasmicon_cli::fw::Variant {
+                    trace: f.trace,
+                    jit,
+                },
+                (None, None) => wasmicon_cli::fw::Variant::default_for(jit),
+            };
+            use wasmicon_cli::fw::local;
+            let backends = local::parse_backends(p, backends.as_deref())?;
+            let source = match source {
+                Some(s) => s,
+                None => local::fetch_source(version.as_deref().context(
+                    "fw build needs the version to fetch, or --source <dir> for a source tree",
+                )?)?,
+            };
+            match local::build(&local::Options {
+                board: p,
+                variant,
+                backends: backends.clone(),
+                source,
+                version,
+            })? {
+                local::Outcome::Stored { id, file, size } => {
+                    println!("built {id}  ({size} B)");
+                    println!(
+                        "  display drivers: {}",
+                        if backends.is_empty() {
+                            "none".to_string()
+                        } else {
+                            backends.join(", ")
+                        }
+                    );
+                    println!("  stored as {}", file.display());
+                    println!("  flash with: wasmicon fw flash {id}");
+                }
+                local::Outcome::Dirty { id, elf } => {
+                    println!("built {id} from a tree with uncommitted changes");
+                    println!(
+                        "  it gets no build ID of its own and is not stored \
+                         (docs/firmware-manager.md §8)"
+                    );
+                    println!("  ELF: {}", elf.display());
+                    println!("  commit the changes to build one `fw flash` takes");
+                }
+            }
+            Ok(true)
+        }
         "current" => {
             let mut board = None;
             let mut port = None;
@@ -1018,10 +1115,15 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             if builds.is_empty() {
                 println!("no firmware installed (wasmicon fw install <version> --board <name>)");
             }
-            for (_, b, path) in builds {
+            for (version, b, path) in builds {
                 println!(
-                    "{:<34} sha256 {}  {}",
+                    "{:<44} {:<7} sha256 {}  {}",
                     b.entry.id,
+                    if version.contains('+') {
+                        "local"
+                    } else {
+                        "release"
+                    },
                     &b.entry.sha256[..12.min(b.entry.sha256.len())],
                     path.display()
                 );
@@ -1108,7 +1210,7 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             Ok(true)
         }
         other => bail!(
-            "unknown fw subcommand `{other}` (install, list, flash, current, release-build or manifest)"
+            "unknown fw subcommand `{other}` (install, build, list, flash, current, release-build or manifest)"
         ),
     }
 }

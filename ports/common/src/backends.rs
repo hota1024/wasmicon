@@ -32,6 +32,11 @@ pub const TOUCH: &[&str] = &[
     "xpt2046",
 ];
 
+/// Each touch driver and the display backend it comes with, whatever this
+/// build carries: what `wasmicon fw build` writes in the manifest of a build
+/// with some backends left out. `TOUCH` follows it (`tests/backends.rs`).
+pub const TOUCH_WITH: &[(&str, &str)] = &[("tab5", "tab5"), ("xpt2046", "ili9341")];
+
 /// Whether this build carries display driver `name`. A `const fn`, so a
 /// check on a profile's constant list costs no code in the firmware.
 #[must_use]

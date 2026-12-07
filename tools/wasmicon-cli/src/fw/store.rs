@@ -146,6 +146,47 @@ pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build
     Ok(chosen)
 }
 
+/// Adds a build made on this machine (`fw build`) to the store: copies
+/// `file` in as the build's file and adds the build to the manifest of
+/// `version`, replacing a build of the same ID. One version holds every
+/// profile and variant built from the same commit and backends. Both are
+/// written to a `.part` file first and renamed, so a failure leaves the
+/// store as it was. Returns the stored file.
+///
+/// # Errors
+/// When the store cannot be written, or a manifest of `version` is there
+/// but cannot be read or is of another version.
+pub fn add(version: &str, b: Build, file: &Path) -> Result<PathBuf> {
+    check_version(version)?;
+    let dir = root()?.join(version);
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create `{}`", dir.display()))?;
+    let mut m = match manifest(version)? {
+        Some(m) if m.version != version => {
+            bail!("the manifest in `{}` is for `{}`", dir.display(), m.version)
+        }
+        Some(m) => m,
+        None => Manifest {
+            format: super::manifest::FORMAT,
+            version: version.to_string(),
+            builds: Vec::new(),
+        },
+    };
+    let dest = dir.join(&b.entry.file);
+    let part = dir.join(format!("{}.part", b.entry.file));
+    std::fs::copy(file, &part).with_context(|| format!("cannot copy `{}`", file.display()))?;
+    std::fs::rename(&part, &dest)?;
+    m.builds.retain(|x| x.entry.id != b.entry.id);
+    m.builds.push(b);
+    m.builds.sort_by(|x, y| x.entry.id.cmp(&y.entry.id));
+    let text = toml::to_string(&m)?;
+    // Checked as a reader checks it before it replaces the old one.
+    Manifest::parse(&text)?;
+    let part = dir.join("manifest.toml.part");
+    std::fs::write(&part, text).with_context(|| format!("cannot write `{}`", part.display()))?;
+    std::fs::rename(&part, dir.join("manifest.toml"))?;
+    Ok(dest)
+}
+
 /// Every installed build, as `(version, build, file)`, sorted by ID.
 ///
 /// # Errors

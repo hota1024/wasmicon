@@ -772,14 +772,12 @@ pub fn driver_gate(
             &f.display_drivers
         };
         if !has.iter().any(|h| h == d) {
-            // The port built with its default features has every driver.
-            let rebuild = crate::pack::resolve_board(name)
-                .ok()
-                .zip(crate::fw::Variant::parse(leaf(id)).ok())
-                .map(|(p, v)| crate::fw::variant_build_command(p, v));
-            let rebuild = rebuild.map_or_else(String::new, |c| {
-                format!("\n  build the port with every driver: `{c}`")
-            });
+            // `fw build` without --backends builds every driver.
+            let rebuild = format!(
+                "\n  build it with every driver: `wasmicon fw build --board {name} --variant {} \
+                 --source <dir>`",
+                leaf(id)
+            );
             let release = match not_a_release(id) {
                 Some((release, rest)) => format!(
                     "\n  or flash the release it was made from, which has every driver: \

@@ -1096,7 +1096,7 @@ fn the_driver_gate_stops_on_a_build_without_the_app_s_driver() {
         Gate::Stop(why) => {
             assert!(why.contains("`ili9341` display driver"), "{why}");
             assert!(
-                why.contains("cd ports/esp32s3") || why.contains("build.sh"),
+                why.contains("`wasmicon fw build --board esp32s3 --variant notrace+jit"),
                 "{why}"
             );
             assert!(

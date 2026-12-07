@@ -640,3 +640,189 @@ fn install_without_a_version_takes_the_pin() {
     let (ok, out) = wasmicon(&home, &source, &["fw", "flash"]);
     assert!(!ok && out.contains("needs a build ID"), "{out}");
 }
+
+/// A source tree of one port, `ports/rp2350`, committed in a git repository
+/// of its own and tagged `v0.3.1`, and a `cargo` that stands in for the
+/// build: it logs its arguments and the build name to `cargo.log` and
+/// leaves a file where the port's ELF goes. The RP2350's firmware is not
+/// measured against its slot, so the file need not be an ELF.
+fn fake_source(name: &str) -> (PathBuf, PathBuf) {
+    let dir = tmp(name);
+    let src = dir.join("src");
+    let port = src.join("ports/rp2350");
+    std::fs::create_dir_all(port.join(".cargo")).expect("creates");
+    std::fs::write(port.join("Cargo.toml"), "[package]\nversion = \"0.3.1\"\n").expect("writes");
+    std::fs::write(
+        port.join(".cargo/config.toml"),
+        "[build]\ntarget = \"thumbv8m.main-none-eabihf\"\n",
+    )
+    .expect("writes");
+    std::fs::write(src.join(".gitignore"), "target/\n").expect("writes");
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&src)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .expect("runs git")
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "port"]);
+    git(&["tag", "v0.3.1"]);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("creates");
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        "#!/bin/sh\n\
+         echo \"$* WASMICON_BUILD=$WASMICON_BUILD\" >> \"$LOG\"\n\
+         out=target/thumbv8m.main-none-eabihf/release\n\
+         mkdir -p $out\n\
+         printf '%s %s' \"$WASMICON_BUILD\" \"$*\" > $out/wasmicon-rp2350\n",
+    )
+    .expect("writes");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    (src, bin)
+}
+
+#[test]
+fn fw_build_stores_a_local_build_named_by_its_commit_and_backends() {
+    let (src, bin) = fake_source("local-build");
+    let home = src.parent().expect("parent").join("home");
+    std::fs::create_dir_all(&home).expect("creates");
+    let log = home.join("cargo.log");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_wasmicon"))
+            .args(args)
+            .current_dir(&home)
+            .env("WASMICON_HOME", &home)
+            .env("WASMICON_FW_REPO", &src)
+            .env("PATH", &path)
+            .env("LOG", &log)
+            .output()
+            .expect("runs");
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let s = src.to_str().expect("utf-8");
+    let built = |out: &str| -> String {
+        out.lines()
+            .find_map(|l| l.strip_prefix("built "))
+            .and_then(|l| l.split_whitespace().next())
+            .unwrap_or_else(|| panic!("no build in: {out}"))
+            .to_string()
+    };
+
+    // One driver: the default features off, its feature on, a local name.
+    let (ok, out) = run(&[
+        "fw",
+        "build",
+        "--board",
+        "rp2350",
+        "--source",
+        s,
+        "--backends",
+        "st7789",
+    ]);
+    assert!(ok, "{out}");
+    let st = built(&out);
+    assert!(
+        st.starts_with("0.3.1+local.") && st.ends_with("/rp2350/notrace"),
+        "{st}"
+    );
+    let logged = std::fs::read_to_string(&log).expect("cargo ran");
+    assert!(
+        logged.contains("build --release --no-default-features --features backend-st7789 ")
+            && logged.contains(&format!(
+                "WASMICON_BUILD={}",
+                st.split('/').next().expect("name")
+            )),
+        "{logged}"
+    );
+    // In the store with facts of what is built in; `fw list` calls it local.
+    let version = st.split('/').next().expect("name");
+    let text = std::fs::read_to_string(home.join("firmware").join(version).join("manifest.toml"))
+        .expect("stored");
+    let m = fw::manifest::Manifest::parse(&text).expect("reads");
+    let b = m.find(&st).expect("listed");
+    assert_eq!(b.facts.display_drivers, ["st7789"]);
+    assert!(b.facts.touch_drivers.is_empty());
+    let (ok, out) = run(&["fw", "list"]);
+    assert!(ok && out.contains(&st) && out.contains(" local "), "{out}");
+
+    // Every driver by name is the build without --backends; a second
+    // variant joins the same manifest.
+    let (ok, out) = run(&["fw", "build", "--board", "rp2350", "--source", s]);
+    assert!(ok, "{out}");
+    let every = built(&out);
+    assert_ne!(every, st);
+    let (ok, out) = run(&[
+        "fw",
+        "build",
+        "--board",
+        "rp2350",
+        "--source",
+        s,
+        "--backends",
+        "ili9341,st7789",
+        "--variant",
+        "trace",
+    ]);
+    assert!(ok, "{out}");
+    let traced = built(&out);
+    assert_eq!(traced, every.replace("/notrace", "/trace"));
+    let version = every.split('/').next().expect("name");
+    let text = std::fs::read_to_string(home.join("firmware").join(version).join("manifest.toml"))
+        .expect("stored");
+    assert_eq!(
+        fw::manifest::Manifest::parse(&text)
+            .expect("reads")
+            .builds
+            .len(),
+        2
+    );
+
+    // A version other than the port's is refused before building.
+    let (ok, out) = run(&["fw", "build", "0.9.9", "--board", "rp2350", "--source", s]);
+    assert!(!ok && out.contains("not `0.9.9`"), "{out}");
+
+    // Without --source, the tag of the version is fetched and built.
+    let (ok, out) = run(&["fw", "build", "0.3.1", "--board", "rp2350"]);
+    assert!(ok, "{out}");
+    assert_eq!(built(&out), every);
+    assert!(home.join("src/v0.3.1/.git").exists());
+    let (ok, out) = run(&["fw", "build", "0.4.0", "--board", "rp2350"]);
+    assert!(
+        !ok && out.contains("cannot fetch the tag `v0.4.0`"),
+        "{out}"
+    );
+
+    // Uncommitted changes, untracked ones too: built as a build by hand,
+    // not stored.
+    std::fs::write(src.join("ports/rp2350/new.rs"), "// new\n").expect("writes");
+    let (ok, out) = run(&["fw", "build", "--board", "rp2350", "--source", s]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("built 0.3.1+dev/rp2350/notrace from a tree with uncommitted changes"),
+        "{out}"
+    );
+    assert!(!home.join("firmware/0.3.1+dev").exists());
+}
