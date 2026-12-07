@@ -4072,13 +4072,21 @@ Results:
    - **After the fix:** `typed at a terminal` came back as `echo: typed at a terminal`, and
      `quit` ended the app, on the RP2350 and the C5.
 
-5. **The probe takes the console's queued output.**
-   - **Lost:** in result 3 the console showed nothing from before the script opened it. The boot
-     lines, `[info] console-echo start` and the first prompt were gone.
-   - **Kept without the probe:** after a plain `espflash reset` they were still queued a few
-     seconds later, and `cat` read them.
-   - **Lost again with the probe:** after a `probe-rs attach`, nothing was queued.
-   - **Not new:** the guest's `log` lines took the same path before this change.
+5. **The probe seemed to take the console's queued output; it only delays opening the port.**
+   - **Seen:** in result 3 the console showed nothing from before the script opened it. The boot
+     lines, `[info] console-echo start` and the first prompt were missing. After a plain
+     `espflash reset`, `cat` read them a few seconds later; after a `probe-rs attach`, a 2 s `cat`
+     read nothing.
+   - **Rechecked on 2026-12-07** (firmware `60714e7`, trace build, `console-echo-rs`): nothing is
+     lost. On the ESP32-S3, opening the port blocks for about 2.2 s after `probe-rs attach`
+     exits, whether it was stopped with SIGINT or SIGTERM: `open(2)` with `O_NONBLOCK` returned
+     only after 2.25 s. The device node stays the whole time. The 2 s `cat` was killed before its
+     `open` returned. A reader that waited got everything, from the boot lines to the prompt, and
+     the app ran on (`[info] console-echo done (idle)` came on time).
+   - **Only the S3:** on the ESP32-C5 (4 runs, firmware `d04fee3`) and the ESP32-P4 (2 runs,
+     `60714e7`), a `cat` 1 s after the probe exited read all of it (438 and 440 B).
+   - Why macOS holds the S3's port for that long after probe-rs lets go is not known. `wasmicon
+     monitor --console` waits for the port, so it only starts 2 s later.
    - **The talk script missed them on the RP2350 too, for another reason:** pyserial empties the
      input when it opens a port (the macOS flush of `tools/wasmicon-cli/src/console.rs` item 3).
      `wasmicon monitor --console` read the RP2350's boot lines and first prompt in full.
@@ -4098,6 +4106,6 @@ Results:
 
 What this does not say:
 
-- Why the probe's attach empties the USB-Serial-JTAG output.
+- Why the S3's port cannot be opened for about 2 s after probe-rs exits (result 5).
 - A guest that computes for long without a host call while the PC types (the ESP ports move
   input only when polled). The FIFO should hold the PC back the same way, but it was not tried.
