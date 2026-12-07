@@ -6,7 +6,8 @@
     "bindings/assemblyscript",
     "apps/blink-as",
     "apps/sensor-display-as",
-    "apps/assets-as"
+    "apps/assets-as",
+    "apps/hello-as"
   ],
   "devDependencies": {
     "assemblyscript": "^0.28.8"
