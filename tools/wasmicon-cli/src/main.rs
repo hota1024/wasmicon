@@ -95,6 +95,8 @@ Options for fw build:
                              with their display's)
     --source <dir>           build this source tree (default: fetch the tag v<ver>);
                              one with uncommitted changes is built but not stored
+    --replace                replace a stored build of the same ID whose bytes differ
+                             (another toolchain, say); without it that is refused
 
 Options for fw flash and fw current:
     --board <name>           the board (default: [defaults] board in wasmicon.toml); fw flash
@@ -985,6 +987,7 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             let mut variant = None;
             let mut backends = None;
             let mut source = None;
+            let mut replace = false;
             while let Some(a) = args.next() {
                 match a.as_str() {
                     "--board" => board = Some(args.next().context("--board needs a value")?),
@@ -997,6 +1000,7 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                             args.next().context("--source needs a value")?,
                         ));
                     }
+                    "--replace" => replace = true,
                     other if other.starts_with('-') => {
                         bail!("unknown option `{other}`\n\n{USAGE}")
                     }
@@ -1030,9 +1034,20 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             let backends = local::parse_backends(p, backends.as_deref())?;
             let source = match source {
                 Some(s) => s,
-                None => local::fetch_source(version.as_deref().context(
-                    "fw build needs the version to fetch, or --source <dir> for a source tree",
-                )?)?,
+                None => {
+                    let v = version.as_deref().context(
+                        "fw build needs the version to fetch, or --source <dir> for a source tree",
+                    )?;
+                    // Refused before the fetch, as `local::build` would.
+                    if v != local::CLI_VERSION {
+                        bail!(
+                            "this wasmicon is `{}` and stores builds of its own version only; \
+                             build `{v}` with the wasmicon of that version",
+                            local::CLI_VERSION
+                        );
+                    }
+                    local::fetch_source(v)?
+                }
             };
             match local::build(&local::Options {
                 board: p,
@@ -1040,6 +1055,7 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 backends: backends.clone(),
                 source,
                 version,
+                replace,
             })? {
                 local::Outcome::Stored { id, file, size } => {
                     println!("built {id}  ({size} B)");
@@ -1115,9 +1131,15 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             if builds.is_empty() {
                 println!("no firmware installed (wasmicon fw install <version> --board <name>)");
             }
+            // A local build's ID is longer than a release's.
+            let width = builds
+                .iter()
+                .map(|(_, b, _)| b.entry.id.len())
+                .max()
+                .unwrap_or(0);
             for (version, b, path) in builds {
                 println!(
-                    "{:<44} {:<7} sha256 {}  {}",
+                    "{:<width$} {:<7} sha256 {}  {}",
                     b.entry.id,
                     if version.contains('+') {
                         "local"

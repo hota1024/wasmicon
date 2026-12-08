@@ -970,6 +970,7 @@ fn only_a_pinned_or_jit_project_reads_the_board() {
     let mut o = opts(app, Some("esp32s3"));
     o.manifest = Some(manifest::load(&toml).expect("loads"));
     assert_eq!(prepared(&o).expect.drivers, vec![]);
+    assert_eq!(prepared(&o).expect.devices, Vec::<&str>::new());
     let touch = dir.join("touch.wasm");
     std::fs::write(&touch, build("touch-demo-rs")).expect("cannot write");
     o.path = touch;
@@ -977,6 +978,7 @@ fn only_a_pinned_or_jit_project_reads_the_board() {
         prepared(&o).expect.drivers,
         vec![("display", "ili9341"), ("touch", "xpt2046")]
     );
+    assert_eq!(prepared(&o).expect.devices, vec!["display", "touch"]);
 }
 
 #[test]
@@ -986,11 +988,13 @@ fn the_gate_stops_on_the_wrong_build_and_only_then() {
     let pinned = Expect {
         pin: Some("0.3.1/rp2350/trace+jit".to_string()),
         jit: true,
+        devices: vec![],
         drivers: vec![],
     };
     let jit = Expect {
         pin: None,
         jit: true,
+        devices: vec![],
         drivers: vec![],
     };
     let stops = |e: &Expect, b, want: &str| match gate(e, &b, "rp2350") {
@@ -1062,6 +1066,7 @@ fn the_gate_stops_on_the_wrong_build_and_only_then() {
     let none = Expect {
         pin: None,
         jit: false,
+        devices: vec![],
         drivers: vec![],
     };
     assert_eq!(
@@ -1079,6 +1084,7 @@ fn the_driver_gate_stops_on_a_build_without_the_app_s_driver() {
     let expect = Expect {
         pin: None,
         jit: true,
+        devices: vec!["display", "touch"],
         drivers: vec![("display", "ili9341"), ("touch", "xpt2046")],
     };
     let id = Build("0.3.1+local.1a2b/esp32s3/notrace+jit".to_string());
@@ -1143,7 +1149,25 @@ fn the_driver_gate_stops_on_a_build_without_the_app_s_driver() {
             Gate::Go(None)
         );
     }
+    // An app that imports touch with no `[board.<name>.touch]` table: the
+    // driver is not known, but a build without any touch driver does not
+    // link it.
+    let no_table = Expect {
+        drivers: vec![("display", "st7789")],
+        ..expect.clone()
+    };
+    let mut st_only = st7789.clone();
+    st_only.interfaces.retain(|i| i != "touch");
+    assert!(matches!(
+        driver_gate(&no_table, &id, &Ok(Some(st_only.clone())), "esp32s3"),
+        Gate::Stop(why) if why.contains("imports `touch`") && why.contains("would not link")
+    ));
+    assert_eq!(
+        driver_gate(&no_table, &id, &Ok(Some(every.clone())), "esp32s3"),
+        Gate::Go(None)
+    );
     let none = Expect {
+        devices: vec![],
         drivers: vec![],
         ..expect
     };

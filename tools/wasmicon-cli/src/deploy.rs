@@ -254,6 +254,14 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         expect: Expect {
             pin: opts.manifest.as_ref().and_then(|m| m.pinned_build(board)),
             jit,
+            devices: [
+                ("display", board.interfaces.display),
+                ("touch", board.interfaces.touch),
+            ]
+            .into_iter()
+            .filter(|(iface, on)| *on && facts.per_iface.contains_key(*iface))
+            .map(|(iface, _)| iface)
+            .collect(),
             drivers: [
                 ("display", wiring.display.map(|d| d.driver())),
                 ("touch", wiring.touch.map(|t| t.driver())),
@@ -611,6 +619,10 @@ pub struct Expect {
     pub pin: Option<String>,
     /// `[runtime] jit`: the firmware needs the JIT tier.
     pub jit: bool,
+    /// The device interfaces (`display`, `touch`) the app imports that the
+    /// board has: a firmware built without any driver of one does not
+    /// link the app (docs/firmware-manager.md §8).
+    pub devices: Vec<&'static str>,
     /// The device backends the app opens: the interface (`display`,
     /// `touch`) and the driver its `[board.<name>.*]` table names. Only for
     /// an interface the app imports.
@@ -721,8 +733,9 @@ fn leaf(id: &str) -> &str {
     id.rsplit('/').next().unwrap_or(id)
 }
 
-/// Decides whether the board's firmware has the device backends the app
-/// opens (`Expect::drivers`), from the manifest of the build it runs
+/// Decides whether the board's firmware has the device interfaces the app
+/// imports (`Expect::devices`) and the device backends it opens
+/// (`Expect::drivers`), from the manifest of the build it runs
 /// (`built`, docs/firmware-manager.md §7): a build without it answers
 /// `open` with `unsupported`, or, with no driver of the interface at all,
 /// does not link the app. A release has every backend of its board; a
@@ -741,11 +754,15 @@ pub fn driver_gate(
     let crate::fw::current::BoardBuild::Build(id) = board else {
         return Gate::Go(None);
     };
-    if expect.drivers.is_empty() {
+    if expect.devices.is_empty() && expect.drivers.is_empty() {
         return Gate::Go(None);
     }
     let list = || {
-        let l: Vec<_> = expect.drivers.iter().map(|(_, d)| *d).collect();
+        let mut l: Vec<&str> = expect.devices.clone();
+        for (iface, d) in &expect.drivers {
+            l.retain(|x| x != iface);
+            l.push(d);
+        }
         l.join(", ")
     };
     let f = match built {
@@ -765,6 +782,35 @@ pub fn driver_gate(
             )));
         }
     };
+    // `fw build` without --backends builds every driver.
+    let fix = || {
+        let rebuild = format!(
+            "\n  build it with every driver: `wasmicon fw build --board {name} --variant {} \
+             --source <dir>`, then `wasmicon fw flash` the ID it prints",
+            leaf(id)
+        );
+        let release = match not_a_release(id) {
+            Some((release, rest)) => format!(
+                "\n  or flash the release it was made from, which has every driver: \
+                 `wasmicon fw install {release} --board {name} --variant {v}` and \
+                 `wasmicon fw flash {release}/{rest}`",
+                v = leaf(id)
+            ),
+            None => String::new(),
+        };
+        format!("{rebuild}{release}")
+    };
+    // An interface with no driver at all is not in the firmware, and the
+    // app does not link, whether or not the project names a driver for it.
+    for iface in &expect.devices {
+        if !f.interfaces.iter().any(|i| i == iface) {
+            return Gate::Stop(format!(
+                "the app imports `{iface}`, but `{name}` runs `{id}`, which was built without \
+                 any {iface} driver, so the app would not link{}",
+                fix()
+            ));
+        }
+    }
     for (iface, d) in &expect.drivers {
         let has = if *iface == "touch" {
             &f.touch_drivers
@@ -772,24 +818,10 @@ pub fn driver_gate(
             &f.display_drivers
         };
         if !has.iter().any(|h| h == d) {
-            // `fw build` without --backends builds every driver.
-            let rebuild = format!(
-                "\n  build it with every driver: `wasmicon fw build --board {name} --variant {} \
-                 --source <dir>`",
-                leaf(id)
-            );
-            let release = match not_a_release(id) {
-                Some((release, rest)) => format!(
-                    "\n  or flash the release it was made from, which has every driver: \
-                     `wasmicon fw install {release} --board {name} --variant {v}` and \
-                     `wasmicon fw flash {release}/{rest}`",
-                    v = leaf(id)
-                ),
-                None => String::new(),
-            };
             return Gate::Stop(format!(
                 "the app opens the `{d}` {iface} driver, but `{name}` runs `{id}`, which was \
-                 built without it{rebuild}{release}"
+                 built without it{}",
+                fix()
             ));
         }
     }
