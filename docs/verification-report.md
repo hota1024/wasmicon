@@ -4156,3 +4156,49 @@ What this does not say:
   A build with none does not link the app (result 4).
 - That the default build still draws on a panel: no panel was attached.
 - The other boards.
+
+## 83. `wasmicon fw build` on the ESP32-S3 (2026-12-07)
+
+Question: does `fw build` make local builds that `fw flash`, `fw current`, `deploy` and the RTT
+capture treat as builds with an ID, and does `deploy` now stop on a build without a driver the
+app opens (docs/TODO.md §8-14)?
+
+Setup:
+
+- **Board:** the Freenove ESP32-S3 on its native USB, nothing on its pins (no panel).
+- **Source and CLI:** `feat/fw-build` at `e612bc0`, built with
+  `wasmicon fw build --board esp32s3 --source .` and the options below, into the store in
+  `~/.wasmicon/firmware/`.
+
+Results:
+
+1. **Builds.** `--backends st7789 --variant notrace+jit` ran `sh ports/esp32s3/build.sh build
+   --release --no-default-features --features jit,backend-st7789` and stored
+   `0.1.0+local.7dcaa4b9/esp32s3/notrace+jit`. `--backends st7789` alone gave
+   `0.1.0+local.7dcaa4b9/esp32s3/notrace`, the same name. Without `--backends`, `trace` and
+   `notrace` gave `0.1.0+local.960cb7c3/...`. `fw list` showed the four as `local`.
+2. **Flash and read.** `fw flash 0.1.0+local.7dcaa4b9/esp32s3/notrace+jit` wrote it, and
+   `fw current` read the same ID back.
+3. **The first stop on a real build.** From a project with `[runtime] jit = true` and the
+   `ili9341` table of `apps/display-demo-rs`, `deploy` of `display-demo-rs` stopped before
+   writing: ``the app opens the `ili9341` display driver, but `esp32s3` runs
+   `0.1.0+local.7dcaa4b9/esp32s3/notrace+jit`, which was built without it``, naming
+   `wasmicon fw build --board esp32s3 --variant notrace+jit --source <dir>` and the release's
+   build.
+4. **A plain project is not checked.** On the `notrace` ST7789-only build, `deploy` from
+   `apps/display-demo-rs` (no pin, no JIT) did not read the board and wrote the app. At boot
+   `if=` had `display` and not `touch`, the entry read `display=ili9341 ... (not in this
+   firmware)`, and the app printed `[info] display-demo start`, then `[error] no display`:
+   `open` answered `unsupported`, as docs/firmware-manager.md §8 says for a build with
+   another display driver.
+5. **The RTT capture finds a local build.** On `0.1.0+local.960cb7c3/esp32s3/trace`,
+   `deploy --monitor` of `hello-rs` without `--elf` read RTT with the stored ELF and captured
+   the boot lines and `wasmicon:hal/console@0.1.0/write("hello, world\r\n")`.
+
+The board was left on `0.1.0+local.960cb7c3/esp32s3/notrace`, every driver, with `hello-rs`.
+
+What this does not say:
+
+- `fw build <version>` without `--source`: the tag fetch was tested only on a local
+  repository (`tools/wasmicon-cli/tests/fw.rs`); no release tag exists.
+- A dirty tree on hardware, `--backends none`, the other boards, a panel.

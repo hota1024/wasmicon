@@ -114,7 +114,9 @@ pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build
     check_version(version)?;
     let dir = root()?.join(version);
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create `{}`", dir.display()))?;
-    let tmp = dir.join("manifest.toml.part");
+    // A release's manifest is replaced whole, not changed, so it needs no
+    // lock; the `.part` names are this process's own.
+    let tmp = part(&dir, "manifest.toml");
     fetch(version, "manifest.toml", &tmp)?;
     let text = std::fs::read_to_string(&tmp)?;
     let m = Manifest::parse(&text)?;
@@ -130,7 +132,7 @@ pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build
         if installed(version, b).ok().flatten().is_some() {
             continue;
         }
-        let part = dir.join(format!("{}.part", b.entry.file));
+        let part = part(&dir, &b.entry.file);
         fetch(version, &b.entry.file, &part)?;
         let got = super::sha256_file(&part)?;
         if got != b.entry.sha256 {
@@ -144,6 +146,132 @@ pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build
         std::fs::rename(&part, dir.join(&b.entry.file))?;
     }
     Ok(chosen)
+}
+
+/// A `.part` name for `name` in `dir` of this process alone, so two
+/// processes writing the same file do not write into each other's.
+#[must_use]
+pub fn part(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.{}.part", std::process::id()))
+}
+
+/// The lock of one version's directory, held while its manifest is read,
+/// changed and written: two processes adding to it at once would each
+/// write back the manifest they read, and the later one drop the other's
+/// build. Removed when dropped.
+pub struct Lock(PathBuf);
+
+impl Lock {
+    /// Takes the lock of `dir`, waiting up to a minute for another process
+    /// to let it go.
+    ///
+    /// # Errors
+    /// When it is still held after that, or cannot be created.
+    pub fn take(dir: &Path) -> Result<Lock> {
+        let path = dir.join(".lock");
+        let start = std::time::Instant::now();
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(Lock(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if start.elapsed() > std::time::Duration::from_secs(60) {
+                        bail!(
+                            "`{}` is held by another wasmicon; if none is running, remove it",
+                            path.display()
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(e) => {
+                    return Err(e).with_context(|| format!("cannot create `{}`", path.display()));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Adds a build made on this machine (`fw build`) to the store: copies
+/// `file` in as the build's file, takes its SHA-256 and size from that
+/// copy, and adds the build to the manifest of `version`. One version holds
+/// every profile and variant built from the same commit and backends.
+///
+/// A build of the same ID already there with other bytes (another
+/// toolchain) is refused unless `replace`: the board may run the old one,
+/// and the RTT capture reads the stored ELF. The new manifest is written
+/// and checked before either file is renamed into place, so a failure
+/// before the renames leaves the store as it was. Returns the stored file
+/// and its size.
+///
+/// # Errors
+/// When the store cannot be written, a manifest of `version` is there but
+/// cannot be read or is of another version, or the build is there with
+/// other bytes and `replace` is not set.
+pub fn add(version: &str, mut b: Build, file: &Path, replace: bool) -> Result<(PathBuf, u64)> {
+    check_version(version)?;
+    let dir = root()?.join(version);
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create `{}`", dir.display()))?;
+    let elf_part = part(&dir, &b.entry.file);
+    std::fs::copy(file, &elf_part).with_context(|| format!("cannot copy `{}`", file.display()))?;
+    let written = (|| {
+        b.entry.sha256 = super::sha256_file(&elf_part)?;
+        b.entry.size = std::fs::metadata(&elf_part)?.len();
+        let _lock = Lock::take(&dir)?;
+        let mut m = match manifest(version)? {
+            Some(m) if m.version != version => {
+                bail!("the manifest in `{}` is for `{}`", dir.display(), m.version)
+            }
+            Some(m) => m,
+            None => Manifest {
+                format: super::manifest::FORMAT,
+                version: version.to_string(),
+                builds: Vec::new(),
+            },
+        };
+        let dest = dir.join(&b.entry.file);
+        if let Some(old) = m.find(&b.entry.id)
+            && old.entry.sha256 != b.entry.sha256
+            && dest.exists()
+            && !replace
+        {
+            bail!(
+                "`{}` is stored already with other bytes (sha256 {}, now {}): the toolchain or \
+                 the build changed; pass --replace to replace it, and flash it again",
+                b.entry.id,
+                old.entry.sha256,
+                b.entry.sha256
+            );
+        }
+        let size = b.entry.size;
+        m.builds.retain(|x| x.entry.id != b.entry.id);
+        m.builds.push(b);
+        m.builds.sort_by(|x, y| x.entry.id.cmp(&y.entry.id));
+        let text = toml::to_string(&m)?;
+        // Checked as a reader checks it before it replaces the old one.
+        Manifest::parse(&text)?;
+        let m_part = part(&dir, "manifest.toml");
+        std::fs::write(&m_part, text)
+            .with_context(|| format!("cannot write `{}`", m_part.display()))?;
+        std::fs::rename(&elf_part, &dest)
+            .with_context(|| format!("cannot write `{}`", dest.display()))?;
+        std::fs::rename(&m_part, dir.join("manifest.toml"))
+            .with_context(|| format!("cannot write the manifest in `{}`", dir.display()))?;
+        Ok((dest, size))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&elf_part);
+        let _ = std::fs::remove_file(part(&dir, "manifest.toml"));
+    }
+    written
 }
 
 /// Every installed build, as `(version, build, file)`, sorted by ID.

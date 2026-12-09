@@ -11,6 +11,7 @@
 //! build name, `ports/common/build/git.rs`).
 
 pub mod current;
+pub mod local;
 pub mod manifest;
 pub mod store;
 
@@ -110,7 +111,7 @@ pub fn port_of(p: &Profile) -> (&'static str, Option<&'static str>) {
 /// `features`, from the repository root, to print (`cargo_argv`).
 #[must_use]
 pub fn build_command(board: &Profile, features: &[&str]) -> String {
-    let (cmd, args) = cargo_argv(board, features, false);
+    let (cmd, args) = cargo_argv(board, features, None);
     if cmd == "sh" {
         format!("sh {}", args.join(" "))
     } else {
@@ -230,7 +231,20 @@ pub fn file_name(version: &str, p: &Profile, v: Variant) -> String {
 /// features).
 #[must_use]
 pub fn build_argv(p: &Profile, v: Variant) -> (String, Vec<String>) {
-    cargo_argv(p, &v.features(), true)
+    let every: Vec<String> = p
+        .interfaces
+        .display_drivers
+        .iter()
+        .map(|d| (*d).to_string())
+        .collect();
+    cargo_argv(p, &v.features(), Some(&every))
+}
+
+/// The cargo invocation that builds `p` in variant `v` with the display
+/// drivers `backends` only (`fw build`, docs/firmware-manager.md §8).
+#[must_use]
+pub fn local_argv(p: &Profile, v: Variant, backends: &[String]) -> (String, Vec<String>) {
+    cargo_argv(p, &v.features(), Some(backends))
 }
 
 /// The port features of `p`'s display backends, one per driver of its
@@ -250,17 +264,26 @@ pub fn backend_features(p: &Profile) -> Vec<String> {
 /// as an argv: `cargo` in the port's directory, or the ESP32-S3's wrapper
 /// from the repository root (docs/decisions.md P-10). A profile that is a
 /// firmware variant adds the port's feature for it after them
-/// (`esp32s3-psram` is `ports/esp32s3` with `psram`). Without the default
-/// features it names the backends, which are default features, so the
-/// build still carries every one (`backend_features`).
-fn cargo_argv(p: &Profile, features: &[&str], no_default: bool) -> (String, Vec<String>) {
+/// (`esp32s3-psram` is `ports/esp32s3` with `psram`). With `backends`, the
+/// display drivers to build, it turns the default features off and names
+/// those drivers' features, since the backends are the default features;
+/// without it the port keeps its defaults, every backend. The builds the
+/// CLI names (with `backends`) are `--locked`: a lock file cargo would
+/// rewrite is a build of other dependencies than the commit's, and would
+/// leave the tree dirty for the next one.
+fn cargo_argv(
+    p: &Profile,
+    features: &[&str],
+    backends: Option<&[String]>,
+) -> (String, Vec<String>) {
     let (dir, feature) = port_of(p);
     let mut features: Vec<String> = features.iter().map(|f| (*f).to_string()).collect();
     features.extend(feature.map(str::to_string));
     let mut args = vec!["build".to_string(), "--release".to_string()];
-    if no_default {
+    if let Some(backends) = backends {
+        args.push("--locked".to_string());
         args.push("--no-default-features".to_string());
-        features.extend(backend_features(p));
+        features.extend(backends.iter().map(|d| format!("backend-{d}")));
     }
     if !features.is_empty() {
         args.push("--features".to_string());
@@ -431,33 +454,16 @@ pub fn release_build(opts: &ReleaseBuild) -> Result<bool> {
         }
         for v in Variant::ALL {
             let id = build_id(&opts.version, p, v);
-            let (cmd, args) = build_argv(p, v);
-            let dir = if cmd == "sh" {
-                opts.source.clone()
-            } else {
-                opts.source.join("ports").join(port_of(p).0)
-            };
-            eprintln!("-> {id}: {cmd} {}", args.join(" "));
-            // `cargo run` hands its toolchain down in RUSTUP_TOOLCHAIN, which
-            // would override the port's own rust-toolchain.toml (as
-            // verify/differential/tests/agree.rs notes for the guests).
-            let ok = Command::new(&cmd)
-                .args(&args)
-                .current_dir(&dir)
-                .env_remove("RUSTUP_TOOLCHAIN")
-                .env("WASMICON_BUILD", &opts.version)
-                .status()
-                .with_context(|| format!("cannot start {cmd}"))?
-                .success();
-            if !ok {
-                bail!("the build of {id} failed");
-            }
-            let elf = elf_path(&opts.source, p)?;
-            check_fits(p, &elf)?;
             let name = file_name(&opts.version, p, v);
             let dest = opts.out.join(&name);
-            std::fs::copy(&elf, &dest)
-                .with_context(|| format!("cannot copy `{}`", elf.display()))?;
+            run_build(
+                &opts.source,
+                p,
+                &id,
+                &opts.version,
+                build_argv(p, v),
+                Some(&dest),
+            )?;
             let entry = manifest::Entry {
                 id,
                 profile: p.name.to_string(),
@@ -473,6 +479,52 @@ pub fn release_build(opts: &ReleaseBuild) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// Runs the build `(cmd, args)` of profile `p` in the source tree `source`
+/// with the build name `name`, and returns the ELF, checked to end before
+/// the app slot. `id` names the build in what is printed. With `copy`, the
+/// ELF is copied there as soon as the build ends and the copy is checked
+/// and returned: another build in the same tree may write the port's ELF
+/// again after this one.
+///
+/// # Errors
+/// When the build cannot be started or fails, or the image does not fit.
+pub fn run_build(
+    source: &Path,
+    p: &Profile,
+    id: &str,
+    name: &str,
+    (cmd, args): (String, Vec<String>),
+    copy: Option<&Path>,
+) -> Result<PathBuf> {
+    let dir = if cmd == "sh" {
+        source.to_path_buf()
+    } else {
+        source.join("ports").join(port_of(p).0)
+    };
+    eprintln!("-> {id}: {cmd} {}", args.join(" "));
+    // `cargo run` hands its toolchain down in RUSTUP_TOOLCHAIN, which
+    // would override the port's own rust-toolchain.toml (as
+    // verify/differential/tests/agree.rs notes for the guests).
+    let ok = Command::new(&cmd)
+        .args(&args)
+        .current_dir(&dir)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env("WASMICON_BUILD", name)
+        .status()
+        .with_context(|| format!("cannot start {cmd}"))?
+        .success();
+    if !ok {
+        bail!("the build of {id} failed");
+    }
+    let mut elf = elf_path(source, p)?;
+    if let Some(dest) = copy {
+        std::fs::copy(&elf, dest).with_context(|| format!("cannot copy `{}`", elf.display()))?;
+        elf = dest.to_path_buf();
+    }
+    check_fits(p, &elf)?;
+    Ok(elf)
 }
 
 /// Splits a build ID into `(version, profile, variant)`.
@@ -526,14 +578,30 @@ pub fn installed_build(id: &str) -> Result<Installed> {
     let (version, p, variant) = parse_id(id)?;
     // `--variant` always: without it `fw install` takes the default
     // variant, which may not be this one.
+    let m = store::manifest(&version)?;
     let not_installed = || match version.split_once('+') {
-        // A local build or a build by hand: no release to fetch.
+        // A local build or a build by hand: no release to fetch. The
+        // backends from the manifest, when it is still there, so the same
+        // commit gives the same ID again.
         Some((release, _)) => format!(
             "`{id}` is not installed, and it is not a release, which `fw install` fetches: \
-             a build by hand is passed with --elf; or flash the release it was made from, \
-             `wasmicon fw install {release} --board {} --variant {}`",
+             a build by hand is passed with --elf, a local build is made again from its \
+             commit with `wasmicon fw build --board {0} --variant {1}{2} --source <dir>` and \
+             flashed by the ID it prints; or flash the release it was made from, \
+             `wasmicon fw install {release} --board {0} --variant {1}`",
             p.name,
-            variant.name()
+            variant.name(),
+            m.as_ref()
+                .and_then(|m| m.find(id))
+                .map(|b| format!(
+                    " --backends {}",
+                    if b.facts.display_drivers.is_empty() {
+                        "none".to_string()
+                    } else {
+                        b.facts.display_drivers.join(",")
+                    }
+                ))
+                .unwrap_or_default()
         ),
         None => format!(
             "`{id}` is not installed; run `wasmicon fw install {version} --board {} --variant {}`",
@@ -541,7 +609,7 @@ pub fn installed_build(id: &str) -> Result<Installed> {
             variant.name()
         ),
     };
-    let m = store::manifest(&version)?.with_context(not_installed)?;
+    let m = m.as_ref().with_context(not_installed)?;
     let b = m.find(id).with_context(not_installed)?;
     let path = store::installed(&version, b)?.with_context(not_installed)?;
     Ok(Installed {

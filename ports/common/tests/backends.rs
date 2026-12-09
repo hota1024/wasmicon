@@ -119,3 +119,21 @@ fn a_profile_offers_the_display_only_with_a_driver_built_in() {
     // The RP2040 has no display, whatever the build carries.
     assert!(!profile::RP2040.interfaces.display_built());
 }
+
+#[test]
+fn every_touch_driver_comes_with_the_display_backend_the_table_names() {
+    // What this build carries agrees with the table `fw build` reads.
+    for (touch, display) in backends::TOUCH_WITH {
+        assert_eq!(
+            backends::has_touch(touch),
+            backends::has_display(display),
+            "{touch} and {display}"
+        );
+    }
+    for t in backends::TOUCH {
+        assert!(
+            backends::TOUCH_WITH.iter().any(|(n, _)| n == t),
+            "{t} is not in TOUCH_WITH"
+        );
+    }
+}

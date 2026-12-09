@@ -5,8 +5,8 @@ added since, `picotool load -F`).
 Status: **adopted by the owner on 2026-11-30, with every question of docs/TODO.md §8-1 ...
 §8-11 decided as recommended** (docs/decisions.md A-15). Partly implemented: the release
 job, `fw install` / `list` / `flash` / `current`, the build ID embedded in the firmware and
-the `[firmware]` pin and the display backend features (§8) exist; `fw build` and
-`fw list --remote` do not, no release has been published, and the board side has barely
+the `[firmware]` pin, the display backend features and `fw build` (§8) exist;
+`fw build --backends auto` and `fw list --remote` do not, no release has been published, and the board side has barely
 run on hardware. The
 remaining work and the stages live in docs/TODO.md §8 only. docs/app-workflow.md was
 changed in the places listed in §11.
@@ -218,10 +218,11 @@ So:
 - **`deploy` checks the drivers the app opens** (`deploy::driver_gate`): when it reads
   the board's build (a pinned or `[runtime] jit` project, §5), it looks the build's
   manifest up and stops before writing when the app imports `display` or `touch` and the
-  build lacks the driver its `[board.<name>.*]` table names. Without a manifest for the
+  build has no driver of that interface at all (the app would not link), or lacks the
+  driver its `[board.<name>.*]` table names. Without a manifest for the
   build it says the drivers were not checked. A release has every driver, so this stops
-  only on a local build, which `fw build` will make; until then it has not stopped on a
-  real firmware.
+  only on a local build: it first did on the ESP32-S3 (docs/verification-report.md §83).
+  A project with neither a pin nor the JIT is not read, so not checked (docs/TODO.md §8).
 - **The CLI and the firmware are separate versions.** CLI 0.4.0 can flash firmware
   0.3.1. Fetching the right tag (§8) does not keep them in step; the manifest's slot
   and config formats do. `deploy` refuses a firmware whose manifest does not read the
@@ -229,13 +230,35 @@ So:
 
 ## 8. Local builds and backend features
 
-- **Source.** The CLI is installed without the repository, so `fw build` fetches the
-  source at the release tag of the requested version. `--source <dir>` builds a
-  working tree instead, for port developers.
+- **`fw build`** (implemented 2026-12-07, `tools/wasmicon-cli/src/fw/local.rs`) builds one
+  profile and variant (`--variant`, defaulting as `fw install` does), names it
+  `<version>+local.<hash>` (§4; the hash is over the full commit and the sorted backend
+  set, so every driver named one by one is the build without `--backends`), and stores
+  the ELF with a manifest entry whose facts list only the drivers built in. All the
+  profiles and variants of one name share its manifest in `~/.wasmicon/firmware/`, so
+  `fw flash`, `fw list` (which says `local`), `deploy`'s checks and the RTT capture find
+  it like a release. The ELF is copied out of the port's target as soon as cargo ends,
+  and its SHA-256 taken from the stored copy, so another build in the same tree cannot
+  swap it. A manifest is changed under a lock (`.lock` in its directory) and written
+  before the ELF is renamed in. The build is `--locked`, so a stale lock file fails it
+  instead of being rewritten. A build of an ID already stored with other bytes (a newer
+  toolchain) is refused unless `--replace`: the board may still run the old one, whose
+  ELF the RTT capture needs.
+- **Version.** The manifest's facts (drivers, formats, config limits) come from the
+  CLI's own profiles, not from the source built, so `fw build` stores only a source of
+  the CLI's version; another version is built with that version's CLI.
+- **Source.** The CLI is installed without the repository, so `fw build <version>` clones
+  the tag `v<version>` into `~/.wasmicon/src/` (`WASMICON_FW_REPO` names another
+  repository). A clone there is used again only when it is of that repository and at the
+  tag. `--source <dir>` builds a working tree instead, for port developers; a version
+  given with it must be the port's.
 - **Dirty trees.** A dirty tree has no revision to hash, so two different dirty builds
-  would get the same name. `fw build --source` of a dirty tree can be flashed, but it
-  gets no build ID, is not stored under `~/.wasmicon` and cannot be pinned. The
-  identity line still says `-dirty`, as it does today.
+  would get the same name. `fw build --source` of a tree with changes in `ports/`,
+  `runtime/`, `wit/` or the root `Cargo.toml`, untracked files included, builds it as a
+  build by hand
+  (`+dev`): it can be flashed from where the port's build leaves it, but gets no build
+  ID of its own, is not stored under `~/.wasmicon` and cannot be pinned. The tree is
+  looked at again after the build; one that changed while it ran is not stored.
 - **Backend features** (implemented). Each port has one feature per display backend of
   its profile (`backend-ili9341`, `backend-st7789`, and `backend-tab5` on the ESP32-P4),
   default on, next to `trace`, and forwards it to `ports/common`, which takes it with
@@ -320,7 +343,7 @@ So:
 | `fw list` | The builds on this machine: build ID, origin (release or local) |
 | `fw list --remote` | The releases on GitHub |
 | `fw install <version> [--board <name>] [--variant <v>]` | Downloads release files and checks their sha256 against the manifest |
-| `fw build <version> --board <name> [--backends <list> \| auto] [--source <dir>]` | Builds a local firmware (§8): every backend of the board unless `--backends` names some, or `auto` takes those of the project |
+| `fw build <version> --board <name> [--backends <list> \| auto] [--source <dir>] [--replace]` | Builds a local firmware (§8): every backend of the board unless `--backends` names some, or `auto` takes those of the project; `--replace` replaces a stored build of the same ID with other bytes |
 | `fw flash [<build>] [--board <name>] [--port <path> \| --ser <serial>]` | Flashes a firmware. Without a build, the project's pin (§5) |
 | `fw current [--port <path> \| --ser <serial>]` | The project's pin and the board's build ID (§6), side by side |
 | `fw uninstall <build>` | Removes a build from this machine |
