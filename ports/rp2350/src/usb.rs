@@ -82,7 +82,28 @@ static mut SERIAL: [u8; 16] = [b'0'; 16];
 static QUEUE: Mutex<RefCell<LineQueue>> = Mutex::new(RefCell::new(LineQueue::new()));
 
 /// Shared by `main` (which queues lines) and `USBCTRL_IRQ` (which drains them).
-static STATE: Mutex<RefCell<Option<State>>> = Mutex::new(RefCell::new(None));
+static STATE: Mutex<RefCell<Slot>> = Mutex::new(RefCell::new(Slot::Empty));
+
+/// `Option<State>` whose empty state is all zero bytes, so `STATE` lies in
+/// `.bss`. `Option` would mark `None` with a nonzero value in a niche inside
+/// `State`, which puts all of `STATE` in `.data` and its initial bytes in
+/// flash. Boxing `State` is no option (no allocator); one static holds the
+/// only value, so the empty variant wastes nothing an `Option` would not.
+#[allow(clippy::large_enum_variant)]
+#[repr(u8)]
+enum Slot {
+    Empty = 0,
+    Full(State),
+}
+
+impl Slot {
+    fn as_mut(&mut self) -> Option<&mut State> {
+        match self {
+            Slot::Empty => None,
+            Slot::Full(s) => Some(s),
+        }
+    }
+}
 
 struct State {
     device: UsbDevice<'static, Bus>,
@@ -127,7 +148,7 @@ pub fn init(
         .build();
 
     critical_section::with(|cs| {
-        STATE.borrow_ref_mut(cs).replace(State {
+        *STATE.borrow_ref_mut(cs) = Slot::Full(State {
             device,
             console,
             control,

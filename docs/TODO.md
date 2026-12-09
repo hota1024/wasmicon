@@ -778,6 +778,14 @@ Items on the roadmap in docs/design-notes.md §6 that are outside v0.1.
       per-package override that sets only the runtime to 3 had no effect** (the final
       optimization of fat LTO runs at the firmware's z. Combined with the LEB128 shortcut it
       even made the game of life 36% slower)
+    - [ ] **Host calls move with the firmware's layout** (docs/verification-report.md §84).
+      On the Pico 2 WH, two changes that only moved statics from `.data` to `.bss` made
+      `now-us` 18% and `spi-write-1` 35% slower together, though the interpreter's code did
+      not change and neither change alone slowed `now-us`. Find which part of the layout
+      (the XIP cache, the arena's address) does it. Until then a host-call difference in
+      `bench-rs` between two builds is not the cost of the change between them. Once it is
+      understood, `LineStart` starting as zero takes the USB `QUEUE` out of the image
+      (-8,216 B), the change left out for this reason
     - [x] **Shortcut for LEB128 values that fit in the first byte** (2026-10-11, `leb_*` in
       `runtime/src/interp.rs`. Two or more bytes go to the `#[cold]` `*_slow` path). In the
       host profile `leb_u32` was 12%. The same `bench-rs` run twice (under 0.3% variation
