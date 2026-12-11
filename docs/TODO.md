@@ -2485,3 +2485,52 @@ implemented.
       refusal, the bus count, `sensor-demo-rs`, host trace tests
 - [ ] (3) `sht4x` on the ESP32-S3 and the Pico 2 W (hardware)
 - [ ] (4) A second chip of another vendor
+
+## 10. Wasmicon Studio (`studio/`)
+
+A browser development environment: projects, a Monaco editor with Vim mode, a command
+palette, the visual `wasmicon.toml` editor with a GPIO diagram, the AssemblyScript build,
+and the USB console and UART terminals over Web Serial. Chromium-based browsers only
+(Web Serial, WebUSB, File System Access). The first version is a working mock: the build
+is real; the serial terminals are implemented but not yet run on a board; flashing and
+the firmware catalog are simulated.
+
+### Open questions (owner decisions; the text cites them as §10-1 ... §10-5)
+
+- [ ] **§10-1 Bindings in a Studio project.** Studio writes the scaffold as `new` does
+      when it finds no `bindings/` (`import ... from "@wasmicon/hal"`) and serves the
+      bindings itself at `node_modules/@wasmicon/hal/`. This decides nothing about how
+      the bindings are published (§5), but it makes `@wasmicon/hal` the name Studio
+      projects depend on. **Recommended:** keep it, and publish under that name when §5
+      is decided
+- [ ] **§10-2 Rust builds.** Rust needs a build server (rustc does not run in the
+      browser today). Run one, or keep Studio AssemblyScript-only. **Recommended:**
+      AssemblyScript-only until there is a host for the server
+- [ ] **§10-3 Japanese UI and the English-only rule.** A `ja` locale file is CJK text,
+      which `tools/check-english.sh` rejects. Exempt `studio/src/i18n/ja/` in the check,
+      or mark every line `i18n:allow-cjk`. **Recommended:** exempt the directory
+- [ ] **§10-4 Board diagrams.** The pin diagram is a GPIO grid from the profiles. A
+      drawing of each board's headers needs a verified source per board (datasheet,
+      vendor pinout). **Recommended:** add them one board at a time with the source cited
+- [ ] **§10-5 Hosting.** Where Studio is served from. **Recommended:** decide with §10-2
+
+### Implementation
+
+- [x] (1) `tools/studio-data`: board data and the AssemblyScript scaffold as JSON from the
+      profiles and `new::create`, with `--check` in CI
+- [x] (2) Workbench, projects in OPFS or a local folder, editor, palette, Vim mode,
+      visual `wasmicon.toml` editor, in-browser AssemblyScript build (byte-identical to
+      the `asc` CLI on the scaffold), serial terminals (implemented, not run on a board)
+- [ ] (2a) Run the Console and UART terminals against boards: the USB console of the
+      ESP32-S3 and the RP2350, and a USB-serial adapter on `uart` index 1. The RP2350
+      shows two CDC interfaces (console and control channel, docs/decisions.md A-11), so
+      the port chooser lists both; Studio should pick or label the console one
+- [ ] (3) Real flashing: esptool-js over Web Serial for the ESP boards, PICOBOOT over
+      WebUSB for the RP2350 (with the picotool reset interface of docs/decisions.md A-11,
+      A-12), writing the app and config slots as `deploy` does
+- [ ] (4) `check` and `pack` in the browser: build the CLI's check and the slot packing
+      for wasm32 instead of the advisory wiring checks Studio runs in TypeScript
+- [ ] (5) Real firmware manager: the release manifest and images (§8), the build ID read
+      from the board
+- [ ] (6) Simulator: the host port built for wasm32, running the app with the mock HAL
+- [ ] (7) A Japanese locale (after §10-3)
