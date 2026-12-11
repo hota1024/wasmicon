@@ -1,0 +1,102 @@
+/* Design tokens of Wasmicon Studio. Every color, size and font comes from here.
+   The Monaco and xterm themes are built from the same values (src/ui/theme.ts),
+   so the editor and the chrome around it never disagree. */
+
+:root {
+  --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 20px;
+
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --space-7: 24px;
+  --space-8: 32px;
+
+  --radius-sm: 3px;
+  --radius-md: 5px;
+  --radius-lg: 8px;
+
+  --topbar-height: 38px;
+  --statusbar-height: 22px;
+  --activitybar-width: 44px;
+  --tab-height: 32px;
+
+  --duration-fast: 80ms;
+  --duration-med: 140ms;
+}
+
+/* Dark is the default theme. */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-base: #16181c;
+  --bg-surface: #1c1f24;
+  --bg-raised: #23272e;
+  --bg-overlay: #2a2f37;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-selected: rgba(94, 160, 255, 0.16);
+  --border-subtle: #262a31;
+  --border-default: #31363f;
+  --border-strong: #454c57;
+  --fg-default: #d5d9e0;
+  --fg-muted: #9198a3;
+  --fg-subtle: #646c78;
+  --fg-on-accent: #0d1117;
+  --accent: #5ea0ff;
+  --accent-hover: #7ab1ff;
+  --success: #5fbf7f;
+  --warning: #d9a84a;
+  --danger: #e5686b;
+  --info: #5ea0ff;
+  --focus-ring: rgba(94, 160, 255, 0.55);
+  --shadow-overlay: 0 8px 28px rgba(0, 0, 0, 0.45);
+
+  /* Pin diagram */
+  --pin-free: #3a404a;
+  --pin-reserved: #262a31;
+  --pin-bus: #2f4a6b;
+  --pin-assigned: #2f6b4a;
+  --pin-conflict: #9a3a3d;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-base: #f4f5f7;
+  --bg-surface: #fbfbfc;
+  --bg-raised: #ffffff;
+  --bg-overlay: #ffffff;
+  --bg-hover: rgba(0, 0, 0, 0.04);
+  --bg-active: rgba(0, 0, 0, 0.07);
+  --bg-selected: rgba(31, 111, 235, 0.12);
+  --border-subtle: #e6e8ec;
+  --border-default: #d8dbe0;
+  --border-strong: #b9bec7;
+  --fg-default: #1f2328;
+  --fg-muted: #59616b;
+  --fg-subtle: #8a929c;
+  --fg-on-accent: #ffffff;
+  --accent: #1f6feb;
+  --accent-hover: #3b82f0;
+  --success: #1a7f37;
+  --warning: #9a6700;
+  --danger: #cf222e;
+  --info: #1f6feb;
+  --focus-ring: rgba(31, 111, 235, 0.45);
+  --shadow-overlay: 0 8px 28px rgba(0, 0, 0, 0.14);
+
+  --pin-free: #dfe2e7;
+  --pin-reserved: #eceef1;
+  --pin-bus: #c6dcf7;
+  --pin-assigned: #c3ebd0;
+  --pin-conflict: #f0a5a9;
+}

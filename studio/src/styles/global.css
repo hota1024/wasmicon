@@ -1,0 +1,58 @@
+/* Global element styles. Component styles live in CSS Modules next to each component. */
+@import "./tokens.css";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg-base);
+  color: var(--fg-default);
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+code,
+kbd,
+pre {
+  font-family: var(--font-mono);
+}
+
+/* Base UI portals (dialogs, popovers, menus, tooltips) stack above the
+   workbench, whose split-view separators create their own stacking contexts. */
+[data-base-ui-portal] {
+  position: relative;
+  z-index: 100;
+}
+
+/* allotment draws its sashes with these variables. */
+:root {
+  --separator-border: var(--border-subtle);
+  --sash-hover-size: 2px;
+  --focus-border: var(--accent);
+}

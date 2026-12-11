@@ -1,0 +1,89 @@
+{
+  "storage": {
+    "browser": "Browser storage",
+    "local": "Local folder"
+  },
+  "action": {
+    "cancel": "Cancel",
+    "delete": "Delete",
+    "ok": "OK"
+  },
+  "welcome": {
+    "subtitle": "Write, build and flash Wasmicon apps from the browser.",
+    "start": "Start",
+    "newProject": "New Project",
+    "openFolder": "Open Folder",
+    "recent": "Recent",
+    "noRecent": "No projects yet. Create one to get started.",
+    "noFsa": "This browser cannot open local folders, so projects are kept in browser storage. Use Chrome or Edge to work on a folder on disk.",
+    "deleteProject": "Delete {{name}}"
+  },
+  "newProject": {
+    "title": "New Project",
+    "description": "Creates the same files as `wasmicon new --lang as`.",
+    "name": "Name",
+    "nameHint": "Starts with a letter; letters, digits, - and _ only.",
+    "nameToken": "<name>",
+    "nameError": {
+      "empty": "Enter a name.",
+      "startLetter": "The name must start with a letter.",
+      "badChar": "Only letters, digits, - and _ are allowed.",
+      "exists": "A project of this name already exists there."
+    },
+    "language": "Language",
+    "assemblyScript": "AssemblyScript",
+    "rust": "Rust",
+    "rustHint": "Rust needs a build server, which this version does not have.",
+    "board": "Default board",
+    "noBoard": "None",
+    "boardHint": "Written to [defaults] board in wasmicon.toml. You can change it later.",
+    "location": "Location",
+    "browserHint": "Kept in this browser, under projects/{{name}}.",
+    "localHint": "A new folder inside a folder you choose.",
+    "chooseFolder": "Choose Folder",
+    "changeFolder": "Change Folder",
+    "folderChosen": "Creates {{folder}}/{{name}}",
+    "folderRequired": "Choose a folder.",
+    "noFsa": "Local folders need Chrome or Edge.",
+    "create": "Create",
+    "creating": "Creating"
+  },
+  "explorer": {
+    "noProject": "No project open.",
+    "inFolder": "Folder {{folder}}",
+    "newFile": "New File",
+    "newFolder": "New Folder",
+    "refresh": "Refresh",
+    "collapseAll": "Collapse All",
+    "rename": "Rename",
+    "delete": "Delete",
+    "deleteKey": "Del",
+    "nameInput": "Name",
+    "treeLabel": "Project files",
+    "empty": "This project has no files.",
+    "deleteTitle": "Delete {{name}}?",
+    "deleteFileBody": "Deletes {{path}}. This cannot be undone.",
+    "deleteFolderBody": "Deletes {{path}} and everything in it. This cannot be undone."
+  },
+  "deleteProject": {
+    "title": "Delete project {{name}}?",
+    "body": "Deletes the project and all its files from browser storage. This cannot be undone."
+  },
+  "error": {
+    "title": "Project",
+    "notProject": "{{name}} is not a Wasmicon project: it has neither wasmicon.toml nor asconfig.json.",
+    "permission": "Access to {{name}} was not granted. Open it again to retry.",
+    "vanished": "The folder was moved or deleted, so it was removed from the recent list.",
+    "open": "Could not open the project: {{message}}",
+    "create": "Could not create the project: {{message}}",
+    "exists": "{{name}} already exists.",
+    "op": "The operation failed: {{message}}"
+  },
+  "command": {
+    "new": "New Project",
+    "openFolder": "Open Folder",
+    "close": "Close Project",
+    "reveal": "Reveal Active File in Explorer",
+    "delete": "Delete Project"
+  }
+}

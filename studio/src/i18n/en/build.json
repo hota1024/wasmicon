@@ -1,0 +1,28 @@
+{
+  "command": {
+    "build": "Build"
+  },
+  "panel": {
+    "idle": "No build yet. Run Build to compile the project.",
+    "building": "Building...",
+    "succeeded": "Build succeeded: {{path}} ({{size}}) in {{duration}} s",
+    "failed_one": "Build failed with {{count}} error in {{duration}} s",
+    "failed_other": "Build failed with {{count}} errors in {{duration}} s",
+    "warnings_one": "{{count}} warning",
+    "warnings_other": "{{count}} warnings"
+  },
+  "problems": {
+    "label": "Problems",
+    "none": "No problems in the last build.",
+    "noProject": "Open a project to see its problems.",
+    "general": "General",
+    "position": "Ln {{line}}, Col {{column}}"
+  },
+  "error": {
+    "noProject": "No project is open.",
+    "rust": "Rust projects need a build server, which is not available in this version. Build with `wasmicon build` on your computer.",
+    "noConfig": "This project has neither asconfig.json nor Cargo.toml, so its language is unknown.",
+    "noOutput": "The compiler finished without writing a module.",
+    "crash": "The compiler stopped unexpectedly: {{message}}"
+  }
+}

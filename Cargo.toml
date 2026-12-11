@@ -4,6 +4,7 @@ members = [
     "runtime",
     "tools/wasmicon-gen",
     "tools/wasmicon-cli",
+    "tools/studio-data",
     "ports/common",
     "ports/host",
 ]

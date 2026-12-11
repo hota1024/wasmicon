@@ -1,0 +1,160 @@
+{
+  "mode": {
+    "label": "Editor view",
+    "visual": "Visual",
+    "text": "Text"
+  },
+  "boardLine": "Board: {{board}}",
+  "readsWiring": "reads [board.{{wiring}}]",
+  "unknownBoard": "The selected board \"{{board}}\" is not a known profile. Pick a board in the status bar.",
+  "parseError": {
+    "title": "wasmicon.toml does not parse",
+    "body": "Fix the text first; the visual view edits only a file that parses.",
+    "openText": "Open Text View"
+  },
+  "editFailed": "This edit was not applied: {{reason}}. Make it in the text view.",
+  "dismiss": "Dismiss",
+  "advisory": "Advisory: these checks follow the board data in Studio. wasmicon check has the final word.",
+  "noIssues": "No problems found for this board.",
+  "section": {
+    "requirements": "Requirements",
+    "requirementsHint": "Role names this app looks up with board.pin-by-role. Numbers go in the wiring table.",
+    "defaults": "Default board",
+    "defaultsHint": "The board run, check and deploy use when --board is absent.",
+    "wiring": "Wiring",
+    "wiringHint": "The wiring table of {{board}}: [board.{{wiring}}.roles]. deploy writes it to the config slot.",
+    "pins": "Pin diagram",
+    "buses": "Buses",
+    "busesHint": "Move spi.0 and i2c.0 off the firmware's default pins, and give the guest's UART its pins.",
+    "runtime": "Runtime",
+    "assets": "Assets",
+    "firmware": "Firmware",
+    "replay": "Replay files",
+    "issues": "Problems"
+  },
+  "requirements": {
+    "empty": "No roles. Add one to look up a pin by name.",
+    "newRole": "New role name",
+    "add": "Add Role",
+    "remove": "Remove {{role}}",
+    "invalidName": "A role name is a lowercase letter, then up to 15 of a-z, 0-9 and -.",
+    "duplicate": "{{role}} is already declared."
+  },
+  "defaults": {
+    "none": "No default board"
+  },
+  "wiring": {
+    "empty": "No roles are declared or wired for this board.",
+    "unassigned": "Not in the table",
+    "none": "none (this board has no such pin)",
+    "gpio": "GPIO {{gpio}}",
+    "undeclared": "not in pin-roles",
+    "role": "Role",
+    "pin": "Pin",
+    "selectLabel": "Pin of {{role}}"
+  },
+  "pin": {
+    "title": "GPIO {{gpio}}",
+    "free": "Free",
+    "reserved": "Reserved",
+    "bus": "Default bus",
+    "assigned": "Assigned",
+    "conflict": "Conflict",
+    "legend": "Pin states",
+    "defaultBus": "{{label}} (default)",
+    "fixedBus": "fixed bus pin (does not move)",
+    "assignRole": "Assign a role",
+    "assignNew": "Add a new role here",
+    "unassign": "Unassign {{role}}",
+    "setNone": "Mark {{role}} as none",
+    "reassign": "Assign another role here",
+    "currentPin": "now GPIO {{gpio}}",
+    "noRoles": "No roles yet. Add a new one below.",
+    "noActions": "This pin cannot take a role.",
+    "dropHint": "Drag a role from Requirements onto a pin, or click a pin.",
+    "label": "GPIO {{gpio}}, {{state}}"
+  },
+  "bus": {
+    "spi": "spi.0",
+    "i2c": "i2c.0",
+    "uart": "uart.1",
+    "default": "Firmware default",
+    "moved": "Moved",
+    "move": "Move Bus",
+    "reset": "Use Defaults",
+    "fixed": "The {{board}} firmware cannot move its bus pins.",
+    "noBus": "The {{board}} firmware has no bus {{bus}}.",
+    "noUart": "The {{board}} firmware gives the guest no UART pins.",
+    "uartNone": "No UART pins: uart.port.open(1, ...) is unsupported on this board.",
+    "addUart": "Set UART Pins",
+    "removeUart": "Remove UART Pins",
+    "pick": "Pick a pin",
+    "signalLabel": "{{bus}} {{signal}}"
+  },
+  "runtime": {
+    "jit": "Compile at load time (JIT)",
+    "jitHint": "The firmware compiles the module once at load time instead of interpreting it. It needs a firmware built with the jit feature."
+  },
+  "assets": {
+    "empty": "No assets.",
+    "readOnly": "Edit assets in the text view."
+  },
+  "firmware": {
+    "none": "Not pinned to a release.",
+    "version": "Version {{version}}",
+    "variant": "Variant {{variant}}"
+  },
+  "replay": {
+    "i2c": "I2C replay: {{file}}",
+    "uart": "UART replay: {{file}}",
+    "none": "None"
+  },
+  "pinsView": {
+    "title": "Pins",
+    "noProject": "Open a project to see its pins.",
+    "noManifest": "This project has no wasmicon.toml.",
+    "noRoles": "This app looks up no roles.",
+    "missing": "not wired",
+    "none": "none",
+    "issues_one": "{{count}} problem on this board",
+    "issues_other": "{{count}} problems on this board",
+    "open": "Open wasmicon.toml"
+  },
+  "severity": {
+    "error": "Error",
+    "warning": "Warning",
+    "info": "Info"
+  },
+  "issue": {
+    "badRoleName": "[{{table}}] {{role}} is not a valid role name (a lowercase letter first, then up to 15 of a-z, 0-9, -).",
+    "badRoleValue": "{{role}} = {{value}} must be a GPIO number or \"none\".",
+    "outOfRange": "{{at}} {{signal}} = {{gpio}} is out of range (the board has GPIO 0 to {{max}}).",
+    "reserved": "{{at}} {{signal}} = {{gpio}}: the pin is reserved on {{board}}.",
+    "busPin": "{{role}} = {{gpio}}: a spi / i2c bus uses this pin.",
+    "uartPin": "{{role}} = {{gpio}}: the guest's UART uses this pin.",
+    "displayPin": "{{role}} = {{gpio}}: the {{entry}} entry uses this pin.",
+    "duplicatePin": "GPIO {{gpio}} is assigned to more than one role ({{roles}}).",
+    "busFixed": "The {{board}} firmware cannot move its bus pins.",
+    "noBus": "[{{at}}]: the {{board}} firmware has no such bus.",
+    "busIndex": "[{{at}}]: only index {{index}} can be written.",
+    "busIncomplete": "[{{at}}] needs {{keys}} as GPIO numbers and nothing else.",
+    "busPinFixed": "{{at}} {{signal}} = {{gpio}}: a fixed bus pin of the firmware, which does not move.",
+    "notRoutable": "{{at}} {{signal}} = {{gpio}}: {{board}} cannot route {{signal}} to this pin.",
+    "busShared": "{{at}} {{signal}} = {{gpio}}: {{other}} uses it too.",
+    "uartFixed": "The {{board}} firmware gives the guest no UART pins.",
+    "uartBusPin": "{{at}} {{signal}} = {{gpio}}: a spi / i2c bus uses this pin.",
+    "uartShared": "uart.1 tx and rx are both GPIO {{gpio}}.",
+    "missingRole": "{{role}} is required but [board.{{wiring}}.roles] does not wire it.",
+    "noneRole": "{{role}} is \"none\" on {{wiring}}: the app gets no pin for it there.",
+    "undeclaredRole": "{{role}} is wired on {{wiring}} but not declared in pin-roles.",
+    "unknownBoard": "[board.{{board}}] names an unknown board.",
+    "variantTable": "[board.{{board}}] is a firmware variant; write its wiring in [board.{{wiring}}].",
+    "unknownDefaultBoard": "[defaults] board = \"{{board}}\" names an unknown board.",
+    "pinRolesMalformed": "[requirements] pin-roles must be an array of role names."
+  },
+  "command": {
+    "openVisual": "Open wasmicon.toml (Visual)",
+    "openText": "Open wasmicon.toml (Text)",
+    "toggleMode": "Toggle wasmicon.toml Visual/Text View"
+  }
+}

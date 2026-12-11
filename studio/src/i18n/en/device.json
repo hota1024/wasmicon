@@ -1,0 +1,48 @@
+{
+  "command": {
+    "flash": "Flash",
+    "cancelFlash": "Cancel Flash"
+  },
+  "toolbar": {
+    "build": "Build",
+    "buildHint": "Compile the project",
+    "flash": "Flash",
+    "flashing": "Flashing {{percent}}%",
+    "flashHint": "Build if needed, then flash the app to the board (simulated in this version)",
+    "details": "Flash details"
+  },
+  "flash": {
+    "title": "Flash to {{board}}",
+    "simulatedNotice": "Flashing is simulated in this version: the steps run, but nothing is sent to a device.",
+    "building": "Building the app...",
+    "done": "Flashed {{size}} to the app slot of {{board}}.",
+    "doneSimulated": "Simulated flash finished ({{size}}). Nothing was written to {{board}}.",
+    "cancelled": "Flash cancelled.",
+    "cancel": "Cancel"
+  },
+  "stage": {
+    "pack": "Packing the app",
+    "connect": "Connecting to the board",
+    "erase": "Erasing the app slot",
+    "write": "Writing the app slot",
+    "verify": "Verifying",
+    "reset": "Resetting the board",
+    "done": "Done"
+  },
+  "status": {
+    "consoleConnected": "Console connected",
+    "consoleDisconnected": "Console not connected",
+    "flashing": "Flashing...",
+    "done": "Flashed {{size}}",
+    "doneSimulated": "Simulated flash: {{size}}, nothing written",
+    "cancelled": "Flash cancelled",
+    "failed": "Flash failed"
+  },
+  "error": {
+    "rust": "Rust projects need a build server, which is not available in this version, so they cannot be flashed from the Studio.",
+    "build": "The build failed. Fix the problems and flash again.",
+    "unknownBoard": "Unknown board {{board}}.",
+    "tooLarge": "The app ({{size}} B) does not fit in the app slot of {{board}} ({{slot}} B).",
+    "flash": "Flashing failed: {{message}}"
+  }
+}
