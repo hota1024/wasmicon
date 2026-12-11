@@ -5,6 +5,7 @@
 
 pub mod assets;
 pub mod check;
+#[cfg(feature = "host")]
 pub mod console;
 pub mod deploy;
 pub mod doctor;

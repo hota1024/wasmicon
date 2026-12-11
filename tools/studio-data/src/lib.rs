@@ -117,6 +117,9 @@ fn board(p: &Profile) -> Value {
         "touchDrivers": i.touch_drivers,
         "maxMemoryPages": p.config.max_memory_pages,
         "appSlotBytes": p.slot.map(|s| s.len),
+        // A firmware image must end below this flash offset, or flashing it
+        // overwrites the app slot (docs/firmware-manager.md §10).
+        "appSlotOffset": p.slot.map(|s| s.offset),
     })
 }
 

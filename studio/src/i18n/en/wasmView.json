@@ -1,0 +1,21 @@
+{
+  "command": {
+    "copyWat": "Copy WAT of the Wasm Module"
+  },
+  "stats": {
+    "imports_one": "{{count}} import",
+    "imports_other": "{{count}} imports",
+    "exports_one": "{{count}} export",
+    "exports_other": "{{count}} exports",
+    "functions_one": "{{count}} function",
+    "functions_other": "{{count}} functions"
+  },
+  "converting": "Disassembling...",
+  "copyWat": "Copy WAT",
+  "copied": "Copied",
+  "error": {
+    "notModule": "This file is not a WebAssembly module.",
+    "invalid": "This WebAssembly module cannot be disassembled. It is malformed, or it uses a feature Wasmicon does not support (such as SIMD or reference types).",
+    "read": "The file could not be read."
+  }
+}

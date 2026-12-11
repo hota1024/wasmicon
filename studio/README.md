@@ -10,6 +10,10 @@ Access API are not available in Firefox or Safari.
 
 ## Run
 
+`npm run dev`, `build` and `test` first build tools/studio-pack for wasm32, so the
+Rust toolchain of this repository with its wasm32 target is needed
+(`rustup target add wasm32-unknown-unknown`).
+
 ```sh
 cd studio
 npm ci
@@ -25,7 +29,10 @@ npm run dev        # http://localhost:5173
 | Rust build | Not available: it needs a build server (docs/TODO.md §10-2) |
 | USB console and UART terminals | Implemented over Web Serial; not yet run against a board (docs/TODO.md §10) |
 | Visual `wasmicon.toml` editor and pin diagram | Real. The wiring checks are advisory; `wasmicon check` is authoritative |
-| Flashing an app or firmware | Simulated. Nothing is sent to the board |
+| Flashing an app | Implemented, not yet run on a board: esptool-js over Web Serial (ESP32 boards) and PICOBOOT over WebUSB (RP2350). What is written comes from the CLI's own `deploy` code built for wasm32 (tools/studio-pack). A simulated flash stays available without a board |
+| Flashing firmware | RP2350: a firmware file you pick (ELF or UF2) over PICOBOOT, after its build ID and its end below the app slot are checked; implemented, not yet run on a board. ESP32 boards: not yet. The release catalog is simulated (no release is published) |
+| Layout | Every editor and tool tab (Console, UART, Build, Problems) can be dragged to split the screen; the arrangement is saved per project |
+| `.wasm` files | Shown as WAT (wabt, in a worker) |
 | Firmware catalog | Simulated. No release is published yet |
 
 ## Layout

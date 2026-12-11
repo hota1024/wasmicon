@@ -11,6 +11,15 @@ path = "src/lib.rs"
 [[bin]]
 name = "wasmicon"
 path = "src/main.rs"
+required-features = ["host"]
+
+# `host` is the CLI on a PC. Without it the library also builds for
+# wasm32-unknown-unknown, where Wasmicon Studio runs the deploy decision
+# (tools/studio-pack): only the serial console, which needs Unix file
+# descriptors, is left out.
+[features]
+default = ["host"]
+host = []
 
 [dependencies]
 # The check runs the real runtime (docs/app-workflow.md §4.3). An external

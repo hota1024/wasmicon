@@ -1,14 +1,44 @@
-// The visual view of wasmicon.toml: requirements, default board, wiring, buses, runtime and the pin diagram.
+// The visual view of wasmicon.toml: requirements, default board, the boards' wiring, buses, display and touch, runtime, assets, replay files and the firmware pin.
 
 import { Switch } from "@base-ui/react/switch";
-import { AlertCircle, AlertTriangle, Info, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { boardLabel, profiles } from "../../core/boards";
-import { Badge, Button, Select, type SelectOption, inputClass } from "../../ui/primitives";
-import { type Analysis, BUSES, type BusName, type Issue, type ManifestModel, type PinUse, routablePins, validRoleName } from "./model";
-import { addRequiredRole, removeRequiredRole, setBus, setDefaultBoard, setJit, setRole } from "./ops";
+import { boardLabel, profiles, wiringBoards } from "../../core/boards";
+import { Badge, Button, IconButton, Select, type SelectOption, inputClass } from "../../ui/primitives";
+import { BackendEditor } from "./Backends";
+import { CommitInput } from "./fields";
+import { IssueLine } from "./IssueLine";
+import {
+  type Analysis,
+  BUSES,
+  type BusName,
+  FIRMWARE_VARIANTS,
+  type Issue,
+  MAX_ASSETS,
+  type ManifestModel,
+  type PinUse,
+  fileIssues,
+  routablePins,
+  validAssetName,
+  validFirmwareVersion,
+  validRoleName,
+} from "./model";
+import {
+  addBoard,
+  addRequiredRole,
+  removeBoard,
+  removeRequiredRole,
+  renameAsset,
+  setAsset,
+  setBus,
+  setDefaultBoard,
+  setFirmware,
+  setJit,
+  setReplay,
+  setRole,
+} from "./ops";
 import { PinDiagram, ROLE_DRAG_TYPE, usePinUseLabel } from "./PinDiagram";
 import type { ManifestDoc } from "./useManifest";
 import s from "./manifest.module.css";
@@ -50,14 +80,15 @@ export function VisualEditor({ doc, onOpenText }: { doc: ManifestDoc; onOpenText
           </Button>
         </div>
       )}
+      <Requirements model={model} analysis={analysis} apply={apply} />
+      <DefaultBoard model={model} apply={apply} />
+      <BoardBar doc={doc} model={model} />
       {!analysis && (
         <div className={s.banner} data-tone="warning">
           <AlertTriangle size={16} />
-          <span className={s.bannerText}>{t("manifest:unknownBoard", { board: doc.board })}</span>
+          <span className={s.bannerText}>{t("manifest:unknownBoard", { board: doc.wiring })}</span>
         </div>
       )}
-      <Requirements model={model} analysis={analysis} apply={apply} />
-      <DefaultBoard model={model} apply={apply} />
       {analysis && <Wiring analysis={analysis} apply={apply} />}
       {analysis && (
         <Section title={t("manifest:section.pins")}>
@@ -65,12 +96,63 @@ export function VisualEditor({ doc, onOpenText }: { doc: ManifestDoc; onOpenText
         </Section>
       )}
       {analysis && <Buses analysis={analysis} apply={apply} />}
+      {analysis && (
+        <Section title={t("manifest:section.backends")} hint={t("manifest:section.backendsHint")}>
+          <BackendEditor kind="display" analysis={analysis} apply={apply} />
+          <BackendEditor kind="touch" analysis={analysis} apply={apply} />
+        </Section>
+      )}
       <Runtime model={model} apply={apply} />
-      <ReadOnly model={model} />
-      {analysis && <Issues issues={analysis.issues} />}
+      <Assets model={model} apply={apply} />
+      <Replay model={model} apply={apply} />
+      <Firmware model={model} apply={apply} />
+      <Issues issues={analysis ? analysis.issues : fileIssues(model)} />
     </div>
   );
 }
+
+/**
+ * Chooses the `[board.<wiring>]` tables the sections below edit, adds a board
+ * (an empty wiring table) and removes one with all its tables. Every circuit
+ * board is listed, with the ones the file already has tables for marked.
+ */
+function BoardBar({ doc, model }: { doc: ManifestDoc; model: ManifestModel }) {
+  const { t } = useTranslation();
+  const written = Object.keys(model.boards);
+  const names = [...new Set([...written, ...wiringBoards.map((p) => p.name)])];
+  const options: SelectOption[] = names.map((w) => ({
+    value: w,
+    label: boardLabel(w),
+    hint: written.includes(w) ? t("manifest:boards.written") : t("manifest:boards.notWritten"),
+  }));
+  const addable = wiringBoards.filter((p) => !written.includes(p.name));
+  const has = written.includes(doc.wiring);
+  return (
+    <Section title={t("manifest:boards.label")} hint={t("manifest:boards.hint")}>
+      <div className={s.row}>
+        <Select ariaLabel={t("manifest:boards.label")} value={doc.wiring} options={options} onChange={(w) => doc.setWiring(w)} />
+        {addable.length > 0 && (
+          <Select
+            ariaLabel={t("manifest:boards.addLabel")}
+            value={ADD}
+            icon={<Plus size={13} />}
+            options={[{ value: ADD, label: t("manifest:boards.add") }, ...addable.map((p) => ({ value: p.name, label: boardLabel(p.name), hint: p.name }))]}
+            onChange={(w) => {
+              if (w !== ADD && doc.apply((x) => addBoard(x, w))) doc.setWiring(w);
+            }}
+          />
+        )}
+        <span className={s.spacer} />
+        <Button variant="danger" disabled={!has} title={t("manifest:boards.removeHint", { wiring: doc.wiring })} onClick={() => doc.apply((x) => removeBoard(x, doc.wiring))}>
+          <Trash2 size={13} />
+          {t("manifest:boards.remove")}
+        </Button>
+      </div>
+    </Section>
+  );
+}
+
+const ADD = "__add";
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -379,54 +461,141 @@ function Runtime({ model, apply }: { model: ManifestModel; apply: Apply }) {
   );
 }
 
-function ReadOnly({ model }: { model: ManifestModel }) {
+/** `[assets]`: name -> file. A name or file is written when its field is committed (Enter or blur). */
+function Assets({ model, apply }: { model: ManifestModel; apply: Apply }) {
+  const { t } = useTranslation();
+  const [name, setName] = useState("");
+  const [file, setFile] = useState("");
+  const names = model.assets.map(([n]) => n);
+  const dup = names.includes(name);
+  const full = model.assets.length >= MAX_ASSETS;
+  const ok = validAssetName(name) && !dup && file.trim() !== "" && !full;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (ok && apply((x) => setAsset(x, name, file.trim()))) {
+      setName("");
+      setFile("");
+    }
+  };
+  return (
+    <Section title={t("manifest:section.assets")} hint={t("manifest:assetsEdit.limit", { count: model.assets.length, max: MAX_ASSETS })}>
+      {model.assets.length === 0 ? (
+        <span className={s.muted}>{t("manifest:assets.empty")}</span>
+      ) : (
+        <div className={s.assetTable}>
+          <span className={s.tableHead}>{t("manifest:assetsEdit.name")}</span>
+          <span className={s.tableHead}>{t("manifest:assetsEdit.file")}</span>
+          <span />
+          {model.assets.map(([n, f]) => (
+            <AssetRow key={n} name={n} file={f} taken={names} apply={apply} />
+          ))}
+        </div>
+      )}
+      <form className={s.row} onSubmit={submit}>
+        <input className={inputClass} value={name} placeholder={t("manifest:assetsEdit.newName")} aria-label={t("manifest:assetsEdit.newName")} onChange={(e) => setName(e.target.value)} />
+        <input className={inputClass} value={file} placeholder={t("manifest:assetsEdit.newFile")} aria-label={t("manifest:assetsEdit.newFile")} onChange={(e) => setFile(e.target.value)} />
+        <Button type="submit" disabled={!ok}>
+          {t("manifest:assetsEdit.add")}
+        </Button>
+      </form>
+      {name !== "" && !validAssetName(name) && <span className={s.error}>{t("manifest:assetsEdit.badName")}</span>}
+      {dup && <span className={s.error}>{t("manifest:assetsEdit.duplicate", { name })}</span>}
+    </Section>
+  );
+}
+
+function AssetRow({ name, file, taken, apply }: { name: string; file: string; taken: string[]; apply: Apply }) {
   const { t } = useTranslation();
   return (
     <>
-      <Section title={t("manifest:section.assets")} hint={t("manifest:assets.readOnly")}>
-        {model.assets.length === 0 ? (
-          <span className={s.muted}>{t("manifest:assets.empty")}</span>
-        ) : (
-          <ul className={s.list}>
-            {model.assets.map(([name, file]) => (
-              <li key={name} className={s.listRow}>
-                <span className={s.sideRole}>{name}</span>
-                <span className={s.sidePin}>{file}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Section>
-      <Section title={t("manifest:section.replay")}>
-        <ul className={s.list}>
-          <li>{t("manifest:replay.i2c", { file: model.i2cReplay ?? t("manifest:replay.none") })}</li>
-          <li>{t("manifest:replay.uart", { file: model.uartReplay ?? t("manifest:replay.none") })}</li>
-        </ul>
-      </Section>
-      <Section title={t("manifest:section.firmware")}>
-        {model.firmware ? (
-          <div className={s.row}>
-            {model.firmware.version !== null && <span>{t("manifest:firmware.version", { version: model.firmware.version })}</span>}
-            {model.firmware.variant !== null && <span>{t("manifest:firmware.variant", { variant: model.firmware.variant })}</span>}
-          </div>
-        ) : (
-          <span className={s.muted}>{t("manifest:firmware.none")}</span>
-        )}
-      </Section>
+      <CommitInput
+        value={name}
+        ariaLabel={t("manifest:assetsEdit.name")}
+        onCommit={(to) => {
+          if (validAssetName(to) && !taken.includes(to)) apply((x) => renameAsset(x, name, to));
+        }}
+      />
+      <CommitInput value={file} ariaLabel={t("manifest:assetsEdit.file")} onCommit={(to) => to.trim() !== "" && apply((x) => setAsset(x, name, to.trim()))} />
+      <IconButton label={t("manifest:assetsEdit.remove", { name })} onClick={() => apply((x) => setAsset(x, name, null))}>
+        <X size={14} />
+      </IconButton>
     </>
   );
 }
 
-const SEVERITY_ICON = { error: AlertCircle, warning: AlertTriangle, info: Info } as const;
-
-export function IssueLine({ issue }: { issue: Issue }) {
+/** `[defaults] i2c-replay` / `uart-replay`: files `wasmicon run` feeds the host mock. */
+function Replay({ model, apply }: { model: ManifestModel; apply: Apply }) {
   const { t } = useTranslation();
-  const Icon = SEVERITY_ICON[issue.severity];
   return (
-    <div className={s.issue} data-severity={issue.severity}>
-      <Icon size={14} aria-label={t(`manifest:severity.${issue.severity}`)} />
-      <span>{t(`manifest:issue.${issue.code}`, issue.params)}</span>
-    </div>
+    <Section title={t("manifest:section.replay")}>
+      <div className={s.form}>
+        <span className={s.fieldLabel}>{t("manifest:replayEdit.i2c")}</span>
+        <span className={s.fieldControl}>
+          <CommitInput value={model.i2cReplay ?? ""} ariaLabel={t("manifest:replayEdit.i2c")} placeholder={t("manifest:replayEdit.placeholder")} onCommit={(v) => apply((x) => setReplay(x, "i2c-replay", v.trim() || null))} />
+        </span>
+        <span className={s.fieldLabel}>{t("manifest:replayEdit.uart")}</span>
+        <span className={s.fieldControl}>
+          <CommitInput value={model.uartReplay ?? ""} ariaLabel={t("manifest:replayEdit.uart")} placeholder={t("manifest:replayEdit.placeholder")} onCommit={(v) => apply((x) => setReplay(x, "uart-replay", v.trim() || null))} />
+        </span>
+      </div>
+    </Section>
+  );
+}
+
+/** `[firmware]`: the release this project is pinned to (docs/firmware-manager.md §5). */
+function Firmware({ model, apply }: { model: ManifestModel; apply: Apply }) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState("");
+  const pin = model.firmware;
+  const DEFAULT = "__default";
+  const variantOptions: SelectOption[] = [{ value: DEFAULT, label: t("manifest:firmwareEdit.variantDefault") }, ...FIRMWARE_VARIANTS.map((v) => ({ value: v, label: v }))];
+  if (!pin) {
+    return (
+      <Section title={t("manifest:section.firmware")} hint={t("manifest:firmwareEdit.hint")}>
+        <span className={s.muted}>{t("manifest:firmware.none")}</span>
+        <form
+          className={s.row}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (validFirmwareVersion(draft) && apply((x) => setFirmware(x, { version: draft, variant: null }))) setDraft("");
+          }}
+        >
+          <input className={inputClass} value={draft} placeholder="0.1.0" aria-label={t("manifest:firmwareEdit.version")} onChange={(e) => setDraft(e.target.value.trim())} />
+          <Button type="submit" disabled={!validFirmwareVersion(draft)}>
+            {t("manifest:firmwareEdit.pin")}
+          </Button>
+        </form>
+      </Section>
+    );
+  }
+  return (
+    <Section title={t("manifest:section.firmware")} hint={t("manifest:firmwareEdit.hint")}>
+      <div className={s.form}>
+        <span className={s.fieldLabel}>{t("manifest:firmwareEdit.version")}</span>
+        <span className={s.fieldControl}>
+          <CommitInput
+            value={pin.version ?? ""}
+            ariaLabel={t("manifest:firmwareEdit.version")}
+            invalid={pin.version === null || !validFirmwareVersion(pin.version)}
+            onCommit={(v) => validFirmwareVersion(v) && apply((x) => setFirmware(x, { version: v, variant: pin.variant }))}
+          />
+        </span>
+        <span className={s.fieldLabel}>{t("manifest:firmwareEdit.variant")}</span>
+        <span className={s.fieldControl}>
+          <Select
+            ariaLabel={t("manifest:firmwareEdit.variant")}
+            value={pin.variant ?? DEFAULT}
+            options={variantOptions}
+            onChange={(v) => pin.version !== null && apply((x) => setFirmware(x, { version: pin.version!, variant: v === DEFAULT ? null : v }))}
+          />
+        </span>
+      </div>
+      <div className={s.row}>
+        <Button variant="ghost" onClick={() => apply((x) => setFirmware(x, null))}>
+          {t("manifest:firmwareEdit.unpin")}
+        </Button>
+      </div>
+    </Section>
   );
 }
 

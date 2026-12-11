@@ -5,10 +5,14 @@
   "description": "Wasmicon Studio: a browser development environment for Wasmicon apps",
   "type": "module",
   "scripts": {
+    "pack-wasm": "node scripts/pack-wasm.mjs",
+    "predev": "npm run pack-wasm",
     "dev": "vite",
+    "prebuild": "npm run pack-wasm",
     "build": "tsc -p tsconfig.json && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json",
+    "pretest": "npm run pack-wasm",
     "test": "vitest run"
   },
   "dependencies": {
@@ -17,6 +21,8 @@
     "@xterm/xterm": "^6.0.0",
     "allotment": "^1.20.6",
     "assemblyscript": "0.28.20",
+    "dockview-react": "^8.11.1",
+    "esptool-js": "^0.7.1",
     "i18next": "^27.2.12",
     "lucide-react": "^1.90.0",
     "monaco-editor": "^0.58.0",
@@ -25,6 +31,7 @@
     "react-dom": "^19.3.1",
     "react-i18next": "^18.0.3",
     "smol-toml": "^1.9.1",
+    "wabt": "^1.0.39",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

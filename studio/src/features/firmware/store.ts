@@ -74,7 +74,7 @@ export const useFirmware = create<FirmwareState>()(
         set((s) => ({ flashing: { ...s.flashing, [profile]: { build, progress: null, error: null } } }));
         try {
           await new SimulatedFlasher().flash(
-            { board: profile, firmware: { version: build.version, bytes: new Uint8Array(IMAGE_BYTES) } },
+            { board: profile, regions: [], firmware: { version: build.version, bytes: new Uint8Array(IMAGE_BYTES) } },
             (progress) => update({ progress }),
           );
           set((s) => {

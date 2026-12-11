@@ -4,6 +4,7 @@ import { type Command, registerCommands } from "../core/commands";
 import { boardLabel, profiles } from "../core/boards";
 import { useProject } from "../state/project";
 import { useWorkbench } from "../state/workbench";
+import { resetLayout } from "../ui/workbench/dock";
 import * as build from "./build";
 import * as device from "./device";
 import * as editor from "./editor";
@@ -12,6 +13,7 @@ import * as manifest from "./manifest";
 import * as palette from "./palette";
 import * as project from "./project";
 import * as terminal from "./terminal";
+import * as wasmView from "./wasm-view";
 
 const wb = () => useWorkbench.getState();
 const hasProject = () => useProject.getState().fs !== null;
@@ -46,6 +48,7 @@ function workbenchCommands(): Command[] {
         if (a) useProject.getState().closeFile(a);
       },
     },
+    { id: "view.resetLayout", title: "common:command.resetLayout", category: "view", run: () => resetLayout() },
     {
       id: "preferences.toggleTheme",
       title: "common:command.toggleTheme",
@@ -81,5 +84,6 @@ export function registerAll(): void {
     ...device.commands(),
     ...project.commands(),
     ...firmware.commands(),
+    ...wasmView.commands(),
   ]);
 }

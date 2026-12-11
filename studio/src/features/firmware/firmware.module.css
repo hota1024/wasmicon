@@ -72,6 +72,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Facts about a picked file: wrap in the narrow side bar instead of cutting the build ID off. */
+.facts {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
 .muted {
   color: var(--fg-muted);
   font-size: var(--text-sm);

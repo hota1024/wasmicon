@@ -310,7 +310,7 @@ export function getIn(obj: unknown, path: string[]): unknown {
   return o;
 }
 
-function parseOrThrow(text: string): unknown {
+export function parseOrThrow(text: string): unknown {
   try {
     return parse(text);
   } catch (e) {
@@ -420,6 +420,65 @@ export function setTable(
   return verify(out, tablePath, want);
 }
 
+/** A deep copy of `obj` without the value at `path`; a table left empty on the way up goes too. */
+function without(obj: unknown, path: string[]): unknown {
+  if (path.length === 0 || obj === null || typeof obj !== "object" || Array.isArray(obj)) return obj;
+  const [head, ...rest] = path as [string, ...string[]];
+  const o = { ...(obj as Record<string, unknown>) };
+  if (!(head in o)) return obj;
+  if (rest.length === 0) delete o[head];
+  else {
+    const inner = without(o[head], rest);
+    if (inner !== null && typeof inner === "object" && !Array.isArray(inner) && Object.keys(inner).length === 0) delete o[head];
+    else o[head] = inner;
+  }
+  return o;
+}
+
+/**
+ * Removes every table at or under `prefix` (`[board.esp32s3.roles]`,
+ * `[board.esp32s3.spi.0]`, ...), wherever they are in the file. Comments
+ * inside a table's body go with it; comment lines above a header stay, since
+ * they may speak for more than that table. Refuses when the value at
+ * `prefix` is also written some other way (an inline table, a dotted key),
+ * because removing only the headers would leave part of it behind.
+ */
+export function removeTables(text: string, prefix: string[]): string {
+  const before = parseOrThrow(text);
+  if (getIn(before, prefix) === undefined) return text;
+  const want = without(before, prefix);
+  const doc = scan(text);
+  const under = doc.tables
+    .filter((t) => t.path.length >= prefix.length && samePath(t.path.slice(0, prefix.length), prefix))
+    .sort((a, b) => b.headerStart - a.headerStart);
+  if (under.some((t) => t.array)) throw new PatchError(`${prefix.join(".")} has an array of tables`);
+  let out = text;
+  for (const t of under) out = removeLines(out, t.headerStart, contentEnd(t));
+  if (!valueEquals(parseOrThrow(out), want)) throw new PatchError(`${prefix.join(".")} is not written as plain tables only`);
+  return out;
+}
+
+/** Renames `key` of the table at `tablePath` in place, keeping its value, comment and position. */
+export function renameKey(text: string, tablePath: string[], from: string, to: string): string {
+  if (from === to) return text;
+  const before = parseOrThrow(text);
+  const table = getIn(before, tablePath);
+  if (table === null || typeof table !== "object" || Array.isArray(table)) throw new PatchError(`${tablePath.join(".")} is not a table`);
+  const o = table as Record<string, unknown>;
+  if (!(from in o)) return text;
+  if (to in o) throw new PatchError(`${[...tablePath, to].join(".")} already exists`);
+  const entry = findTable(scan(text), tablePath)?.entries.find((e) => samePath(e.key, [from]));
+  if (!entry) throw new PatchError(`${[...tablePath, from].join(".")} is not written as a plain key`);
+  let p = entry.start;
+  while (isWs(text[p])) p++;
+  const { end } = readKeyPath(text, p, "=");
+  let keyEnd = end;
+  while (keyEnd > p && isWs(text[keyEnd - 1])) keyEnd--;
+  const out = splice(text, p, keyEnd, renderKey(to));
+  const wantTable = Object.fromEntries(Object.entries(o).map(([k, v]) => [k === from ? to : k, v]));
+  return verify(out, tablePath, wantTable);
+}
+
 interface ArrayElement {
   start: number;
   end: number;
@@ -453,12 +512,15 @@ function arrayElements(value: string): ArrayElement[] | null {
   return null;
 }
 
-/** Adds a string to, or removes one from, an array of strings at `tablePath.key`. */
+/**
+ * Adds a string to, removes one from, or renames one in place in an array of
+ * strings at `tablePath.key`.
+ */
 export function editStringArray(
   text: string,
   tablePath: string[],
   key: string,
-  op: { add: string } | { remove: string },
+  op: { add: string } | { remove: string } | { rename: string; to: string },
   place: Placement = (d) => d.length,
 ): string {
   const before = parseOrThrow(text);
@@ -471,9 +533,14 @@ export function editStringArray(
       ? list.includes(op.add)
         ? list
         : [...list, op.add]
-      : list.filter((x) => x !== op.remove);
+      : "remove" in op
+        ? list.filter((x) => x !== op.remove)
+        : list.includes(op.to)
+          ? list.filter((x) => x !== op.rename)
+          : list.map((x) => (x === op.rename ? op.to : x));
   if (valueEquals(list, want)) return text;
   if (cur === undefined) return setKey(text, tablePath, key, renderValue(want as string[]), place);
+  if ("rename" in op && list.includes(op.to)) return editStringArray(text, tablePath, key, { remove: op.rename });
 
   const doc = scan(text);
   const entry = findTable(doc, tablePath)?.entries.find((e) => samePath(e.key, [key]));
@@ -482,7 +549,13 @@ export function editStringArray(
   const els = arrayElements(value);
   if (!els) return setKey(text, tablePath, key, renderValue(want as string[]));
   let next: string;
-  if ("add" in op) {
+  if ("rename" in op) {
+    next = value;
+    for (let i = els.length - 1; i >= 0; i--) {
+      const el = els[i];
+      if (el && el.value === op.rename) next = splice(next, el.start, el.end, JSON.stringify(op.to));
+    }
+  } else if ("add" in op) {
     const item = JSON.stringify(op.add);
     const last = els[els.length - 1];
     if (!last) next = `[${item}${value.slice(1)}`;
@@ -569,3 +642,7 @@ export const defaultsPlacement: Placement = (d) => {
 
 /** `[runtime]`: before `[firmware]`, else at the end. */
 export const runtimePlacement: Placement = (d) => beforeFirst(d, ["firmware"]) ?? d.length;
+
+/** `[assets]`: after a commented-out example, else before `[runtime]` / `[firmware]`. */
+export const assetsPlacement: Placement = (d) =>
+  afterCommentedExample(d, /^#\s*\[assets\]/) ?? beforeFirst(d, ["runtime", "firmware"]) ?? d.length;

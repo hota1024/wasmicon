@@ -1,8 +1,10 @@
 // Device interfaces: a serial line (USB console or a USB-serial adapter) and a flasher.
 //
-// The serial line is real (Web Serial). Flashing is simulated in this version:
-// a SimulatedFlasher reports progress but sends nothing (docs/TODO.md tracks
-// the real paths: esptool-js for the ESP boards, PICOBOOT over WebUSB for RP2350).
+// The serial line is Web Serial. App flashing writes the regions that
+// `deploy` writes: esptool-js over Web Serial for the ESP boards
+// (features/device/esp) and PICOBOOT over WebUSB for the RP2350
+// (features/device/rp2). SimulatedFlasher sends nothing and stays for
+// firmware images and for trying the UI without a board.
 
 export interface SerialLine {
   /** Display name ("USB console", "UART adapter"). */
@@ -24,14 +26,24 @@ export interface FlashProgress {
   message: string;
 }
 
+/**
+ * One stretch of flash to write, as `deploy` writes it (`pack::Region` in the
+ * CLI): whole 4 KiB sectors, padded with 0xff, at a flash offset (not an XIP
+ * address).
+ */
+export interface FlashRegion {
+  /** "app slot" or "config slot", for progress messages. */
+  what: string;
+  offset: number;
+  bytes: Uint8Array;
+}
+
 export interface FlashRequest {
   /** Firmware profile name. */
   board: string;
-  /** The app module, for the app slot. */
-  wasm?: Uint8Array;
-  /** The wiring table text for the config slot. */
-  wiring?: string;
-  /** A firmware image, for `fw flash`. */
+  /** What to write, in order. For an app: the app slot, then the config slot. */
+  regions: FlashRegion[];
+  /** Set for a firmware image (`fw flash`); only the simulated flasher takes it today. */
   firmware?: { version: string; bytes: Uint8Array };
 }
 

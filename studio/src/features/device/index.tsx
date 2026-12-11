@@ -1,11 +1,12 @@
 // Device feature: the Build and Flash actions in the top bar, flash progress, and the device part of the status bar.
 //
-// Flashing is simulated in this version (core/device/simulated.ts): every
-// place that reports a flash says so and never claims a device was written.
+// Flash writes the board for real (./flash.ts). The simulated flash is a
+// separate command; only it shows the simulated badge, and every place that
+// reports it says nothing was written.
 
 import { Popover } from "@base-ui/react/popover";
 import { Progress } from "@base-ui/react/progress";
-import { CircleCheck, CircleX, Cpu, Hammer, LoaderCircle, Plug, Unplug, Zap } from "lucide-react";
+import { CircleCheck, CircleX, Cpu, FlaskConical, Hammer, LoaderCircle, Plug, Unplug, Usb, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { boardLabel } from "../../core/boards";
@@ -13,13 +14,13 @@ import type { FlashProgress } from "../../core/device/types";
 import { type Command, getCommand, runCommand } from "../../core/commands";
 import { useProject } from "../../state/project";
 import { useWorkbench } from "../../state/workbench";
-import { Button, SimulatedBadge, Tooltip } from "../../ui/primitives";
+import { Button, IconButton, SimulatedBadge, Tooltip } from "../../ui/primitives";
 import { formatBytes, useBuild } from "../build";
 import { useSerial } from "../terminal";
-import { cancelFlash, flashApp, isFlashing, useFlash } from "./flash";
+import { cancelFlash, flashApp, grantAndRetry, isFlashing, useFlash } from "./flash";
 import s from "./device.module.css";
 
-export { useFlash } from "./flash";
+export { flashFirmware, useFlash } from "./flash";
 
 const STAGES: FlashProgress["stage"][] = ["pack", "connect", "erase", "write", "verify", "reset"];
 
@@ -49,6 +50,16 @@ function FlashDetails() {
           {t("device:flash.building")}
         </div>
       )}
+      {f.summary.length > 0 && (
+        <div className={s.section}>
+          <span className={s.sectionTitle}>{t("device:flash.summary")}</span>
+          <pre className={s.summary}>{f.summary.join("\n")}</pre>
+        </div>
+      )}
+      {!f.simulated && f.unchecked.pin && (
+        <div className={s.notice}>{t("device:flash.pinUnchecked", { pin: f.unchecked.pin })}</div>
+      )}
+      {!f.simulated && f.unchecked.jit && <div className={s.notice}>{t("device:flash.jitUnchecked")}</div>}
       {f.status === "flashing" && (
         <Progress.Root value={value} className={s.progress}>
           <Progress.Label className={s.progressLabel}>
@@ -75,11 +86,30 @@ function FlashDetails() {
           <span>{f.error}</span>
         </div>
       )}
-      {f.status === "flashing" && (
+      {f.status === "failed" && f.problems.length > 0 && (
+        <ul className={s.problems}>
+          {f.problems.map((p, i) => (
+            <li key={i}>{p}</li>
+          ))}
+        </ul>
+      )}
+      {f.status === "failed" && f.check.length > 0 && <pre className={s.summary}>{f.check.join("\n")}</pre>}
+      {f.status === "failed" && f.gesture && (
         <div className={s.detailsFooter}>
-          <Button onClick={cancelFlash}>{t("device:flash.cancel")}</Button>
+          <Button variant="primary" onClick={() => void grantAndRetry()}>
+            <Usb size={13} />
+            {f.gesture === "bootsel" ? t("device:flash.selectBootsel") : t("device:flash.selectBoard")}
+          </Button>
         </div>
       )}
+      {f.status === "flashing" &&
+        (f.cancellable ? (
+          <div className={s.detailsFooter}>
+            <Button onClick={cancelFlash}>{t("device:flash.cancel")}</Button>
+          </div>
+        ) : (
+          <div className={s.notice}>{t("device:flash.noCancel")}</div>
+        ))}
     </div>
   );
 }
@@ -89,14 +119,16 @@ export function DeviceToolbar() {
   const hasProject = useProject((st) => st.fs !== null);
   const buildStatus = useBuild((st) => st.status);
   const flash = useFlash((st) => st.status);
+  const simulated = useFlash((st) => st.simulated);
   const value = useFlash((st) => percent(st.progress));
   const [open, setOpen] = useState(false);
   const busy = flash === "building" || flash === "flashing";
 
-  // Open the progress popover when a flash starts, from the button or the keyboard.
+  // Open the progress popover when a flash starts, from the button or the keyboard,
+  // and when one fails before it could start (no Web Serial, unknown board).
   useEffect(() => {
-    if (busy) setOpen(true);
-  }, [busy]);
+    if (busy || flash === "failed") setOpen(true);
+  }, [busy, flash]);
 
   const building = buildStatus === "building";
   return (
@@ -114,7 +146,14 @@ export function DeviceToolbar() {
             {flash === "flashing" ? t("device:toolbar.flashing", { percent: value }) : t("device:toolbar.flash")}
           </Button>
         </Tooltip>
-        <SimulatedBadge />
+        <IconButton
+          label={t("device:toolbar.flashSimulated")}
+          disabled={!hasProject || busy}
+          onClick={() => void runCommand("device.flashSimulated")}
+        >
+          <FlaskConical size={14} />
+        </IconButton>
+        {flash !== "idle" && simulated && <SimulatedBadge />}
         {flash !== "idle" && (
           <Popover.Trigger
             className={s.result}
@@ -186,13 +225,20 @@ export function commands(): Command[] {
       category: "device",
       keybinding: "Mod+Shift+U",
       when: () => useProject.getState().fs !== null && !isFlashing(),
-      run: flashApp,
+      run: () => flashApp("device"),
+    },
+    {
+      id: "device.flashSimulated",
+      title: "device:command.flashSimulated",
+      category: "device",
+      when: () => useProject.getState().fs !== null && !isFlashing(),
+      run: () => flashApp("simulated"),
     },
     {
       id: "device.cancelFlash",
       title: "device:command.cancelFlash",
       category: "device",
-      when: () => useFlash.getState().status === "flashing",
+      when: () => useFlash.getState().status === "flashing" && useFlash.getState().cancellable,
       run: cancelFlash,
     },
   ];

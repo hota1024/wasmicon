@@ -24,10 +24,7 @@ export class SimulatedFlasher implements Flasher {
   async flash(req: FlashRequest, onProgress: (p: FlashProgress) => void, signal?: AbortSignal): Promise<void> {
     const profile = profileByName(req.board);
     if (!profile) throw new Error(`unknown board \`${req.board}\``);
-    const size = req.firmware?.bytes.length ?? req.wasm?.length ?? 0;
-    if (req.wasm && profile.appSlotBytes !== null && req.wasm.length > profile.appSlotBytes) {
-      throw new Error(`does not fit in the ${profile.name} slot (${req.wasm.length} B > ${profile.appSlotBytes} B)`);
-    }
+    const size = req.firmware?.bytes.length ?? req.regions.reduce((n, r) => n + r.bytes.length, 0);
     const tool = profile.flasher === "espflash" ? "esptool" : "PICOBOOT";
     const what = req.firmware ? `firmware ${req.firmware.version}` : "app slot";
     const stages: Array<[FlashProgress["stage"], string, number]> = [

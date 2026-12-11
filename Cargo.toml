@@ -5,6 +5,7 @@ members = [
     "tools/wasmicon-gen",
     "tools/wasmicon-cli",
     "tools/studio-data",
+    "tools/studio-pack",
     "ports/common",
     "ports/host",
 ]

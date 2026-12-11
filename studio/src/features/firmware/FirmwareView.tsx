@@ -1,4 +1,4 @@
-// The firmware side bar and status item: simulated catalog, install, flash, the board's firmware and the project's pin.
+// The firmware side bar and status item: flashing a firmware file (real, RP2350), then the simulated catalog, install, flash, the board's firmware and the project's pin.
 
 import { Check, Download, HardDriveDownload, Trash2, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -8,6 +8,7 @@ import { useProject } from "../../state/project";
 import { useWorkbench } from "../../state/workbench";
 import { Badge, Button, SimulatedBadge } from "../../ui/primitives";
 import { type FirmwareBuild, buildForPin, catalogFor, comparePin } from "./catalog";
+import { FileFlash } from "./FileFlash";
 import { useFirmwarePin } from "./pin";
 import { type FlashState, useFirmware } from "./store";
 import s from "./firmware.module.css";
@@ -85,8 +86,8 @@ export function FirmwareView() {
         <span className={s.board} title={profile}>
           {boardLabel(profile)}
         </span>
-        <SimulatedBadge />
       </div>
+      <FileFlash profile={profile} />
       <p className={s.note}>{t("firmware:simulatedNote")}</p>
 
       <section className={s.section}>

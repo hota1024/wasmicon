@@ -36,6 +36,8 @@ export interface BoardProfile {
   touchDrivers: string[];
   maxMemoryPages: number;
   appSlotBytes: number | null;
+  /** Flash offset of the app slot. A firmware image must end below it. */
+  appSlotOffset: number | null;
 }
 
 /** Every firmware profile with flash (the host mock is left out). */

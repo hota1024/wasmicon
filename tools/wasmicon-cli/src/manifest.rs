@@ -837,7 +837,18 @@ pub fn find(from: &Path) -> Result<Option<Manifest>> {
 pub fn load(path: &Path) -> Result<Manifest> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("cannot read `{}`", path.display()))?;
-    let raw: Raw = toml::from_str(&text).with_context(|| {
+    parse(&text, path)
+}
+
+/// Reads the text of a manifest as `load` reads the file at `path`: the
+/// errors name `path`, and `[assets]` and the replay files resolve against
+/// its directory. Wasmicon Studio, which has no file system, passes the
+/// editor's text with `wasmicon.toml` as the path.
+///
+/// # Errors
+/// As `load`, except that nothing is read.
+pub fn parse(text: &str, path: &Path) -> Result<Manifest> {
+    let raw: Raw = toml::from_str(text).with_context(|| {
         format!(
             "cannot read `{}` (unknown key or wrong type)",
             path.display()

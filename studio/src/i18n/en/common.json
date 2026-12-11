@@ -8,6 +8,8 @@
   "save": "Save",
   "noProject": "No project open",
   "views": "Views",
+  "welcome": "Welcome",
+  "dock": "Editors and panels",
   "view": {
     "explorer": "Explorer",
     "pins": "Pins",
@@ -37,7 +39,8 @@
       "preferences": "Preferences"
     },
     "toggleSidebar": "Toggle Side Bar",
-    "togglePanel": "Toggle Panel",
+    "togglePanel": "Toggle Panels",
+    "resetLayout": "Reset Layout",
     "showExplorer": "Show Explorer",
     "showPins": "Show Pins",
     "showFirmware": "Show Firmware",

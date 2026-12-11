@@ -30,17 +30,22 @@
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::fmt::Write as _;
+use std::path::PathBuf;
 
 use crate::manifest::Manifest;
 use crate::pack;
+use wasmicon_core::generated::ErrorCode;
+use wasmicon_core::generated::gpio::{Level, PinMode};
+use wasmicon_core::generated::i2c::Speed;
+use wasmicon_core::generated::spi::Mode as SpiMode;
 use wasmicon_core::module::{ExportDesc, ImportDesc};
 use wasmicon_core::{Arena, Exec, decode, generated, instantiate, validate};
 use wasmicon_host::Usage;
-use wasmicon_port::Hal;
 use wasmicon_port::assets::Directory;
 use wasmicon_port::profile::{self, Interfaces, Profile, SlotRead};
 use wasmicon_port::roles::{DisplayConfig, TouchConfig, UartPins, Wiring};
+use wasmicon_port::{BoardResult, Hal};
 
 /// Arena for the decode that only extracts facts (board-independent).
 ///
@@ -315,36 +320,68 @@ pub fn run(opts: &Options) -> Result<bool> {
         None => profile::PROFILES.to_vec(),
     };
 
-    let facts = facts(&wasm)?;
-    let declared: Option<&[String]> = opts
-        .manifest
-        .as_ref()
+    let name = opts.path.file_name().unwrap_or(opts.path.as_os_str());
+    report(
+        &wasm,
+        &name.to_string_lossy(),
+        &boards,
+        opts.manifest.as_ref(),
+        &asset_checks(opts.manifest.as_ref()),
+        crate::fw::store::manifest,
+        &mut |text| print!("{text}"),
+    )
+}
+
+/// Checks `wasm` on `boards` and hands the report to `emit` as it goes,
+/// section by section, worded as `check` prints it for the file `name`.
+/// `true` when every board passes.
+///
+/// `assets` is what `asset_checks` found; `installed` looks up installed
+/// release manifests (`fw::judged_profile_from`). Wasmicon Studio calls this
+/// with no files and no firmware store (tools/studio-pack).
+///
+/// # Errors
+/// When decoding fails, or a pinned build's installed manifest cannot be
+/// read or speaks another ABI.
+pub fn report(
+    wasm: &[u8],
+    name: &str,
+    boards: &[&'static Profile],
+    manifest: Option<&Manifest>,
+    assets: &[AssetCheck],
+    installed: impl Fn(&str) -> Result<Option<crate::fw::manifest::Manifest>>,
+    emit: &mut dyn FnMut(&str),
+) -> Result<bool> {
+    let facts = facts(wasm)?;
+    let declared: Option<&[String]> = manifest
         .filter(|m| !m.pin_roles.is_empty())
         .map(|m| m.pin_roles.as_slice());
-    let assets = asset_checks(opts.manifest.as_ref());
     // A missing asset file is common to every board, like a bad import.
-    let missing = print_module(&opts.path, &wasm, &facts, declared, &assets);
+    let mut out = String::new();
+    let missing = module_report(&mut out, name, wasm, &facts, declared, assets);
+    emit(&out);
 
     let common = facts.failures() + missing;
     let mut all_ok = common == 0;
-    for board in boards {
+    for &board in boards {
         // With a `[firmware]` pin, the pinned build's limits (docs/firmware-manager.md §7).
-        let (judged, _, note) = crate::fw::judged_profile(opts.manifest.as_ref(), board)?;
-        let provided = provided_roles(board, opts.manifest.as_ref());
-        let tables = Tables::of(opts.manifest.as_ref(), board);
-        let mut v = judge(&wasm, judged, &facts, declared, &provided, tables);
-        if opts.manifest.as_ref().is_some_and(|m| m.jit) && v.validate.is_ok() {
+        let (judged, _, note) = crate::fw::judged_profile_from(manifest, board, &installed)?;
+        let provided = provided_roles(board, manifest);
+        let tables = Tables::of(manifest, board);
+        let mut v = judge(wasm, judged, &facts, declared, &provided, tables);
+        if manifest.is_some_and(|m| m.jit) && v.validate.is_ok() {
             v.jit = Some(
-                instantiate_tier(&wasm, judged, true)
+                instantiate_tier(wasm, judged, true)
                     .map(|n| n.unwrap_or(0))
                     .map_err(|(_, e)| e),
             );
         }
-        println!();
+        let mut out = String::from("\n");
         if let Some(n) = note {
-            println!("{}: {n}", board.name);
+            let _ = writeln!(out, "{}: {n}", board.name);
         }
-        let fit_fails = print_verdict(&v, &facts, common, judged, declared, &assets);
+        let fit_fails = verdict_report(&mut out, &v, &facts, common, judged, declared, assets);
+        emit(&out);
         all_ok &= v.is_ok() && fit_fails == 0;
     }
     Ok(all_ok)
@@ -553,8 +590,9 @@ pub fn judge(
 /// (`ports/rp2040` has only 160 KiB, leaving about 20 KiB with 2 pages).
 ///
 /// Linking is done by `Hal` (exact match of import names and signatures,
-/// docs/abi-spec.md §6.4). The board is the host mock; `instantiate` does not
-/// run the guest, so the result is the same with any board implementation.
+/// docs/abi-spec.md §6.4). The board is `LinkBoard`; `instantiate` does not
+/// run the guest, so the result is the same with any board implementation
+/// that has a display and a touch panel.
 ///
 /// # Errors
 /// When decode, validate, `Exec` or instantiate fails. The string has the
@@ -606,17 +644,78 @@ pub fn instantiate_tier(
     } else {
         None
     };
-    // The mock always has a display here, so a display app links and the
+    // The board always has a display here, so a display app links and the
     // rest of the module is still judged. Whether `p` has one is the
     // `unimplemented` row: on the board it is a link error
     // (docs/device-layer.md §6), and one row says so instead of two.
-    let board = wasmicon_host::hal::HostBoard::new();
-    let mut hal = Hal::new(board, false).with_roles(wasmicon_host::hal::host_roles());
+    let mut hal = Hal::new(LinkBoard, false).with_roles(wasmicon_host::hal::host_roles());
     // Linear memory is taken from the rest of the arena here. If it does not
     // fit, this fails the same way hardware does (which is the point).
     let _inst = instantiate(m, v, &p.config, &mut arena, &mut hal)
         .map_err(|e| (Stage::Instantiate, reason(e)))?;
     Ok(compiled)
+}
+
+/// The board `instantiate_tier` links against. `instantiate` resolves the
+/// imports and never runs the guest, so only what linking asks matters:
+/// a display and a touch panel are there, as on the host mock. Every
+/// operation answers `unsupported`.
+///
+/// Not `wasmicon_host::hal::HostBoard`: that one starts a clock when it is
+/// made, and `std::time::Instant` panics on wasm32-unknown-unknown, where
+/// Wasmicon Studio runs this check (tools/studio-pack).
+struct LinkBoard;
+
+impl wasmicon_port::Board for LinkBoard {
+    fn gpio_count(&self) -> u32 {
+        0
+    }
+    fn gpio_configure(&mut self, _: u32, _: PinMode) -> BoardResult<()> {
+        Err(ErrorCode::Unsupported)
+    }
+    fn gpio_write(&mut self, _: u32, _: Level) -> BoardResult<()> {
+        Err(ErrorCode::Unsupported)
+    }
+    fn gpio_read(&mut self, _: u32) -> BoardResult<Level> {
+        Err(ErrorCode::Unsupported)
+    }
+    fn gpio_release(&mut self, _: u32) {}
+    fn i2c_open(&mut self, _: u32, _: Speed) -> BoardResult<()> {
+        Err(ErrorCode::Unsupported)
+    }
+    fn i2c_write(&mut self, _: u32, _: u16, _: &[u8]) -> BoardResult<()> {
+        Err(ErrorCode::Unsupported)
+    }
+    fn i2c_read(&mut self, _: u32, _: u16, _: &mut [u8]) -> BoardResult<usize> {
+        Err(ErrorCode::Unsupported)
+    }
+    fn i2c_write_read(&mut self, _: u32, _: u16, _: &[u8], _: &mut [u8]) -> BoardResult<usize> {
+        Err(ErrorCode::Unsupported)
+    }
+    fn i2c_close(&mut self, _: u32) {}
+    fn spi_open(&mut self, _: u32, _: u32, _: SpiMode) -> BoardResult<()> {
+        Err(ErrorCode::Unsupported)
+    }
+    fn spi_write(&mut self, _: u32, _: &[u8]) -> BoardResult<()> {
+        Err(ErrorCode::Unsupported)
+    }
+    fn spi_transfer(&mut self, _: u32, _: &[u8], _: &mut [u8]) -> BoardResult<usize> {
+        Err(ErrorCode::Unsupported)
+    }
+    fn spi_close(&mut self, _: u32) {}
+    fn now_us(&mut self) -> u64 {
+        0
+    }
+    fn sleep_ms(&mut self, _: u32) {}
+    fn sleep_us(&mut self, _: u32) {}
+    fn console_write(&mut self, _: &[u8]) {}
+    fn trace(&mut self, _: &[u8]) {}
+    fn display_supported(&self) -> bool {
+        true
+    }
+    fn touch_supported(&self) -> bool {
+        true
+    }
 }
 
 /// Checks that `run` has type `func()` (docs/abi-spec.md §3.3).
@@ -715,20 +814,25 @@ fn reason(e: wasmicon_core::Error) -> String {
 
 // ---- printing ----
 
-/// Prints the board-independent section. Returns the number of `[assets]`
-/// files that are missing (failures common to every board).
-fn print_module(
-    path: &Path,
+/// Writes the board-independent section to `out`, as `check` prints it for
+/// the file `name`. Returns the number of `[assets]` files that are missing
+/// (failures common to every board).
+///
+/// Writes to a string rather than to stdout so that Wasmicon Studio shows
+/// the same lines (tools/studio-pack).
+fn module_report(
+    out: &mut String,
+    name: &str,
     wasm: &[u8],
     f: &Facts,
     declared: Option<&[String]>,
     assets: &[AssetCheck],
 ) -> usize {
-    let name = path.file_name().unwrap_or(path.as_os_str());
-    println!("{}  {} B", name.to_string_lossy(), thousands(wasm.len()));
-    println!();
+    let _ = writeln!(out, "{name}  {} B", thousands(wasm.len()));
+    out.push('\n');
 
     row(
+        out,
         "abi",
         if f.imports
             .iter()
@@ -752,9 +856,14 @@ fn print_module(
         if f.imports.iter().any(|i| i.state == ImportState::AsAbort) {
             note.push_str(" + env.abort");
         }
-        row("imports", &format!("all {} match", f.imports.len()), &note);
+        row(
+            out,
+            "imports",
+            &format!("all {} match", f.imports.len()),
+            &note,
+        );
     } else {
-        row("imports", &format!("{bad} do not match"), "");
+        row(out, "imports", &format!("{bad} do not match"), "");
         for i in &f.imports {
             let what = match &i.state {
                 ImportState::Unknown => "not in the table (link error)".to_string(),
@@ -767,7 +876,7 @@ fn print_module(
                 }
                 ImportState::Ok | ImportState::AsAbort => continue,
             };
-            println!("         - {}/{}  {what}", i.module, i.name);
+            let _ = writeln!(out, "         - {}/{}  {what}", i.module, i.name);
         }
     }
 
@@ -781,25 +890,26 @@ fn print_module(
     let mem_note =
         (!f.has_memory_export).then_some("missing export `memory` (docs/abi-spec.md §6.2)");
     match (run_note, mem_note) {
-        (None, None) => row("exports", "run, memory", "present"),
-        (Some(r), None) => row("exports", "memory", &r),
-        (None, Some(m)) => row("exports", "run", m),
+        (None, None) => row(out, "exports", "run, memory", "present"),
+        (Some(r), None) => row(out, "exports", "memory", &r),
+        (None, Some(m)) => row(out, "exports", "run", m),
         (Some(r), Some(m)) => {
-            row("exports", "none", &r);
-            row("", "", m);
+            row(out, "exports", "none", &r);
+            row(out, "", "", m);
         }
     }
 
     match f.mem_pages {
-        Some(p) => row("memory", &format!("initial {p} pages"), ""),
-        None => row("memory", "none", "docs/abi-spec.md §6.2 requires one"),
+        Some(p) => row(out, "memory", &format!("initial {p} pages"), ""),
+        None => row(out, "memory", "none", "docs/abi-spec.md §6.2 requires one"),
     }
     match f.table_elems {
-        Some(n) => row("table", &format!("{n} elements"), ""),
-        None => row("table", "none", ""),
+        Some(n) => row(out, "table", &format!("{n} elements"), ""),
+        None => row(out, "table", "none", ""),
     }
     if let Some(u) = &f.needs {
         row(
+            out,
             "stacks",
             &format!(
                 "control {}, values {}, locals {}",
@@ -810,8 +920,9 @@ fn print_module(
     }
 
     match declared {
-        Some(roles) => row("roles", &roles.join(", "), "declared in wasmicon.toml"),
+        Some(roles) => row(out, "roles", &roles.join(", "), "declared in wasmicon.toml"),
         None => row(
+            out,
             "roles",
             "none declared",
             "declare the roles the app looks up in pin-roles of wasmicon.toml",
@@ -821,21 +932,27 @@ fn print_module(
     // `[assets]`: every file must exist, whatever the board.
     let missing: Vec<&AssetCheck> = assets.iter().filter(|a| a.len.is_none()).collect();
     if assets.is_empty() {
-        row("assets", "none", "");
+        row(out, "assets", "none", "");
     } else if missing.is_empty() {
         let list: Vec<String> = assets
             .iter()
             .map(|a| format!("{} ({} B)", a.name, thousands(a.len.unwrap_or(0) as usize)))
             .collect();
-        row("assets", &list.join(", "), "from wasmicon.toml");
+        row(out, "assets", &list.join(", "), "from wasmicon.toml");
     } else {
         row(
+            out,
             "assets",
             &format!("{} of {} files missing", missing.len(), assets.len()),
             "<- fails",
         );
         for a in &missing {
-            println!("         - {}  not found at {}", a.name, a.path.display());
+            let _ = writeln!(
+                out,
+                "         - {}  not found at {}",
+                a.name,
+                a.path.display()
+            );
         }
     }
 
@@ -844,14 +961,16 @@ fn print_module(
     // ones are board-specific.
     let common = f.failures() + missing.len();
     if common > 0 {
-        println!("-> fails on every board ({common} failures)");
+        let _ = writeln!(out, "-> fails on every board ({common} failures)");
     }
     missing.len()
 }
 
-/// Prints one board's section. Returns the number of asset failures on this
-/// board (0 or 1: the image does not fit its slot).
-fn print_verdict(
+/// Writes one board's section to `out`, as `check` prints it. Returns the
+/// number of asset failures on this board (0 or 1: the image does not fit
+/// its slot).
+fn verdict_report(
+    out: &mut String,
     v: &Verdict,
     f: &Facts,
     common: usize,
@@ -859,18 +978,20 @@ fn print_verdict(
     declared: Option<&[String]>,
     assets: &[AssetCheck],
 ) -> usize {
-    println!("[{}]", v.board);
+    let _ = writeln!(out, "[{}]", v.board);
 
     match (&v.validate, f.mem_pages) {
         // A module without a memory definition is not "0 pages fit" (the
         // runtime accepts it, but docs/abi-spec.md §6.2 requires one). It is
         // counted in the module section, so no mark here.
         (Ok(_), None) => row(
+            out,
             "validate",
             "skipped: no memory definition",
             "(reported above)",
         ),
         (Ok(limit), Some(pages)) => row(
+            out,
             &v.stage_label(),
             &format!("initial {pages} pages <= {limit}"),
             "ok",
@@ -886,9 +1007,10 @@ fn print_verdict(
                 .map(|(field, need, limit)| format!("{field} {need} > {limit}"))
                 .collect();
             if over.is_empty() {
-                row(&v.stage_label(), e, "<- fails");
+                row(out, &v.stage_label(), e, "<- fails");
             } else {
                 row(
+                    out,
                     &v.stage_label(),
                     e,
                     &format!("<- fails (needs {})", over.join(", ")),
@@ -905,13 +1027,18 @@ fn print_verdict(
         } else {
             "not implemented by this port (unsupported)"
         };
-        row(iface, what, "<- fails");
+        row(out, iface, what, "<- fails");
     }
 
     match &v.jit {
         None => {}
-        Some(Ok(bytes)) => row("jit", &format!("{bytes} B of code, instantiates"), "ok"),
-        Some(Err(e)) => row("jit", e, "<- fails"),
+        Some(Ok(bytes)) => row(
+            out,
+            "jit",
+            &format!("{bytes} B of code, instantiates"),
+            "ok",
+        ),
+        Some(Err(e)) => row(out, "jit", e, "<- fails"),
     }
 
     for (iface, verdict) in [
@@ -921,10 +1048,10 @@ fn print_verdict(
     ] {
         match verdict {
             None => {}
-            Some(Ok(backend)) => row(iface, backend, "ok"),
+            Some(Ok(backend)) => row(out, iface, backend, "ok"),
             Some(Err(why)) => {
                 let (what, note) = why.split_once("  ").unwrap_or((why, ""));
-                row(iface, what, note.trim_start());
+                row(out, iface, what, note.trim_start());
             }
         }
     }
@@ -932,12 +1059,14 @@ fn print_verdict(
     if let Some(declared) = declared {
         if v.missing_declared_roles.is_empty() {
             row(
+                out,
                 "roles",
                 &declared.join(", "),
                 &format!("in the {} wiring table", p.wiring),
             );
         } else {
             row(
+                out,
                 "roles",
                 &declared.join(", "),
                 &format!(
@@ -960,6 +1089,7 @@ fn print_verdict(
                 // would refuse them too.
                 fit_fails = 1;
                 row(
+                    out,
                     "assets",
                     "cannot size the image",
                     "a file is larger than the slot format allows  <- fails",
@@ -967,6 +1097,7 @@ fn print_verdict(
             }
             Some(image_len) => match (assets_fit(p, image_len), p.assets) {
                 (Some(true), Some(sl)) => row(
+                    out,
                     "assets",
                     &format!("{} B image", thousands(image_len as usize)),
                     &format!(
@@ -978,6 +1109,7 @@ fn print_verdict(
                 (Some(false), Some(sl)) => {
                     fit_fails = 1;
                     row(
+                        out,
                         "assets",
                         &format!("{} B image", thousands(image_len as usize)),
                         &format!(
@@ -988,6 +1120,7 @@ fn print_verdict(
                     );
                 }
                 _ => row(
+                    out,
                     "assets",
                     &format!("{} B image", thousands(image_len as usize)),
                     "served from the files (no slot on the host)",
@@ -996,23 +1129,26 @@ fn print_verdict(
         }
     }
 
-    match (v.fails() + fit_fails, common) {
-        (0, 0) => println!("-> pass"),
-        (0, n) => println!("-> fail ({n} common to every board; reported above)"),
-        (m, 0) => println!("-> fail ({m} on this board)"),
-        (m, n) => println!("-> fail ({m} on this board + {n} common to every board)"),
-    }
+    let _ = match (v.fails() + fit_fails, common) {
+        (0, 0) => writeln!(out, "-> pass"),
+        (0, n) => writeln!(out, "-> fail ({n} common to every board; reported above)"),
+        (m, 0) => writeln!(out, "-> fail ({m} on this board)"),
+        (m, n) => writeln!(
+            out,
+            "-> fail ({m} on this board + {n} common to every board)"
+        ),
+    };
     fit_fails
 }
 
 /// Aligns the columns. `{:<n}` counts characters, not terminal columns;
 /// `display_width` keeps the alignment correct if a wide character ever
 /// appears in a cell.
-fn row(label: &str, value: &str, note: &str) {
+fn row(out: &mut String, label: &str, value: &str, note: &str) {
     if note.is_empty() {
-        println!("{}{value}", pad(label, 9));
+        let _ = writeln!(out, "{}{value}", pad(label, 9));
     } else {
-        println!("{}{}{note}", pad(label, 9), pad(value, 44));
+        let _ = writeln!(out, "{}{}{note}", pad(label, 9), pad(value, 44));
     }
 }
 

@@ -5,7 +5,7 @@
 
 import { create } from "zustand";
 import { hasWebSerial } from "../../core/device/types";
-import { WebSerialLine } from "./serial";
+import { type WebSerialPort, WebSerialLine, webSerial } from "./serial";
 
 export type LineId = "console" | "uart";
 
@@ -21,6 +21,8 @@ export interface LineError {
 export interface LineState {
   connected: boolean;
   busy: boolean;
+  /** The port is lent to the flasher; the line reopens it afterwards. */
+  lent: boolean;
   baud: number;
   error: LineError | null;
 }
@@ -30,7 +32,7 @@ interface SerialState {
   patch(id: LineId, p: Partial<LineState>): void;
 }
 
-const initial = (): LineState => ({ connected: false, busy: false, baud: DEFAULT_BAUD, error: null });
+const initial = (): LineState => ({ connected: false, busy: false, lent: false, baud: DEFAULT_BAUD, error: null });
 
 export const useSerial = create<SerialState>()((set) => ({
   lines: { console: initial(), uart: initial() },
@@ -91,6 +93,66 @@ export async function setLineBaud(id: LineId, baud: number): Promise<void> {
     useSerial.getState().patch(id, { error: { key: "error.open", detail: err instanceof Error ? err.message : String(err) } });
   } finally {
     useSerial.getState().patch(id, { busy: false });
+  }
+}
+
+/**
+ * Closes the Console's port and hands it to a flasher, keeping the line busy
+ * so Connect cannot pick another port meanwhile. Null when the Console holds
+ * no port (or is in the middle of something else).
+ */
+export async function borrowConsolePort(): Promise<WebSerialPort | null> {
+  const st = useSerial.getState();
+  if (!st.lines.console.connected || st.lines.console.busy) return null;
+  st.patch("console", { busy: true, lent: true, error: null });
+  try {
+    const port = await lines.console.release();
+    if (!port) useSerial.getState().patch("console", { busy: false, lent: false });
+    return port;
+  } catch (err) {
+    useSerial.getState().patch("console", { busy: false, lent: false });
+    throw err;
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Reopens the Console on a port a flasher borrowed, so the app's start shows.
+ * The board resets after flashing; if its USB device came back as a new port,
+ * the granted port with the same USB IDs is opened instead.
+ */
+export async function returnConsolePort(port: WebSerialPort): Promise<void> {
+  const baud = useSerial.getState().lines.console.baud;
+  let last: unknown = null;
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0) await sleep(400);
+      try {
+        await lines.console.adopt(port, baud);
+        return;
+      } catch (err) {
+        last = err;
+      }
+      try {
+        const { usbVendorId, usbProductId } = port.getInfo();
+        const again = (await webSerial().getPorts()).find((p) => {
+          const info = p.getInfo();
+          return p !== port && info.usbVendorId === usbVendorId && info.usbProductId === usbProductId;
+        });
+        if (again) {
+          await lines.console.adopt(again, baud);
+          return;
+        }
+      } catch (err) {
+        last = err;
+      }
+    }
+    useSerial.getState().patch("console", {
+      error: { key: "error.reopen", detail: last instanceof Error ? last.message : String(last) },
+    });
+  } finally {
+    useSerial.getState().patch("console", { busy: false, lent: false });
   }
 }
 
