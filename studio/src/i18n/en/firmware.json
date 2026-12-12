@@ -1,10 +1,10 @@
 {
-  "simulatedNote": "Below: no firmware release has been published yet. These versions are made up, and install and flash only walk through the steps; nothing is downloaded or sent to a board.",
   "buildTitle": "{{version}} ({{variant}})",
   "buildId": "Build ID {{id}}",
   "onBoard": {
     "title": "On the board",
-    "unknown": "Unknown. Studio has not read or flashed this board yet.",
+    "unknown": "Unknown. Studio does not read the board's firmware; it only knows a build it flashed in this session.",
+    "flashed": "Flashed from Studio in this session. Studio does not read the board, so this is forgotten on reload.",
     "forget": "Forget"
   },
   "pin": {
@@ -15,21 +15,15 @@
     "mismatch": "Differs",
     "unknown": "Board unknown",
     "mismatchHint": "The board runs another build. Flash the pinned one to match.",
-    "notInCatalog": "The simulated catalog has no such build for this board."
-  },
-  "installed": {
-    "title": "Installed",
-    "none": "Nothing installed for this board."
+    "notPublished": "No published release has this build for {{board}}."
   },
   "catalog": {
-    "title": "Catalog",
-    "note": "Simulated entries, not real releases.",
-    "installed": "Installed",
+    "title": "Releases",
+    "version": "Release version",
+    "newest": "newest",
+    "none": "No firmware release is published here yet (looked for {{base}}index.json). Flash a firmware file instead.",
+    "noBuilds": "Release {{version}} has no build for {{board}}.",
     "downloading": "Downloading {{percent}}%"
-  },
-  "flash": {
-    "flashing": "Flashing {{name}}",
-    "failed": "Flash failed: {{message}}"
   },
   "stage": {
     "pack": "Pack",
@@ -42,23 +36,22 @@
   },
   "action": {
     "install": "Install",
-    "installPin": "Install pinned build",
     "flash": "Flash",
-    "flashPin": "Flash pinned build",
     "remove": "Remove",
-    "dismiss": "Dismiss"
+    "retry": "Retry"
   },
   "status": {
     "unknown": "Firmware unknown",
     "onBoard": "Firmware {{version}} ({{variant}})",
     "flashing": "Flashing firmware: {{stage}}",
     "failed": "Firmware flash failed",
-    "tooltip": "Show the firmware view"
+    "tooltip": "Show the firmware view",
+    "flashedTooltip": "{{id}}, flashed from Studio in this session"
   },
   "command": {
-    "install": "Install Firmware for the Board (Simulated)",
-    "flash": "Flash Firmware to the Board (Simulated)",
-    "forget": "Forget the Firmware on the Board (Simulated)"
+    "install": "Install Firmware for the Board",
+    "flash": "Flash Firmware to the Board",
+    "forget": "Forget the Firmware Studio Flashed to the Board"
   },
   "file": {
     "title": "Flash a Firmware File",
@@ -118,6 +111,23 @@
       "overlapsKept": "{{file}} covers the sectors from 0x9000 to 0x10000, which a firmware write leaves alone.",
       "notSector": "{{file}} starts at {{offset}}, not on a 4 KiB sector.",
       "noSlot": "The board has no app slot to keep clear of."
+    }
+  },
+  "release": {
+    "loading": "Loading releases…",
+    "checking": "Checking the downloaded files…",
+    "size": "{{size}} KiB ELF",
+    "espSize": "{{size}} KiB in {{files}} files",
+    "drivers": "display drivers: {{drivers}}",
+    "idMismatch": "The image carries the build ID {{embedded}}, but the release lists it as {{id}}.",
+    "error": {
+      "unreachable": "Could not load {{url}}: {{detail}}",
+      "badIndex": "{{url}} is not a release index.",
+      "badManifest": "The release manifest cannot be read: {{detail}}",
+      "newerManifest": "The release manifest is format {{format}}, newer than this Studio reads (up to {{max}}).",
+      "download": "Could not download {{file}}: {{detail}}",
+      "mismatch": "{{file}} is not the file the release manifest lists (its size or SHA-256 differs). Install it again.",
+      "other": "{{detail}}"
     }
   }
 }

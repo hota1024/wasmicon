@@ -2511,7 +2511,7 @@ and the USB console and UART terminals over Web Serial. Chromium-based browsers 
 (Web Serial, WebUSB, File System Access). The build, the deploy check and the slot
 images are real (the CLI's own code, built for wasm32 as tools/studio-pack); app
 flashing and the serial terminals are implemented but not yet run on a board; the
-firmware catalog is simulated.
+firmware releases are read from the deployment, but none is published yet.
 
 ### Open questions (owner decisions; the text cites them as §10-1 ... §10-5)
 
@@ -2530,7 +2530,12 @@ firmware catalog is simulated.
 - [ ] **§10-4 Board diagrams.** The pin diagram is a GPIO grid from the profiles. A
       drawing of each board's headers needs a verified source per board (datasheet,
       vendor pinout). **Recommended:** add them one board at a time with the source cited
-- [ ] **§10-5 Hosting.** Where Studio is served from. **Recommended:** decide with §10-2
+- [ ] **§10-5 Hosting.** Where Studio is served from. The owner plans Cloudflare Workers
+      static assets (2026-12-12): the firmware releases go next to Studio under
+      `firmware/` (each file is far below the 25 MiB asset limit), and `_headers` can
+      make the page cross-origin isolated later. Configured (`studio/wrangler.jsonc`,
+      `.github/workflows/studio.yml`); needs the Cloudflare account, the secrets
+      `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and a first deploy
 
 ### Implementation
 
@@ -2576,7 +2581,19 @@ firmware catalog is simulated.
       against a fake esptool-js only. `fw build` (local builds) makes no flash set yet
 - [ ] (5d) ESP32 firmware from Studio on hardware: the three files written, the board
       boots, and the app, config and assets slots and 0x9000..0x10000 survive
-- [ ] (5) Real firmware manager: the release manifest and images (§8), the build ID read
-      from the board
+- [x] (5e) Firmware releases in Studio: the deployment serves `firmware/index.json` and
+      each release's `manifest.toml` and files (laid out by `studio/scripts/firmware-site.mjs`,
+      which checks every file against its manifest). Install downloads one build into
+      the browser's Cache Storage, checks size and SHA-256, then the checks of (5a) or
+      (5c); Flash writes it. Checked in headless Chrome against a local `fw release-build`
+      of the rp2350, esp32c5 and esp32s3 (every build prepared with no problem; Flash
+      reached the PICOBOOT connect step); not run on a board
+- [ ] (5f) Publish: the first release tag, and the first run of the `studio` workflow,
+      which downloads the releases (`gh release download`), runs `firmware-site.mjs` and
+      deploys Studio with `wrangler deploy` (§10-5). Checked locally: the build under
+      `wrangler dev` serves the headers, a missing file as 404, and a local release that
+      Studio lists; the workflow itself has not run
+- [ ] (5) The build ID read from the board (`fw current`), so "On the board" is not only
+      what Studio flashed in this session
 - [ ] (6) Simulator: the host port built for wasm32, running the app with the mock HAL
 - [ ] (7) A Japanese locale (after §10-3)

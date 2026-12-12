@@ -58,6 +58,8 @@ export interface FlashState {
   cancellable: boolean;
   /** Set when the RP2350 flasher needs a click to show the browser's device chooser. */
   gesture: GestureKind | null;
+  /** The firmware this flash writes (its name as `flashFirmware` got it); null for an app. Kept across a retry. */
+  firmware: string | null;
   finishedAt: number | null;
 }
 
@@ -74,6 +76,7 @@ const idle: FlashState = {
   simulated: false,
   cancellable: true,
   gesture: null,
+  firmware: null,
   finishedAt: null,
 };
 
@@ -163,7 +166,7 @@ export function flashFirmware(
   const profile = profileByName(board);
   const choice = flasherKind(profile, "device", { webSerial: hasWebSerial(), webUsb: hasWebUsb() });
   const size = regions.reduce((n, r) => n + r.bytes.length, 0);
-  set({ ...idle, board, simulated: false, size, summary: [i18n.t("device:firmware.summary", { name, board: boardLabel(board) })] });
+  set({ ...idle, board, simulated: false, size, firmware: name, summary: [i18n.t("device:firmware.summary", { name, board: boardLabel(board) })] });
   if ("error" in choice) {
     fail(i18n.t(`device:error.${choice.error}`, { board: boardLabel(board) }));
     return Promise.resolve();

@@ -1,6 +1,6 @@
 // Flashing firmware files the user picks to the selected board, after reading their build ID and checking them against the board.
 //
-// This is real, unlike the catalog below it. An RP2350 takes one ELF or UF2
+// For a firmware that is not in a published release. An RP2350 takes one ELF or UF2
 // image over PICOBOOT (core/firmware/image). An ESP32 board takes a release's
 // flash set: its manifest.toml with the bootloader, partition table and app
 // image files it lists, written with esptool-js (core/firmware/esp-set).

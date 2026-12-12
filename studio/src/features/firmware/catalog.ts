@@ -1,62 +1,46 @@
-// The simulated firmware catalog and the comparison of a project's pin with the firmware on the board.
-//
-// No firmware release has been published yet (docs/firmware-manager.md), so
-// every entry here is made up for exercising the UI and is always shown with
-// the simulated marker. The build name follows the written form of
-// docs/firmware-manager.md §4; the 12-hex build ID is a hash of that name, so
-// an entry keeps the same ID across reloads.
+// Picking builds from the published releases: the project's pin, the default build, and how the board's firmware relates to the pin.
 
+import type { Release, ReleaseBuild } from "../../core/firmware/release";
 import type { FirmwarePin } from "../project/manifest";
 
-export const VARIANTS = ["notrace", "trace"] as const;
-export type Variant = (typeof VARIANTS)[number];
-
-/** Simulated release versions, newest first. */
-export const SIMULATED_VERSIONS = ["0.1.0"] as const;
-
-export interface FirmwareBuild {
+/** A build by name only, as kept for what was installed or flashed. */
+export interface BuildRef {
+  /** `<version>/<profile>/<variant>`. */
+  id: string;
   version: string;
   profile: string;
   variant: string;
-  /** `<version>/<profile>/<variant>` (docs/firmware-manager.md §4). */
-  name: string;
-  /** 12 hex digits, derived from the name. */
-  id: string;
 }
 
-/** 64-bit FNV-1a of the text, as 12 hex digits. Deterministic, not cryptographic. */
-export function fakeBuildId(text: string): string {
-  let h = 0xcbf29ce484222325n;
-  for (const b of new TextEncoder().encode(text)) {
-    h ^= BigInt(b);
-    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
-  }
-  return h.toString(16).padStart(16, "0").slice(0, 12);
-}
-
-export function makeBuild(version: string, profile: string, variant: string): FirmwareBuild {
-  const name = `${version}/${profile}/${variant}`;
-  return { version, profile, variant, name, id: fakeBuildId(name) };
-}
-
-/** Every simulated build of one board profile. */
-export function catalogFor(profile: string): FirmwareBuild[] {
-  return SIMULATED_VERSIONS.flatMap((v) => VARIANTS.map((variant) => makeBuild(v, profile, variant)));
-}
+export const refOf = (b: ReleaseBuild): BuildRef => ({ id: b.id, version: b.version, profile: b.profile, variant: b.variant });
 
 export type PinState = "none" | "unknown" | "match" | "mismatch";
 
 /**
- * How the board's firmware relates to the project's pin. An unknown board is
- * never a mismatch: nothing has been read (docs/firmware-manager.md §6).
+ * How the build Studio last flashed to the board relates to the project's
+ * pin. Without such a build it is unknown, never a mismatch: Studio does not
+ * read the board (docs/firmware-manager.md §6).
  */
-export function comparePin(pin: FirmwarePin | null, onBoard: FirmwareBuild | null): PinState {
+export function comparePin(pin: FirmwarePin | null, onBoard: BuildRef | null): PinState {
   if (!pin) return "none";
   if (!onBoard) return "unknown";
   return pin.version === onBoard.version && pin.variant === onBoard.variant ? "match" : "mismatch";
 }
 
-/** The catalog build a pin names on a profile, if the catalog has it. */
-export function buildForPin(pin: FirmwarePin, profile: string): FirmwareBuild | undefined {
-  return catalogFor(profile).find((b) => b.version === pin.version && b.variant === pin.variant);
+/** The builds of one board in a release, in the manifest's order. */
+export function buildsFor(release: Release, profile: string): ReleaseBuild[] {
+  return release.builds.filter((b) => b.profile === profile);
+}
+
+/** The build a pin names on a board, if its release has one. */
+export function buildForPin(release: Release, pin: FirmwarePin, profile: string): ReleaseBuild | undefined {
+  return pin.version === release.version ? buildsFor(release, profile).find((b) => b.variant === pin.variant) : undefined;
+}
+
+/**
+ * The variant `wasmicon fw install` takes when none is named: `notrace`, or
+ * `notrace+jit` for an app with `[runtime] jit` (docs/decisions.md A-20).
+ */
+export function defaultVariant(jit: boolean): string {
+  return jit ? "notrace+jit" : "notrace";
 }

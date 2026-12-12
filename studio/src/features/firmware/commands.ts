@@ -1,28 +1,36 @@
-// The `firmware.*` commands, all simulated: install and flash the project's pin or the default build, forget the board's firmware.
+// The `firmware.*` commands: download and flash the project's pinned build (or the default one) from the published releases, forget the board's firmware.
 
 import type { Command } from "../../core/commands";
 import { useProject } from "../../state/project";
 import { useWorkbench } from "../../state/workbench";
-import { type FirmwarePin, readFirmwarePin } from "../project/manifest";
-import { type FirmwareBuild, SIMULATED_VERSIONS, buildForPin, makeBuild } from "./catalog";
+import { readFirmwarePin, readRuntimeJit } from "../project/manifest";
+import { type BuildRef, buildForPin, buildsFor, defaultVariant, refOf } from "./catalog";
 import { useFirmware } from "./store";
 
 const board = () => useWorkbench.getState().board;
 const fw = () => useFirmware.getState();
 
-async function currentPin(): Promise<FirmwarePin | null> {
+async function manifestText(): Promise<string | null> {
   const p = useProject.getState();
   if (!p.fs) return null;
-  const text = p.buffers["wasmicon.toml"]?.text ?? (await p.fs.readText("wasmicon.toml").catch(() => null));
-  return text === null ? null : readFirmwarePin(text);
+  return p.buffers["wasmicon.toml"]?.text ?? (await p.fs.readText("wasmicon.toml").catch(() => null));
 }
 
-/** The pin's build when the project pins one, else the newest release in the default variant (docs/decisions.md A-20). */
-async function targetBuild(): Promise<FirmwareBuild | undefined> {
-  const pin = await currentPin();
-  if (pin) return buildForPin(pin, board());
-  const newest = SIMULATED_VERSIONS[0];
-  return makeBuild(newest, board(), "notrace");
+/**
+ * The project's pinned build, else the newest release's build in the variant
+ * `wasmicon fw install` would take. Undefined when no release has it.
+ */
+async function targetBuild(): Promise<BuildRef | undefined> {
+  const text = await manifestText();
+  const pin = text === null ? null : readFirmwarePin(text);
+  const version = pin?.version ?? (await fw().loadIndex())[0];
+  if (!version) return undefined;
+  const release = await fw().loadRelease(version);
+  if (!release) return undefined;
+  const build = pin
+    ? buildForPin(release, pin, board())
+    : buildsFor(release, board()).find((b) => b.variant === defaultVariant(text !== null && readRuntimeJit(text)));
+  return build ? refOf(build) : undefined;
 }
 
 function showView(): void {
@@ -38,7 +46,7 @@ export function commands(): Command[] {
       run: async () => {
         showView();
         const b = await targetBuild();
-        if (b) await fw().install(b);
+        if (b && !fw().isInstalled(b.id)) await fw().install(b);
       },
     },
     {
@@ -49,8 +57,13 @@ export function commands(): Command[] {
         showView();
         const b = await targetBuild();
         if (!b) return;
-        if (!fw().isInstalled(b.id)) await fw().install(b);
-        await fw().flash(b);
+        const ready = fw().prepared[b.id];
+        // Flashing needs the click (or key press) that ran the command, so a
+        // build that still has to be downloaded is only installed here; the
+        // view's Flash button then starts it.
+        if (ready?.status === "ready") fw().flash(b);
+        else if (!fw().isInstalled(b.id)) await fw().install(b);
+        else await fw().prepare(b);
       },
     },
     {

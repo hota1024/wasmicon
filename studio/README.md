@@ -30,10 +30,46 @@ npm run dev        # http://localhost:5173
 | USB console and UART terminals | Implemented over Web Serial; not yet run against a board (docs/TODO.md §10) |
 | Visual `wasmicon.toml` editor and pin diagram | Real. The wiring checks are advisory; `wasmicon check` is authoritative |
 | Flashing an app | Implemented, not yet run on a board: esptool-js over Web Serial (ESP32 boards) and PICOBOOT over WebUSB (RP2350). What is written comes from the CLI's own `deploy` code built for wasm32 (tools/studio-pack). A simulated flash stays available without a board |
-| Flashing firmware | RP2350: a firmware file you pick (ELF or UF2) over PICOBOOT, after its build ID and its end below the app slot are checked. ESP32 boards: a release's flash set (its `manifest.toml` with the bootloader, partition table and app image of one build, docs/TODO.md §8-8) with esptool-js, after the files, the build ID, the chip and its flash size are checked. Both implemented, not yet run on a board. The release catalog is simulated (no release is published) |
+| Flashing firmware | RP2350: a firmware file you pick (ELF or UF2) over PICOBOOT, after its build ID and its end below the app slot are checked. ESP32 boards: a release's flash set (its `manifest.toml` with the bootloader, partition table and app image of one build, docs/TODO.md §8-8) with esptool-js, after the files, the build ID, the chip and its flash size are checked. Both implemented, not yet run on a board |
 | Layout | Every editor and tool tab (Console, UART, Build, Problems) can be dragged to split the screen; the arrangement is saved per project |
 | `.wasm` files | Shown as WAT (wabt, in a worker) |
-| Firmware catalog | Simulated. No release is published yet |
+| Firmware releases | Real: the releases the deployment serves under `firmware/` (below). Install downloads one build's files into the browser's Cache Storage and checks them against the release's `manifest.toml` (size, SHA-256), then the same checks as a picked file. Flash writes them as above. No release is published yet, so a deployment shows none. Studio does not read the board's firmware: "On the board" is the build it flashed in this session |
+
+## Firmware releases
+
+Studio reads the firmware releases from its own origin, so the browser needs no
+CORS access to GitHub: `firmware/index.json` (`{"versions": [...]}`, newest first) and
+`firmware/<version>/` with the release's `manifest.toml` and every file it lists
+(`VITE_FIRMWARE_BASE` moves the directory). `scripts/firmware-site.mjs` lays them out
+from release directories, checking every file against its manifest:
+
+```sh
+gh release download v0.3.1 -R hota1024/wasmicon -D /tmp/v0.3.1    # or fw release-build + fw manifest
+node scripts/firmware-site.mjs --out public/firmware /tmp/v0.3.1
+```
+
+`npm run dev` and `vite build` serve and copy `public/firmware/` (git ignores it).
+
+## Deploy
+
+Studio is served by Cloudflare Workers as static assets only (`wrangler.jsonc`: no Worker
+code, a missing file is a plain 404). `public/_headers` sets the caching: the hashed
+files under `assets/` are immutable, `firmware/index.json` is revalidated.
+
+The `studio` workflow (`.github/workflows/studio.yml`) deploys on a push to `main` that
+touches Studio, after each firmware release, and by hand. It downloads every published
+release, lays them out with `firmware-site.mjs`, builds and runs `wrangler deploy`. It
+needs the repository secrets `CLOUDFLARE_API_TOKEN` (an API token with "Edit Cloudflare
+Workers") and `CLOUDFLARE_ACCOUNT_ID`; without them it builds and does not deploy.
+
+By hand, from `studio/` (`wrangler login` first; leave `public/firmware/` empty unless it
+holds published releases, since the build copies it):
+
+```sh
+npm run build
+npx wrangler dev        # the built site, as Workers serves it
+npx wrangler deploy
+```
 
 ## Layout
 
