@@ -169,6 +169,7 @@ fn entry(version: &str, p: &profile::Profile, v: Variant) -> manifest::Entry {
         sha256: "00".repeat(32),
         size: 1234,
         git: "v0.3.1-0-gba2ce81".to_string(),
+        flash: Vec::new(),
     }
 }
 
@@ -238,6 +239,7 @@ fn fake_release(name: &str, version: &str, builds: &[(&profile::Profile, Variant
             size: body.len() as u64,
             file: file.clone(),
             git: "test".to_string(),
+            flash: Vec::new(),
         };
         std::fs::write(
             dir.join(format!("{file}.toml")),

@@ -1,12 +1,14 @@
-// The GPIO grid of the selected board: one cell per GPIO, colored by what uses it, with role assignment.
+// The pins of one board, colored by what uses them, with role assignment: a picture of the board's headers, or a grid of GPIO numbers.
 //
-// It is a grid of GPIO numbers on purpose. Physical header layouts would have
-// to come from a verified source, and the repository has none, so every board
-// gets the same grid.
+// The picture is drawn only from a layout in the generated board data
+// (tools/studio-data/layouts), each taken from the board maker's pinout. A
+// board without one gets the grid, and GPIOs that reach no header (on-board
+// parts, the flash) are listed as a grid under the picture.
 
 import { Popover } from "@base-ui/react/popover";
-import { type DragEvent, useState } from "react";
+import { type DragEvent, type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { BoardLayout, LayoutHeader, LayoutPin } from "../../core/boards";
 import { Button, inputClass } from "../../ui/primitives";
 import type { Analysis, PinCell, PinState, PinUse } from "./model";
 import { validRoleName } from "./model";
@@ -20,65 +22,200 @@ const STATES: PinState[] = ["free", "reserved", "bus", "assigned", "conflict"];
 
 type Apply = (edit: (text: string) => string) => boolean;
 
+/** What every pin control shares: the open popup, the drop target and the assignment. */
+interface PinUi {
+  analysis: Analysis;
+  apply: Apply;
+  open: number | null;
+  setOpen: (gpio: number | null) => void;
+  dropOn: number | null;
+  setDropOn: (f: (d: number | null) => number | null) => void;
+  assign: (role: string, gpio: number, replace?: string) => void;
+}
+
 export function PinDiagram({ analysis, apply }: { analysis: Analysis; apply: Apply }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState<number | null>(null);
-  const [dropOn, setDropOn] = useState<number | null>(null);
-  const { wiring } = analysis;
-  const label = usePinUseLabel();
-
-  const assign = (role: string, gpio: number, replace?: string) =>
-    apply((text) => assignRole(text, wiring, analysis.roles, role, gpio, replace)) && setOpen(null);
-
-  const onDrop = (e: DragEvent, cell: PinCell) => {
-    e.preventDefault();
-    setDropOn(null);
-    const role = e.dataTransfer.getData(ROLE_DRAG_TYPE);
-    const here = cell.uses.filter((u) => u.kind === "role").map((u) => u.label);
-    if (role && canTakeRole(cell) && !here.includes(role)) assign(role, cell.gpio, here.length === 1 ? here[0] : undefined);
+  const [dropOn, setDropOnState] = useState<number | null>(null);
+  const layout = analysis.profile.layout;
+  const [view, setView] = useState<"board" | "grid">(layout ? "board" : "grid");
+  const ui: PinUi = {
+    analysis,
+    apply,
+    open,
+    setOpen,
+    dropOn,
+    setDropOn: (f) => setDropOnState(f),
+    assign: (role, gpio, replace) => apply((text) => assignRole(text, analysis.wiring, analysis.roles, role, gpio, replace)) && setOpen(null),
   };
+
+  const onHeaders = new Set(layout?.headers.flatMap((h) => h.pins.map((p) => p.gpio)).filter((g): g is number => g !== null));
+  const elsewhere = analysis.pins.filter((c) => !onHeaders.has(c.gpio));
 
   return (
     <div className={s.popupGroup}>
-      <div className={s.legend} aria-label={t("manifest:pin.legend")}>
-        {STATES.map((st) => (
-          <span key={st} className={s.legendItem}>
-            <span className={s.swatch} data-state={st} />
-            {t(`manifest:pin.${st}`)}
-          </span>
-        ))}
+      <div className={s.diagramBar}>
+        <div className={s.legend} aria-label={t("manifest:pin.legend")}>
+          {STATES.map((st) => (
+            <span key={st} className={s.legendItem}>
+              <span className={s.swatch} data-state={st} />
+              {t(`manifest:pin.${st}`)}
+            </span>
+          ))}
+        </div>
+        {layout && (
+          <Button variant="ghost" onClick={() => setView((v) => (v === "board" ? "grid" : "board"))}>
+            {t(view === "board" ? "manifest:pin.showGrid" : "manifest:pin.showBoard")}
+          </Button>
+        )}
       </div>
-      <div className={s.grid}>
-        {analysis.pins.map((cell) => (
-          <Popover.Root key={cell.gpio} open={open === cell.gpio} onOpenChange={(o) => setOpen(o ? cell.gpio : null)}>
-            <Popover.Trigger
-              className={s.pin}
-              data-state={cell.state}
-              data-drop={dropOn === cell.gpio}
-              aria-label={t("manifest:pin.label", { gpio: cell.gpio, state: t(`manifest:pin.${cell.state}`) })}
-              onDragOver={(e) => {
-                if (!canTakeRole(cell) || !e.dataTransfer.types.includes(ROLE_DRAG_TYPE)) return;
-                e.preventDefault();
-                setDropOn(cell.gpio);
-              }}
-              onDragLeave={() => setDropOn((d) => (d === cell.gpio ? null : d))}
-              onDrop={(e) => onDrop(e, cell)}
-            >
-              <span className={s.pinNumber}>{cell.gpio}</span>
-              <span className={s.pinLabel}>{cell.uses.map(label).join(", ")}</span>
-            </Popover.Trigger>
-            <Popover.Portal>
-              <Popover.Positioner sideOffset={6}>
-                <Popover.Popup className={s.popup}>
-                  <PinPopup cell={cell} analysis={analysis} apply={apply} assign={assign} close={() => setOpen(null)} />
-                </Popover.Popup>
-              </Popover.Positioner>
-            </Popover.Portal>
-          </Popover.Root>
-        ))}
-      </div>
+      {layout && view === "board" ? (
+        <>
+          <BoardPicture layout={layout} ui={ui} />
+          {elsewhere.length > 0 && (
+            <>
+              <span className={s.hint}>{t("manifest:pin.elsewhere")}</span>
+              <div className={s.grid}>
+                {elsewhere.map((cell) => (
+                  <PinControl key={cell.gpio} cell={cell} ui={ui} className={s.pin}>
+                    <GridFace cell={cell} />
+                  </PinControl>
+                ))}
+              </div>
+            </>
+          )}
+          <span className={s.hint}>{t("manifest:pin.source", { title: layout.title, sources: layout.sources.join(", ") })}</span>
+        </>
+      ) : (
+        <div className={s.grid}>
+          {analysis.pins.map((cell) => (
+            <PinControl key={cell.gpio} cell={cell} ui={ui} className={s.pin}>
+              <GridFace cell={cell} />
+            </PinControl>
+          ))}
+        </div>
+      )}
       <span className={s.hint}>{t("manifest:pin.dropHint")}</span>
     </div>
+  );
+}
+
+function GridFace({ cell }: { cell: PinCell }) {
+  const label = usePinUseLabel();
+  return (
+    <>
+      <span className={s.pinNumber}>{cell.gpio}</span>
+      <span className={s.pinLabel}>{cell.uses.map(label).join(", ")}</span>
+    </>
+  );
+}
+
+/**
+ * The board's outline with its headers along the edges. Each header pin is
+ * a pad with the board's printed label beside it; GPIO pads open the same
+ * popup as the grid's cells.
+ */
+function BoardPicture({ layout, ui }: { layout: BoardLayout; ui: PinUi }) {
+  const { t } = useTranslation();
+  const on = (edge: LayoutHeader["edge"]) => layout.headers.filter((h) => h.edge === edge);
+  return (
+    <div className={s.board} role="group" aria-label={t("manifest:pin.picture", { title: layout.title })}>
+      <div className={s.boardLeft}>
+        {on("left").map((h) => (
+          <Header key={h.name} header={h} ui={ui} />
+        ))}
+      </div>
+      <div className={s.boardOutline}>
+        {layout.top && <span className={s.boardEdge}>{layout.top}</span>}
+        <span className={s.boardName}>
+          {layout.title}
+          <span className={s.boardView}>{layout.view}</span>
+        </span>
+        {layout.bottom && <span className={s.boardEdge}>{layout.bottom}</span>}
+      </div>
+      <div className={s.boardRight}>
+        {on("right").map((h) => (
+          <Header key={h.name} header={h} ui={ui} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Header({ header, ui }: { header: LayoutHeader; ui: PinUi }) {
+  return (
+    <div className={s.header} data-edge={header.edge} aria-label={header.name}>
+      {header.pins.map((pin) => (
+        <HeaderPin key={pin.number} pin={pin} edge={header.edge} ui={ui} />
+      ))}
+    </div>
+  );
+}
+
+function HeaderPin({ pin, edge, ui }: { pin: LayoutPin; edge: LayoutHeader["edge"]; ui: PinUi }) {
+  const { t } = useTranslation();
+  const label = usePinUseLabel();
+  const cell = pin.gpio === null ? undefined : ui.analysis.pins[pin.gpio];
+  const uses = cell ? cell.uses.map(label).join(", ") : "";
+  const face = (
+    <>
+      <span className={s.pad} data-kind={pin.kind} data-state={cell?.state} />
+      <span className={s.padText}>
+        <span className={s.padLabel}>{pin.label}</span>
+        {uses && <span className={s.padUse}>{uses}</span>}
+      </span>
+    </>
+  );
+  if (!cell) {
+    return (
+      <span className={s.headerPin} data-edge={edge} title={t("manifest:pin.padTitle", { number: pin.number, label: pin.label })}>
+        {face}
+      </span>
+    );
+  }
+  return (
+    <PinControl cell={cell} ui={ui} className={s.headerPin} edge={edge}>
+      {face}
+    </PinControl>
+  );
+}
+
+/** A pin that opens the popup on click and takes a dragged role. */
+function PinControl({ cell, ui, className, edge, children }: { cell: PinCell; ui: PinUi; className: string | undefined; edge?: string; children: ReactNode }) {
+  const { t } = useTranslation();
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    ui.setDropOn(() => null);
+    const role = e.dataTransfer.getData(ROLE_DRAG_TYPE);
+    const here = cell.uses.filter((u) => u.kind === "role").map((u) => u.label);
+    if (role && canTakeRole(cell) && !here.includes(role)) ui.assign(role, cell.gpio, here.length === 1 ? here[0] : undefined);
+  };
+  return (
+    <Popover.Root open={ui.open === cell.gpio} onOpenChange={(o) => ui.setOpen(o ? cell.gpio : null)}>
+      <Popover.Trigger
+        className={className}
+        data-state={cell.state}
+        data-drop={ui.dropOn === cell.gpio}
+        data-edge={edge}
+        aria-label={t("manifest:pin.label", { gpio: cell.gpio, state: t(`manifest:pin.${cell.state}`) })}
+        onDragOver={(e) => {
+          if (!canTakeRole(cell) || !e.dataTransfer.types.includes(ROLE_DRAG_TYPE)) return;
+          e.preventDefault();
+          ui.setDropOn(() => cell.gpio);
+        }}
+        onDragLeave={() => ui.setDropOn((d) => (d === cell.gpio ? null : d))}
+        onDrop={onDrop}
+      >
+        {children}
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner sideOffset={6}>
+          <Popover.Popup className={s.popup}>
+            <PinPopup cell={cell} analysis={ui.analysis} apply={ui.apply} assign={ui.assign} close={() => ui.setOpen(null)} />
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 

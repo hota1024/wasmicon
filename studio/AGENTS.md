@@ -9,6 +9,10 @@ of the root npm workspace. Remaining work and open questions: docs/TODO.md §10.
   which reads `wasmicon_port::profile` and runs `new::create`). Regenerate after a
   profile or `new.rs` change; `cargo run -p studio-data -- --check` and its test fail
   otherwise.
+- The picture of a board in the pin diagram comes from `tools/studio-data/layouts/<wiring>.toml`:
+  the header pin order from the board maker's pinout, with the sources named in the file
+  and every GPIO checked against the profile. A board whose pin order no source settles
+  gets no layout (the GPIO grid), never a guessed one.
 - The AssemblyScript bindings are read from `bindings/assemblyscript/assembly/` with
   Vite `?raw` imports. Never copy them into `studio/`.
 - `assemblyscript` is pinned to the version in the root `package-lock.json`, so the

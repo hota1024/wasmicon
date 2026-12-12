@@ -43,8 +43,17 @@ export interface FlashRequest {
   board: string;
   /** What to write, in order. For an app: the app slot, then the config slot. */
   regions: FlashRegion[];
-  /** Set for a firmware image (`fw flash`); only the simulated flasher takes it today. */
-  firmware?: { version: string; bytes: Uint8Array };
+  /**
+   * Set for a firmware image (`fw flash`). Its regions must end at or below
+   * the app slot. `esp` carries what an ESP flasher checks against the chip
+   * before writing: the flash size the bootloader declares and the chip
+   * revisions the app image accepts (major * 100 + minor).
+   */
+  firmware?: {
+    version: string;
+    bytes: Uint8Array;
+    esp?: { flashSize: number | null; revision: { min: number; max: number } };
+  };
 }
 
 export interface Flasher {

@@ -2286,7 +2286,13 @@ this manager (the owner, 2026-11-30; §4).
       partition table for a new board, and must not pad to the end of flash, or it erases
       the slots (docs/firmware-manager.md §10). Options: the ELF, flashed with
       `espflash flash` (the case docs/verification-report.md §10 checked), or a merged image
-      with `--skip-padding` (not checked). -> **Decided:** the ELF
+      with `--skip-padding` (not checked). -> **Decided:** the ELF. **Extended** (owner,
+      2026-12-12): each ESP build of a release also ships its flash set, the bootloader,
+      the partition table and the app image cut from one `espflash save-image --merge
+      --skip-padding` run, listed with their offsets in manifest.toml (format 2,
+      `fw::espset`), so Wasmicon Studio can write them with esptool-js. The ELF stays what
+      `fw install`, `fw flash` and `monitor` use. The sectors 0x9000..0x10000 are never
+      written. Adopted defaults while §8-15 ... §8-17 are open
 - [x] **§8-9 Backends as Cargo features** (`backend-ili9341`, `backend-tab5`, default on).
       `fw build` passes `--no-default-features` plus the variant and the chosen backends;
       `psram` stays a board profile and the diagnostic features stay out of `fw`
@@ -2316,6 +2322,17 @@ this manager (the owner, 2026-11-30; §4).
       then need `--elf`. -> **Decided** (owner, 2026-12-07): `<package version>+dev`; the
       RTT capture of a hand build asks for `--elf` and names the file the port's build
       leaves
+- [ ] **§8-15 Flash size of an ESP flash set.** The set is made for the profile's flash
+      (where its assets slot ends: 8 MB for the ESP32-S3 boards, 16 MB for the C5 and P4),
+      an adopted default; `espflash flash` of the ELF writes the size it detects instead,
+      so the bootloader header and the partition table differ on a larger chip. Studio
+      refuses a chip with less flash than the set declares. Option: detect the size when
+      flashing and patch the bootloader header (its hash too) and the partition table
+- [ ] **§8-16 Flash of the ESP32-S3-Touch-LCD-2.** Its schematic says 16 MB, not measured;
+      its profile and its flash set use the Freenove board's 8 MB
+- [ ] **§8-17 ESP32-P4 v3.0 silicon.** The port is linked for silicon before v3.0
+      (ports/esp32p4/pre-v3.x); the image accepts v1.0 to v1.99 and Studio refuses another
+      revision before writing. Supporting v3 needs a second build
 - [x] **§8-14 Which backends does `fw build` take?** -> **Decided** (owner, 2026-12-07):
       every backend of the board by default; `--backends <list>` by hand, and
       `--backends auto` from the project (the interfaces the app's Wasm imports and the
@@ -2537,14 +2554,28 @@ firmware catalog is simulated.
       `host` feature for wasm32, and tools/studio-pack exposes `deploy::decide`
 - [ ] (4a) Use the wasm32 check for the visual editor's findings in place of the
       advisory TypeScript checks
+- [x] (4b) The visual editor lists one card per board (pin picture or grid, wiring,
+      buses, display and touch) and adds boards. The picture of a board's headers comes
+      from `tools/studio-data/layouts/` for the Pico 2 W, the Freenove ESP32-S3, the
+      ESP32-S3-Touch-LCD-2 (back view, as Waveshare draws it) and the ESP32-C5 kit, from
+      the makers' pinouts and schematics; not compared with the boards themselves
+- [ ] (4c) A layout for the M5Stack Tab5 (esp32p4): no source says which corner of the
+      M5-Bus is pin 1, or which row of ExtPort1 faces the display; check on the board.
+      RP2040 (Pico WH) has none either
 - [x] (5a) RP2350 firmware from a file: an ELF or UF2 is read into the sectors
       `picotool load` writes (checked against `picotool info` and `picotool uf2
       convert` on the built port), refused unless its binary-info build ID names the
       board and it ends below the app slot, and written over PICOBOOT
 - [ ] (5b) Flash a firmware file from Studio on hardware, and check on the board that
       the app, config and assets slots survive it (docs/firmware-manager.md §10)
-- [ ] (5c) ESP32 firmware from Studio: needs flashable binaries with offsets (bootloader,
-      partition table, app), which espflash builds from the ELF today
+- [x] (5c) ESP32 firmware from Studio: `fw release-build` writes each ESP build's flash
+      set (§8-8) and Studio writes it with esptool-js after checking the files against
+      manifest.toml (size, SHA-256), the build ID in the app image, the chip, the flash
+      size and (P4) the silicon revision. The cut was checked against espflash's own app
+      image, and Studio read a manifest the CLI wrote for a real ESP32-S3 build; tested
+      against a fake esptool-js only. `fw build` (local builds) makes no flash set yet
+- [ ] (5d) ESP32 firmware from Studio on hardware: the three files written, the board
+      boots, and the app, config and assets slots and 0x9000..0x10000 survive
 - [ ] (5) Real firmware manager: the release manifest and images (§8), the build ID read
       from the board
 - [ ] (6) Simulator: the host port built for wasm32, running the app with the mock HAL

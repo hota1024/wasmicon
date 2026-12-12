@@ -31,6 +31,7 @@
         "touch": false,
         "uart": false
       },
+      "layout": null,
       "maxMemoryPages": 2,
       "name": "rp2040",
       "pinMux": "fixed",
@@ -87,6 +88,270 @@
         "time": true,
         "touch": false,
         "uart": true
+      },
+      "layout": {
+        "bottom": "Antenna",
+        "headers": [
+          {
+            "edge": "left",
+            "name": "Pins 1 to 20",
+            "pins": [
+              {
+                "gpio": 0,
+                "kind": "gpio",
+                "label": "GP0",
+                "number": 1
+              },
+              {
+                "gpio": 1,
+                "kind": "gpio",
+                "label": "GP1",
+                "number": 2
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "GND",
+                "number": 3
+              },
+              {
+                "gpio": 2,
+                "kind": "gpio",
+                "label": "GP2",
+                "number": 4
+              },
+              {
+                "gpio": 3,
+                "kind": "gpio",
+                "label": "GP3",
+                "number": 5
+              },
+              {
+                "gpio": 4,
+                "kind": "gpio",
+                "label": "GP4",
+                "number": 6
+              },
+              {
+                "gpio": 5,
+                "kind": "gpio",
+                "label": "GP5",
+                "number": 7
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "GND",
+                "number": 8
+              },
+              {
+                "gpio": 6,
+                "kind": "gpio",
+                "label": "GP6",
+                "number": 9
+              },
+              {
+                "gpio": 7,
+                "kind": "gpio",
+                "label": "GP7",
+                "number": 10
+              },
+              {
+                "gpio": 8,
+                "kind": "gpio",
+                "label": "GP8",
+                "number": 11
+              },
+              {
+                "gpio": 9,
+                "kind": "gpio",
+                "label": "GP9",
+                "number": 12
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "GND",
+                "number": 13
+              },
+              {
+                "gpio": 10,
+                "kind": "gpio",
+                "label": "GP10",
+                "number": 14
+              },
+              {
+                "gpio": 11,
+                "kind": "gpio",
+                "label": "GP11",
+                "number": 15
+              },
+              {
+                "gpio": 12,
+                "kind": "gpio",
+                "label": "GP12",
+                "number": 16
+              },
+              {
+                "gpio": 13,
+                "kind": "gpio",
+                "label": "GP13",
+                "number": 17
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "GND",
+                "number": 18
+              },
+              {
+                "gpio": 14,
+                "kind": "gpio",
+                "label": "GP14",
+                "number": 19
+              },
+              {
+                "gpio": 15,
+                "kind": "gpio",
+                "label": "GP15",
+                "number": 20
+              }
+            ]
+          },
+          {
+            "edge": "right",
+            "name": "Pins 40 to 21",
+            "pins": [
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "VBUS",
+                "number": 40
+              },
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "VSYS",
+                "number": 39
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "GND",
+                "number": 38
+              },
+              {
+                "gpio": null,
+                "kind": "other",
+                "label": "3V3_EN",
+                "number": 37
+              },
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "3V3(OUT)",
+                "number": 36
+              },
+              {
+                "gpio": null,
+                "kind": "other",
+                "label": "ADC_VREF",
+                "number": 35
+              },
+              {
+                "gpio": 28,
+                "kind": "gpio",
+                "label": "GP28",
+                "number": 34
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "AGND",
+                "number": 33
+              },
+              {
+                "gpio": 27,
+                "kind": "gpio",
+                "label": "GP27",
+                "number": 32
+              },
+              {
+                "gpio": 26,
+                "kind": "gpio",
+                "label": "GP26",
+                "number": 31
+              },
+              {
+                "gpio": null,
+                "kind": "other",
+                "label": "RUN",
+                "number": 30
+              },
+              {
+                "gpio": 22,
+                "kind": "gpio",
+                "label": "GP22",
+                "number": 29
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "GND",
+                "number": 28
+              },
+              {
+                "gpio": 21,
+                "kind": "gpio",
+                "label": "GP21",
+                "number": 27
+              },
+              {
+                "gpio": 20,
+                "kind": "gpio",
+                "label": "GP20",
+                "number": 26
+              },
+              {
+                "gpio": 19,
+                "kind": "gpio",
+                "label": "GP19",
+                "number": 25
+              },
+              {
+                "gpio": 18,
+                "kind": "gpio",
+                "label": "GP18",
+                "number": 24
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "GND",
+                "number": 23
+              },
+              {
+                "gpio": 17,
+                "kind": "gpio",
+                "label": "GP17",
+                "number": 22
+              },
+              {
+                "gpio": 16,
+                "kind": "gpio",
+                "label": "GP16",
+                "number": 21
+              }
+            ]
+          }
+        ],
+        "sources": [
+          "https://www.raspberrypi.com/documentation/microcontrollers/images/pico2w-pinout.svg",
+          "https://pip.raspberrypi.com/documents/RP-008304-DS"
+        ],
+        "title": "Raspberry Pi Pico 2 W",
+        "top": "USB",
+        "view": "top view"
       },
       "maxMemoryPages": 4,
       "name": "rp2350",
@@ -189,6 +454,269 @@
         "time": true,
         "touch": true,
         "uart": true
+      },
+      "layout": {
+        "bottom": "USB-C (OTG, UART)",
+        "headers": [
+          {
+            "edge": "left",
+            "name": "Left column",
+            "pins": [
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "3V3",
+                "number": 1
+              },
+              {
+                "gpio": null,
+                "kind": "other",
+                "label": "EN",
+                "number": 2
+              },
+              {
+                "gpio": 4,
+                "kind": "gpio",
+                "label": "4",
+                "number": 3
+              },
+              {
+                "gpio": 5,
+                "kind": "gpio",
+                "label": "5",
+                "number": 4
+              },
+              {
+                "gpio": 6,
+                "kind": "gpio",
+                "label": "6",
+                "number": 5
+              },
+              {
+                "gpio": 7,
+                "kind": "gpio",
+                "label": "7",
+                "number": 6
+              },
+              {
+                "gpio": 15,
+                "kind": "gpio",
+                "label": "15",
+                "number": 7
+              },
+              {
+                "gpio": 16,
+                "kind": "gpio",
+                "label": "16",
+                "number": 8
+              },
+              {
+                "gpio": 17,
+                "kind": "gpio",
+                "label": "17",
+                "number": 9
+              },
+              {
+                "gpio": 18,
+                "kind": "gpio",
+                "label": "18",
+                "number": 10
+              },
+              {
+                "gpio": 8,
+                "kind": "gpio",
+                "label": "8",
+                "number": 11
+              },
+              {
+                "gpio": 3,
+                "kind": "gpio",
+                "label": "3",
+                "number": 12
+              },
+              {
+                "gpio": 46,
+                "kind": "gpio",
+                "label": "46",
+                "number": 13
+              },
+              {
+                "gpio": 9,
+                "kind": "gpio",
+                "label": "9",
+                "number": 14
+              },
+              {
+                "gpio": 10,
+                "kind": "gpio",
+                "label": "10",
+                "number": 15
+              },
+              {
+                "gpio": 11,
+                "kind": "gpio",
+                "label": "11",
+                "number": 16
+              },
+              {
+                "gpio": 12,
+                "kind": "gpio",
+                "label": "12",
+                "number": 17
+              },
+              {
+                "gpio": 13,
+                "kind": "gpio",
+                "label": "13",
+                "number": 18
+              },
+              {
+                "gpio": 14,
+                "kind": "gpio",
+                "label": "14",
+                "number": 19
+              },
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "5V",
+                "number": 20
+              }
+            ]
+          },
+          {
+            "edge": "right",
+            "name": "Right column",
+            "pins": [
+              {
+                "gpio": 43,
+                "kind": "gpio",
+                "label": "TX",
+                "number": 1
+              },
+              {
+                "gpio": 44,
+                "kind": "gpio",
+                "label": "RX",
+                "number": 2
+              },
+              {
+                "gpio": 1,
+                "kind": "gpio",
+                "label": "1",
+                "number": 3
+              },
+              {
+                "gpio": 2,
+                "kind": "gpio",
+                "label": "2",
+                "number": 4
+              },
+              {
+                "gpio": 42,
+                "kind": "gpio",
+                "label": "42",
+                "number": 5
+              },
+              {
+                "gpio": 41,
+                "kind": "gpio",
+                "label": "41",
+                "number": 6
+              },
+              {
+                "gpio": 40,
+                "kind": "gpio",
+                "label": "40",
+                "number": 7
+              },
+              {
+                "gpio": 39,
+                "kind": "gpio",
+                "label": "39",
+                "number": 8
+              },
+              {
+                "gpio": 38,
+                "kind": "gpio",
+                "label": "38",
+                "number": 9
+              },
+              {
+                "gpio": 37,
+                "kind": "gpio",
+                "label": "37",
+                "number": 10
+              },
+              {
+                "gpio": 36,
+                "kind": "gpio",
+                "label": "36",
+                "number": 11
+              },
+              {
+                "gpio": 35,
+                "kind": "gpio",
+                "label": "35",
+                "number": 12
+              },
+              {
+                "gpio": 0,
+                "kind": "gpio",
+                "label": "0",
+                "number": 13
+              },
+              {
+                "gpio": 45,
+                "kind": "gpio",
+                "label": "45",
+                "number": 14
+              },
+              {
+                "gpio": 48,
+                "kind": "gpio",
+                "label": "48",
+                "number": 15
+              },
+              {
+                "gpio": 47,
+                "kind": "gpio",
+                "label": "47",
+                "number": 16
+              },
+              {
+                "gpio": 21,
+                "kind": "gpio",
+                "label": "21",
+                "number": 17
+              },
+              {
+                "gpio": 20,
+                "kind": "gpio",
+                "label": "20",
+                "number": 18
+              },
+              {
+                "gpio": 19,
+                "kind": "gpio",
+                "label": "19",
+                "number": 19
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "GND",
+                "number": 20
+              }
+            ]
+          }
+        ],
+        "sources": [
+          "https://github.com/Freenove/Freenove_ESP32_S3_WROOM_Board (ESP32S3_Pinout.png, C/C_Tutorial.pdf)"
+        ],
+        "title": "Freenove ESP32-S3-WROOM",
+        "top": "Antenna",
+        "view": "top view"
       },
       "maxMemoryPages": 4,
       "name": "esp32s3",
@@ -615,6 +1143,269 @@
         "touch": true,
         "uart": true
       },
+      "layout": {
+        "bottom": "USB-C (OTG, UART)",
+        "headers": [
+          {
+            "edge": "left",
+            "name": "Left column",
+            "pins": [
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "3V3",
+                "number": 1
+              },
+              {
+                "gpio": null,
+                "kind": "other",
+                "label": "EN",
+                "number": 2
+              },
+              {
+                "gpio": 4,
+                "kind": "gpio",
+                "label": "4",
+                "number": 3
+              },
+              {
+                "gpio": 5,
+                "kind": "gpio",
+                "label": "5",
+                "number": 4
+              },
+              {
+                "gpio": 6,
+                "kind": "gpio",
+                "label": "6",
+                "number": 5
+              },
+              {
+                "gpio": 7,
+                "kind": "gpio",
+                "label": "7",
+                "number": 6
+              },
+              {
+                "gpio": 15,
+                "kind": "gpio",
+                "label": "15",
+                "number": 7
+              },
+              {
+                "gpio": 16,
+                "kind": "gpio",
+                "label": "16",
+                "number": 8
+              },
+              {
+                "gpio": 17,
+                "kind": "gpio",
+                "label": "17",
+                "number": 9
+              },
+              {
+                "gpio": 18,
+                "kind": "gpio",
+                "label": "18",
+                "number": 10
+              },
+              {
+                "gpio": 8,
+                "kind": "gpio",
+                "label": "8",
+                "number": 11
+              },
+              {
+                "gpio": 3,
+                "kind": "gpio",
+                "label": "3",
+                "number": 12
+              },
+              {
+                "gpio": 46,
+                "kind": "gpio",
+                "label": "46",
+                "number": 13
+              },
+              {
+                "gpio": 9,
+                "kind": "gpio",
+                "label": "9",
+                "number": 14
+              },
+              {
+                "gpio": 10,
+                "kind": "gpio",
+                "label": "10",
+                "number": 15
+              },
+              {
+                "gpio": 11,
+                "kind": "gpio",
+                "label": "11",
+                "number": 16
+              },
+              {
+                "gpio": 12,
+                "kind": "gpio",
+                "label": "12",
+                "number": 17
+              },
+              {
+                "gpio": 13,
+                "kind": "gpio",
+                "label": "13",
+                "number": 18
+              },
+              {
+                "gpio": 14,
+                "kind": "gpio",
+                "label": "14",
+                "number": 19
+              },
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "5V",
+                "number": 20
+              }
+            ]
+          },
+          {
+            "edge": "right",
+            "name": "Right column",
+            "pins": [
+              {
+                "gpio": 43,
+                "kind": "gpio",
+                "label": "TX",
+                "number": 1
+              },
+              {
+                "gpio": 44,
+                "kind": "gpio",
+                "label": "RX",
+                "number": 2
+              },
+              {
+                "gpio": 1,
+                "kind": "gpio",
+                "label": "1",
+                "number": 3
+              },
+              {
+                "gpio": 2,
+                "kind": "gpio",
+                "label": "2",
+                "number": 4
+              },
+              {
+                "gpio": 42,
+                "kind": "gpio",
+                "label": "42",
+                "number": 5
+              },
+              {
+                "gpio": 41,
+                "kind": "gpio",
+                "label": "41",
+                "number": 6
+              },
+              {
+                "gpio": 40,
+                "kind": "gpio",
+                "label": "40",
+                "number": 7
+              },
+              {
+                "gpio": 39,
+                "kind": "gpio",
+                "label": "39",
+                "number": 8
+              },
+              {
+                "gpio": 38,
+                "kind": "gpio",
+                "label": "38",
+                "number": 9
+              },
+              {
+                "gpio": 37,
+                "kind": "gpio",
+                "label": "37",
+                "number": 10
+              },
+              {
+                "gpio": 36,
+                "kind": "gpio",
+                "label": "36",
+                "number": 11
+              },
+              {
+                "gpio": 35,
+                "kind": "gpio",
+                "label": "35",
+                "number": 12
+              },
+              {
+                "gpio": 0,
+                "kind": "gpio",
+                "label": "0",
+                "number": 13
+              },
+              {
+                "gpio": 45,
+                "kind": "gpio",
+                "label": "45",
+                "number": 14
+              },
+              {
+                "gpio": 48,
+                "kind": "gpio",
+                "label": "48",
+                "number": 15
+              },
+              {
+                "gpio": 47,
+                "kind": "gpio",
+                "label": "47",
+                "number": 16
+              },
+              {
+                "gpio": 21,
+                "kind": "gpio",
+                "label": "21",
+                "number": 17
+              },
+              {
+                "gpio": 20,
+                "kind": "gpio",
+                "label": "20",
+                "number": 18
+              },
+              {
+                "gpio": 19,
+                "kind": "gpio",
+                "label": "19",
+                "number": 19
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "GND",
+                "number": 20
+              }
+            ]
+          }
+        ],
+        "sources": [
+          "https://github.com/Freenove/Freenove_ESP32_S3_WROOM_Board (ESP32S3_Pinout.png, C/C_Tutorial.pdf)"
+        ],
+        "title": "Freenove ESP32-S3-WROOM",
+        "top": "Antenna",
+        "view": "top view"
+      },
       "maxMemoryPages": 112,
       "name": "esp32s3-psram",
       "pinMux": "matrix",
@@ -1037,6 +1828,198 @@
         "time": true,
         "touch": false,
         "uart": true
+      },
+      "layout": {
+        "bottom": "USB-C, RST, BOOT",
+        "headers": [
+          {
+            "edge": "left",
+            "name": "P1",
+            "pins": [
+              {
+                "gpio": 2,
+                "kind": "gpio",
+                "label": "2",
+                "number": 1
+              },
+              {
+                "gpio": 4,
+                "kind": "gpio",
+                "label": "4",
+                "number": 2
+              },
+              {
+                "gpio": 6,
+                "kind": "gpio",
+                "label": "6",
+                "number": 3
+              },
+              {
+                "gpio": 16,
+                "kind": "gpio",
+                "label": "16",
+                "number": 4
+              },
+              {
+                "gpio": 17,
+                "kind": "gpio",
+                "label": "17",
+                "number": 5
+              },
+              {
+                "gpio": 18,
+                "kind": "gpio",
+                "label": "18",
+                "number": 6
+              },
+              {
+                "gpio": 21,
+                "kind": "gpio",
+                "label": "21",
+                "number": 7
+              },
+              {
+                "gpio": 8,
+                "kind": "gpio",
+                "label": "8",
+                "number": 8
+              },
+              {
+                "gpio": 7,
+                "kind": "gpio",
+                "label": "7",
+                "number": 9
+              },
+              {
+                "gpio": 10,
+                "kind": "gpio",
+                "label": "10",
+                "number": 10
+              },
+              {
+                "gpio": 20,
+                "kind": "gpio",
+                "label": "20",
+                "number": 11
+              },
+              {
+                "gpio": 19,
+                "kind": "gpio",
+                "label": "19",
+                "number": 12
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "G",
+                "number": 13
+              },
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "5V",
+                "number": 14
+              }
+            ]
+          },
+          {
+            "edge": "right",
+            "name": "P2",
+            "pins": [
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "3V3",
+                "number": 1
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "G",
+                "number": 2
+              },
+              {
+                "gpio": 43,
+                "kind": "gpio",
+                "label": "TX",
+                "number": 3
+              },
+              {
+                "gpio": 44,
+                "kind": "gpio",
+                "label": "RX",
+                "number": 4
+              },
+              {
+                "gpio": 47,
+                "kind": "gpio",
+                "label": "47",
+                "number": 5
+              },
+              {
+                "gpio": 48,
+                "kind": "gpio",
+                "label": "48",
+                "number": 6
+              },
+              {
+                "gpio": 15,
+                "kind": "gpio",
+                "label": "15",
+                "number": 7
+              },
+              {
+                "gpio": 13,
+                "kind": "gpio",
+                "label": "13",
+                "number": 8
+              },
+              {
+                "gpio": 11,
+                "kind": "gpio",
+                "label": "11",
+                "number": 9
+              },
+              {
+                "gpio": 12,
+                "kind": "gpio",
+                "label": "12",
+                "number": 10
+              },
+              {
+                "gpio": 14,
+                "kind": "gpio",
+                "label": "14",
+                "number": 11
+              },
+              {
+                "gpio": 9,
+                "kind": "gpio",
+                "label": "9",
+                "number": 12
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "G",
+                "number": 13
+              },
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "VBAT",
+                "number": 14
+              }
+            ]
+          }
+        ],
+        "sources": [
+          "https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-2",
+          "https://files.waveshare.com/wiki/ESP32-S3-Touch-LCD-2/ESP32-S3-Touch-LCD-2-SchDoc.pdf"
+        ],
+        "title": "Waveshare ESP32-S3-Touch-LCD-2",
+        "top": "",
+        "view": "back view"
       },
       "maxMemoryPages": 112,
       "name": "esp32s3-lcd2",
@@ -1463,6 +2446,222 @@
         "touch": false,
         "uart": true
       },
+      "layout": {
+        "bottom": "USB-C (USB, UART)",
+        "headers": [
+          {
+            "edge": "left",
+            "name": "P1",
+            "pins": [
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "3V3",
+                "number": 1
+              },
+              {
+                "gpio": null,
+                "kind": "other",
+                "label": "RST",
+                "number": 2
+              },
+              {
+                "gpio": 2,
+                "kind": "gpio",
+                "label": "2",
+                "number": 3
+              },
+              {
+                "gpio": 3,
+                "kind": "gpio",
+                "label": "3",
+                "number": 4
+              },
+              {
+                "gpio": 0,
+                "kind": "gpio",
+                "label": "0",
+                "number": 5
+              },
+              {
+                "gpio": 1,
+                "kind": "gpio",
+                "label": "1",
+                "number": 6
+              },
+              {
+                "gpio": 6,
+                "kind": "gpio",
+                "label": "6",
+                "number": 7
+              },
+              {
+                "gpio": 7,
+                "kind": "gpio",
+                "label": "7",
+                "number": 8
+              },
+              {
+                "gpio": 8,
+                "kind": "gpio",
+                "label": "8",
+                "number": 9
+              },
+              {
+                "gpio": 9,
+                "kind": "gpio",
+                "label": "9",
+                "number": 10
+              },
+              {
+                "gpio": 10,
+                "kind": "gpio",
+                "label": "10",
+                "number": 11
+              },
+              {
+                "gpio": 26,
+                "kind": "gpio",
+                "label": "26",
+                "number": 12
+              },
+              {
+                "gpio": 25,
+                "kind": "gpio",
+                "label": "25",
+                "number": 13
+              },
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "5V",
+                "number": 14
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "G",
+                "number": 15
+              },
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "VBAT",
+                "number": 16
+              }
+            ]
+          },
+          {
+            "edge": "right",
+            "name": "P2",
+            "pins": [
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "G",
+                "number": 1
+              },
+              {
+                "gpio": 11,
+                "kind": "gpio",
+                "label": "TX",
+                "number": 2
+              },
+              {
+                "gpio": 12,
+                "kind": "gpio",
+                "label": "RX",
+                "number": 3
+              },
+              {
+                "gpio": 24,
+                "kind": "gpio",
+                "label": "24",
+                "number": 4
+              },
+              {
+                "gpio": 23,
+                "kind": "gpio",
+                "label": "23",
+                "number": 5
+              },
+              {
+                "gpio": 15,
+                "kind": "gpio",
+                "label": "N/15",
+                "number": 6
+              },
+              {
+                "gpio": 27,
+                "kind": "gpio",
+                "label": "27",
+                "number": 7
+              },
+              {
+                "gpio": 4,
+                "kind": "gpio",
+                "label": "4",
+                "number": 8
+              },
+              {
+                "gpio": 5,
+                "kind": "gpio",
+                "label": "5",
+                "number": 9
+              },
+              {
+                "gpio": null,
+                "kind": "other",
+                "label": "NC",
+                "number": 10
+              },
+              {
+                "gpio": 28,
+                "kind": "gpio",
+                "label": "28",
+                "number": 11
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "G",
+                "number": 12
+              },
+              {
+                "gpio": 14,
+                "kind": "gpio",
+                "label": "14",
+                "number": 13
+              },
+              {
+                "gpio": 13,
+                "kind": "gpio",
+                "label": "13",
+                "number": 14
+              },
+              {
+                "gpio": null,
+                "kind": "ground",
+                "label": "G",
+                "number": 15
+              },
+              {
+                "gpio": null,
+                "kind": "power",
+                "label": "VBAT",
+                "number": 16
+              }
+            ]
+          }
+        ],
+        "sources": [
+          "https://www.waveshare.com/wiki/ESP32-C5-WIFI6-KIT-NXRX",
+          "https://files.waveshare.com/wiki/ESP32-C5-WIFI6-KIT-NXRX/ESP32-C5-WIFI6-KIT-NXRX-Schematic.pdf"
+        ],
+        "title": "Waveshare ESP32-C5-WIFI6-KIT",
+        "top": "Antenna",
+        "view": "top view"
+      },
       "maxMemoryPages": 4,
       "name": "esp32c5",
       "pinMux": "matrix",
@@ -1737,6 +2936,7 @@
         "touch": true,
         "uart": true
       },
+      "layout": null,
       "maxMemoryPages": 4,
       "name": "esp32p4",
       "pinMux": "matrix",
@@ -2187,6 +3387,7 @@
         "touch": true,
         "uart": true
       },
+      "layout": null,
       "maxMemoryPages": 240,
       "name": "esp32p4-psram",
       "pinMux": "matrix",

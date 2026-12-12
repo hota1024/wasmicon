@@ -68,6 +68,9 @@
     "connect": "Could not connect to the board: {{detail}}",
     "chipMismatch": "The connected chip is {{detected}}, but {{board}} is built for {{expected}}. Nothing was written; pick the matching board.",
     "partialFirst": "Writing the {{what}} failed: {{detail}}. Nothing after it was written; the board may be parked in its loader. Flash again.",
+    "flashTooSmall": "The board has {{have}} of flash, but this {{board}} firmware is built for {{want}}. Nothing was written.",
+    "chipRevision": "The chip is revision {{have}}; this {{board}} firmware runs on {{min}} to {{max}} only. Nothing was written.",
+    "firmwarePartial": "Writing the firmware stopped at the {{what}}: {{detail}}. The board has no complete firmware now and may not boot; flash the firmware again. The app and config slots were not written.",
     "partialLater": "The {{previous}} is written but the {{what}} is not: {{detail}}. The board was not reset, so the new app does not run with the previous wiring table; it waits in its loader. Flash again."
   },
   "rp2": {
@@ -85,6 +88,6 @@
   },
   "firmware": {
     "summary": "Firmware {{name}} to {{board}}",
-    "rp2Only": "Studio flashes firmware files to the RP2350 only. Use `wasmicon fw flash` for {{board}}."
+    "noFlasher": "{{board}} has no flasher Studio can use. Use `wasmicon fw flash`."
   }
 }

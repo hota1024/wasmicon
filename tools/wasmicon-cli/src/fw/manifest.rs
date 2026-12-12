@@ -13,8 +13,9 @@ use std::path::Path;
 
 use wasmicon_port::profile::{Flasher, Profile};
 
-/// Version of this format. A reader refuses a newer one.
-pub const FORMAT: u32 = 1;
+/// Version of this format. A reader refuses a newer one. Format 2 added the
+/// ESP flash sets (`Entry::flash`).
+pub const FORMAT: u32 = 2;
 
 /// One build file, as `fw release-build` describes it next to the file.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -30,6 +31,11 @@ pub struct Entry {
     pub size: u64,
     /// `git describe` of the source.
     pub git: String,
+    /// On the ESP boards of a release: the bootloader, partition table and
+    /// app image made from the ELF, for a tool that writes bytes at offsets
+    /// instead of flashing the ELF with espflash (`fw::espset`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flash: Vec<super::espset::FlashFile>,
 }
 
 /// What a firmware of one profile reads and offers, from its `Profile`.
