@@ -69,12 +69,19 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: espflash
+      # espup and the Xtensa toolchain are pinned to what the ports are checked with
+      # (espup 0.17.1, Rust 1.95.0.0 with GCC esp-15.2.0): the newest toolchain
+      # (GCC esp-16.1.0) fails to link the esp32s3-psram trace build ("dangerous
+      # relocation: l32r: literal placed after use" in __pre_init). espup asks the
+      # GitHub API for releases, which without a token hits the runner's rate limit.
       - if: startsWith(matrix.board, 'esp32s3')
         uses: taiki-e/install-action@v2
         with:
-          tool: espup
+          tool: espup@0.17.1
       - if: startsWith(matrix.board, 'esp32s3')
-        run: espup install --targets esp32s3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: espup install --targets esp32s3 --toolchain-version 1.95.0.0
       - run: cargo run -p wasmicon-cli -- fw release-build "$VERSION" --board ${{ matrix.board }} -o dist
       - uses: actions/upload-artifact@v4
         with:
