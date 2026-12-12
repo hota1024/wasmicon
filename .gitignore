@@ -15,3 +15,5 @@ studio/dist/
 studio/src/core/pack/build/
 # Firmware releases laid out for Studio by `node scripts/firmware-site.mjs`.
 studio/public/firmware/
+# wrangler's local state (studio/wrangler.jsonc).
+studio/.wrangler/

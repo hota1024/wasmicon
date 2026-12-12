@@ -2533,7 +2533,9 @@ firmware releases are read from the deployment, but none is published yet.
 - [ ] **§10-5 Hosting.** Where Studio is served from. The owner plans Cloudflare Workers
       static assets (2026-12-12): the firmware releases go next to Studio under
       `firmware/` (each file is far below the 25 MiB asset limit), and `_headers` can
-      make the page cross-origin isolated later. Not set up yet
+      make the page cross-origin isolated later. Configured (`studio/wrangler.jsonc`,
+      `.github/workflows/studio.yml`); needs the Cloudflare account, the secrets
+      `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and a first deploy
 
 ### Implementation
 
@@ -2586,8 +2588,11 @@ firmware releases are read from the deployment, but none is published yet.
       (5c); Flash writes it. Checked in headless Chrome against a local `fw release-build`
       of the rp2350, esp32c5 and esp32s3 (every build prepared with no problem; Flash
       reached the PICOBOOT connect step); not run on a board
-- [ ] (5f) Publish: the first release tag, and a deploy job that downloads the releases
-      (`gh release download`), runs `firmware-site.mjs` and deploys Studio (§10-5)
+- [ ] (5f) Publish: the first release tag, and the first run of the `studio` workflow,
+      which downloads the releases (`gh release download`), runs `firmware-site.mjs` and
+      deploys Studio with `wrangler deploy` (§10-5). Checked locally: the build under
+      `wrangler dev` serves the headers, a missing file as 404, and a local release that
+      Studio lists; the workflow itself has not run
 - [ ] (5) The build ID read from the board (`fw current`), so "On the board" is not only
       what Studio flashed in this session
 - [ ] (6) Simulator: the host port built for wasm32, running the app with the mock HAL

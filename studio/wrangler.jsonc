@@ -1,0 +1,16 @@
+// Studio on Cloudflare Workers as static assets only: no Worker code (docs/TODO.md §10-5).
+//
+// `npm run build` writes dist/ (with public/_headers and, in the deploy job,
+// public/firmware/ from the GitHub releases); `wrangler deploy` uploads it.
+// A path with no file is a plain 404 (no single-page fallback): Studio has
+// no client-side routes, and a missing firmware/index.json must read as "no
+// release published", not as index.html.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "wasmicon-studio",
+  "compatibility_date": "2026-12-12",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "none"
+  }
+}

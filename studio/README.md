@@ -50,6 +50,27 @@ node scripts/firmware-site.mjs --out public/firmware /tmp/v0.3.1
 
 `npm run dev` and `vite build` serve and copy `public/firmware/` (git ignores it).
 
+## Deploy
+
+Studio is served by Cloudflare Workers as static assets only (`wrangler.jsonc`: no Worker
+code, a missing file is a plain 404). `public/_headers` sets the caching: the hashed
+files under `assets/` are immutable, `firmware/index.json` is revalidated.
+
+The `studio` workflow (`.github/workflows/studio.yml`) deploys on a push to `main` that
+touches Studio, after each firmware release, and by hand. It downloads every published
+release, lays them out with `firmware-site.mjs`, builds and runs `wrangler deploy`. It
+needs the repository secrets `CLOUDFLARE_API_TOKEN` (an API token with "Edit Cloudflare
+Workers") and `CLOUDFLARE_ACCOUNT_ID`; without them it builds and does not deploy.
+
+By hand, from `studio/` (`wrangler login` first; leave `public/firmware/` empty unless it
+holds published releases, since the build copies it):
+
+```sh
+npm run build
+npx wrangler dev        # the built site, as Workers serves it
+npx wrangler deploy
+```
+
 ## Layout
 
 ```

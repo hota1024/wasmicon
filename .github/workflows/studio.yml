@@ -1,0 +1,84 @@
+# Deploys Wasmicon Studio to Cloudflare Workers as static assets (studio/wrangler.jsonc,
+# docs/TODO.md §10-5), with every published firmware release under firmware/ where
+# Studio reads them (studio/src/core/firmware/release.ts).
+#
+# Runs on a push to main that touches Studio or what it is built from, after the
+# release workflow publishes a firmware release, and by hand. The releases are
+# downloaded with `gh release download` and laid out by studio/scripts/firmware-site.mjs,
+# which checks every file against its manifest.toml; a release without a
+# manifest.toml is skipped. Without any release, Studio says none is published.
+#
+# Needs the repository secrets CLOUDFLARE_API_TOKEN (an API token with
+# "Edit Cloudflare Workers" on the account) and CLOUDFLARE_ACCOUNT_ID. Without
+# them the job builds the site and stops before deploying.
+name: studio
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "studio/**"
+      - "bindings/assemblyscript/**"
+      - "tools/studio-pack/**"
+      - "tools/wasmicon-cli/**"
+      - "ports/common/**"
+      - ".github/workflows/studio.yml"
+  # A release created with the workflow's own token starts no `release` event,
+  # so follow the release workflow instead.
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    env:
+      # Whether the secrets are set; the secrets themselves reach the Deploy step only.
+      HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      # `npm run build` first builds tools/studio-pack for wasm32.
+      - run: rustup target add wasm32-unknown-unknown
+      - run: npm ci
+      - name: Firmware releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dirs=""
+          for tag in $(gh release list -R "$GITHUB_REPOSITORY" --limit 100 --exclude-drafts --json tagName -q '.[].tagName'); do
+            case "$tag" in v*) ;; *) continue ;; esac
+            if gh release download "$tag" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/releases/$tag" -p manifest.toml -p '*.elf' -p '*.bin'; then
+              if [ -f "$RUNNER_TEMP/releases/$tag/manifest.toml" ]; then dirs="$dirs $RUNNER_TEMP/releases/$tag"; fi
+            fi
+          done
+          if [ -n "$dirs" ]; then
+            # shellcheck disable=SC2086
+            node scripts/firmware-site.mjs --out public/firmware $dirs
+          else
+            echo "No firmware release with a manifest.toml; Studio will show none."
+          fi
+      - run: npm run build
+      - name: Deploy
+        if: env.HAS_CLOUDFLARE == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy
+      - name: No deploy
+        if: env.HAS_CLOUDFLARE != 'true'
+        run: echo "::warning::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set; the site was built but not deployed."
