@@ -9,12 +9,12 @@
 // in the click handler; the granted ports are cached for that reason.
 
 import { hasWebSerial } from "../../../core/device/types";
+import { ESPRESSIF_VID } from "../../../core/device/usb";
 import { borrowConsolePort, lines, returnConsolePort, useSerial } from "../../terminal/lines";
 import { type WebSerialPort, webSerial } from "../../terminal/serial";
 import { DeviceError } from "../errors";
 
-/** Espressif's USB vendor ID (USB-Serial-JTAG and USB-OTG). */
-export const ESPRESSIF_VID = 0x303a;
+export { ESPRESSIF_VID };
 
 interface HasInfo {
   getInfo(): { usbVendorId?: number };

@@ -40,6 +40,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.hint[data-identity="console"] {
+  color: var(--success);
+}
+/* The advice to pick the other port is the point of the message: let it wrap rather than cut it off. */
+.hint[data-identity="silent"] {
+  min-width: 0;
+  color: var(--warning);
+  white-space: normal;
+}
 .error {
   max-width: 40%;
   overflow: hidden;

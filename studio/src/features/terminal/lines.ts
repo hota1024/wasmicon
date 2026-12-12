@@ -4,7 +4,19 @@
 // status bar all act on the same open port.
 
 import { create } from "zustand";
+import { profileByName } from "../../core/boards";
 import { hasWebSerial } from "../../core/device/types";
+import { useWorkbench } from "../../state/workbench";
+import {
+  type ConsoleUsb,
+  SILENT_MS,
+  consoleUsb,
+  forgetConsole,
+  isKnownConsole,
+  knownConsoles,
+  markConsole,
+  matches,
+} from "./console-port";
 import { type WebSerialPort, WebSerialLine, webSerial } from "./serial";
 
 export type LineId = "console" | "uart";
@@ -18,6 +30,13 @@ export interface LineError {
   detail?: string;
 }
 
+/**
+ * What Studio knows about the Console's port, on a board whose USB device
+ * has two ports that look the same (console-port.ts): "waiting" until the
+ * first byte or SILENT_MS, then "console" or "silent". "none" elsewhere.
+ */
+export type PortIdentity = "none" | "waiting" | "console" | "silent";
+
 export interface LineState {
   connected: boolean;
   busy: boolean;
@@ -25,6 +44,7 @@ export interface LineState {
   lent: boolean;
   baud: number;
   error: LineError | null;
+  identity: PortIdentity;
 }
 
 interface SerialState {
@@ -32,7 +52,7 @@ interface SerialState {
   patch(id: LineId, p: Partial<LineState>): void;
 }
 
-const initial = (): LineState => ({ connected: false, busy: false, lent: false, baud: DEFAULT_BAUD, error: null });
+const initial = (): LineState => ({ connected: false, busy: false, lent: false, baud: DEFAULT_BAUD, error: null, identity: "none" });
 
 export const useSerial = create<SerialState>()((set) => ({
   lines: { console: initial(), uart: initial() },
@@ -51,6 +71,52 @@ for (const id of ["console", "uart"] as const) {
   );
 }
 
+/** The selected board's console identity, if Studio knows it. */
+function boardConsole(): ConsoleUsb | null {
+  return consoleUsb(profileByName(useWorkbench.getState().board));
+}
+
+let silentTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Starts watching a freshly opened Console port: the first byte marks it as the console. */
+function watchConsole(): void {
+  if (silentTimer) clearTimeout(silentTimer);
+  silentTimer = null;
+  const port = lines.console.currentPort;
+  const usb = boardConsole();
+  if (!port || !usb?.twin || !matches(port.getInfo(), usb)) {
+    useSerial.getState().patch("console", { identity: "none" });
+    return;
+  }
+  if (isKnownConsole(port)) {
+    useSerial.getState().patch("console", { identity: "console" });
+    return;
+  }
+  useSerial.getState().patch("console", { identity: "waiting" });
+  silentTimer = setTimeout(() => {
+    silentTimer = null;
+    if (useSerial.getState().lines.console.identity === "waiting") useSerial.getState().patch("console", { identity: "silent" });
+  }, SILENT_MS);
+}
+
+lines.console.onData(() => {
+  const st = useSerial.getState().lines.console;
+  if (st.identity !== "waiting" && st.identity !== "silent") return;
+  const port = lines.console.currentPort;
+  if (port) markConsole(port);
+  if (silentTimer) clearTimeout(silentTimer);
+  silentTimer = null;
+  useSerial.getState().patch("console", { identity: "console" });
+});
+
+lines.console.onStateChange((connected) => {
+  if (!connected) {
+    if (silentTimer) clearTimeout(silentTimer);
+    silentTimer = null;
+    useSerial.getState().patch("console", { identity: "none" });
+  }
+});
+
 /** Terminals register a clear function here so the `terminal.clear` command can reach them. */
 export const clearers = new Map<LineId, () => void>();
 
@@ -59,11 +125,30 @@ export async function connectLine(id: LineId): Promise<void> {
   const st = useSerial.getState();
   if (st.lines[id].connected || st.lines[id].busy) return;
   st.patch(id, { busy: true, error: null });
+  // The Console offers only the selected board's USB device, and opens a
+  // port already seen sending (console-port.ts) without asking. Both are
+  // decided before the first await, which the chooser needs.
+  const usb = id === "console" ? boardConsole() : null;
+  const known = usb ? knownConsoles<WebSerialPort>().filter((p) => matches(p.getInfo(), usb)).at(-1) : undefined;
   try {
-    await lines[id].connect(st.lines[id].baud);
+    if (known) {
+      try {
+        await lines.console.adopt(known, st.lines.console.baud);
+      } catch (err) {
+        // Gone (unplugged, or opened elsewhere): forget it; the next Connect asks.
+        forgetConsole(known);
+        throw err;
+      }
+    } else {
+      await lines[id].connect(st.lines[id].baud, usb ? [{ usbVendorId: usb.usbVendorId, usbProductId: usb.usbProductId }] : undefined);
+    }
+    if (id === "console") watchConsole();
   } catch (err) {
-    // Closing the browser's port chooser without picking a port is not an error.
-    if (!(err instanceof DOMException && err.name === "NotFoundError")) {
+    // Closing the browser's port chooser without picking a port is not an
+    // error, but with a narrowed list it may mean the board was not there.
+    if (err instanceof DOMException && err.name === "NotFoundError") {
+      if (usb) useSerial.getState().patch(id, { error: { key: "error.noneChosen", detail: useWorkbench.getState().board } });
+    } else {
       useSerial.getState().patch(id, { error: { key: "error.open", detail: err instanceof Error ? err.message : String(err) } });
     }
   } finally {
@@ -130,18 +215,22 @@ export async function returnConsolePort(port: WebSerialPort): Promise<void> {
       if (attempt > 0) await sleep(400);
       try {
         await lines.console.adopt(port, baud);
+        watchConsole();
         return;
       } catch (err) {
         last = err;
       }
       try {
         const { usbVendorId, usbProductId } = port.getInfo();
-        const again = (await webSerial().getPorts()).find((p) => {
+        // A port seen sending first: the RP2350's control port has the same IDs.
+        const candidates = (await webSerial().getPorts()).filter((p) => {
           const info = p.getInfo();
           return p !== port && info.usbVendorId === usbVendorId && info.usbProductId === usbProductId;
         });
+        const again = candidates.find(isKnownConsole) ?? candidates[0];
         if (again) {
           await lines.console.adopt(again, baud);
+          watchConsole();
           return;
         }
       } catch (err) {

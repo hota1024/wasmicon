@@ -141,7 +141,13 @@ function SerialPanel({ id }: { id: LineId }) {
               ? t("terminal:status.lent")
               : t("terminal:status.disconnected")}
         </span>
-        <span className={s.hint}>{t(`terminal:hint.${id}`)}</span>
+        {state.connected && state.identity !== "none" ? (
+          <span className={s.hint} data-identity={state.identity} role="status" title={t(`terminal:identity.${state.identity}`)}>
+            {t(`terminal:identity.${state.identity}`)}
+          </span>
+        ) : (
+          <span className={s.hint}>{t(`terminal:hint.${id}`)}</span>
+        )}
         <span className={s.spacer} />
         {state.error && (
           <span className={s.error} title={state.error.detail}>

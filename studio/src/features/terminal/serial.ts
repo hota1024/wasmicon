@@ -43,11 +43,12 @@ export class WebSerialLine implements SerialLine {
     return this.port !== null;
   }
 
-  async connect(baud: number): Promise<void> {
+  /** Asks the user for a port (only among `filters` when given) and opens it. */
+  async connect(baud: number, filters?: Array<{ usbVendorId: number; usbProductId?: number }>): Promise<void> {
     if (this.port) return;
     // requestPort must be the first await: the browser only shows its chooser
     // while the click (or key press) that started this call is still active.
-    const port = await webSerial().requestPort();
+    const port = await webSerial().requestPort(filters ? { filters } : undefined);
     await port.open({ baudRate: baud });
     this.attach(port);
   }
