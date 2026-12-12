@@ -1,4 +1,5 @@
-# CI: seven jobs, one per Cargo workspace that can be built on a stock Linux runner.
+# CI: eight jobs, one per Cargo workspace that can be built on a stock Linux runner,
+# plus Wasmicon Studio.
 #
 #   root          runtime core, generator, host port (fmt, clippy, tests, generated-file
 #                 and signature checks, trace-diff self-test)
@@ -8,6 +9,7 @@
 #   esp32c5       ports/esp32c5 builds for riscv32imac (build-only)
 #   esp32p4       ports/esp32p4 builds for riscv32imafc (build-only)
 #   differential  wasmicon-core vs. wasmtime on the same .wasm
+#   studio        studio/ (typecheck, tests, production build)
 #
 # ESP32-S3 has no job: it needs the Xtensa toolchain that espup installs, which is not
 # available on the runner. Check it locally with
@@ -86,6 +88,8 @@ jobs:
             cargo test -p wasmicon-port --no-default-features --features "$f" --test backends --test display_open
           done
       - run: cargo run -p wasmicon-gen -- --check
+      # Studio's board data and scaffold match the profiles and `new` (tools/studio-data).
+      - run: cargo run -p studio-data -- --check
       # Cross-checks the generated signatures against the reference tools/wit2sig.py.
       - run: sh tools/check-sigs.sh
       # English only, and every section citation names its document and resolves.
@@ -225,6 +229,26 @@ jobs:
   # Differential test against wasmtime: the same .wasm must produce the same trace in
   # wasmicon-core and in wasmtime (docs/verification-report.md §2).
   # wasmtime has a large dependency tree, so it lives in its own workspace and job.
+  # Wasmicon Studio (studio/): its own npm project, kept out of the root npm
+  # workspace so the guest build does not install the IDE's dependencies.
+  studio:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v5
+      # Some of Studio's build tools need Node 22.22 or later; 24 satisfies all of them.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run typecheck
+      # Includes the test that the in-browser AssemblyScript build is byte-identical
+      # to the asc CLI on the scaffold.
+      - run: npm test
+      - run: npx vite build
+
   differential:
     runs-on: ubuntu-24.04
     steps:

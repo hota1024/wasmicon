@@ -4,7 +4,8 @@ WebAssembly runtime for microcontrollers: a from-scratch `no_std` Core Wasm
 interpreter (`runtime/`), a HAL defined in WIT (`wit/`) with a device layer above it
 (`wit-device/`), generated bindings for
 Rust / AssemblyScript / C (`bindings/`), board ports (`ports/`), sample apps
-(`apps/`) and the `wasmicon` CLI (`tools/`). Evaluation boards: ESP32-S3 and
+(`apps/`), the `wasmicon` CLI (`tools/`) and Wasmicon Studio, a browser development
+environment (`studio/`). Evaluation boards: ESP32-S3 and
 RP2350 (Pico 2 W). ESP32-C5 is a port in progress (boots and blinks on hardware;
 status in docs/TODO.md §1.3.1). ESP32-P4 is a port in progress (boots, blinks and
 drives its own display on the M5Stack Tab5; docs/TODO.md §1.3.2). RP2040 builds but is not evaluated.
@@ -22,7 +23,7 @@ The project is in development (beta) and has no users yet.
 6. `docs/style-guide.md` - language, comment, citation and commit conventions
 
 Area rules live in nested `AGENTS.md` files: `runtime/`, `wit/`, `ports/`, `apps/`,
-`tools/`, `bindings/`.
+`tools/`, `bindings/`, `studio/`.
 
 ## Ask the owner before
 
@@ -47,6 +48,7 @@ Root workspace (the core of CI's `root` job; the full list is in .github/workflo
 sh tools/fetch-testsuite.sh            # once; without it the spec tests silently skip
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 cargo run -p wasmicon-gen -- --check   # generated files match wit/
+cargo run -p studio-data -- --check    # Studio's board data and scaffold match the profiles and `new`
 sh tools/check-sigs.sh                 # signatures vs. the reference tools/wit2sig.py
 sh tools/check-english.sh && sh tools/check-citations.sh
 ```

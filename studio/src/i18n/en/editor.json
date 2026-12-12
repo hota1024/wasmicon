@@ -1,0 +1,7 @@
+{
+  "command": {
+    "toggleWordWrap": "Toggle Word Wrap",
+    "formatDocument": "Format Document",
+    "goToLine": "Go to Line"
+  }
+}

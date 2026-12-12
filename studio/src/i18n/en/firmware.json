@@ -1,0 +1,63 @@
+{
+  "simulatedNote": "No firmware release has been published yet. The versions below are made up, and install and flash only walk through the steps; nothing is downloaded or sent to a board.",
+  "buildTitle": "{{version}} ({{variant}})",
+  "buildId": "Build ID {{id}}",
+  "onBoard": {
+    "title": "On the board",
+    "unknown": "Unknown. Studio has not read or flashed this board yet.",
+    "forget": "Forget"
+  },
+  "pin": {
+    "title": "Project pin",
+    "noProject": "No project open.",
+    "none": "This project pins no firmware ([firmware] in wasmicon.toml).",
+    "match": "Matches",
+    "mismatch": "Differs",
+    "unknown": "Board unknown",
+    "mismatchHint": "The board runs another build. Flash the pinned one to match.",
+    "notInCatalog": "The simulated catalog has no such build for this board."
+  },
+  "installed": {
+    "title": "Installed",
+    "none": "Nothing installed for this board."
+  },
+  "catalog": {
+    "title": "Catalog",
+    "note": "Simulated entries, not real releases.",
+    "installed": "Installed",
+    "downloading": "Downloading {{percent}}%"
+  },
+  "flash": {
+    "flashing": "Flashing {{name}}",
+    "failed": "Flash failed: {{message}}"
+  },
+  "stage": {
+    "pack": "Pack",
+    "connect": "Connect",
+    "erase": "Erase",
+    "write": "Write",
+    "verify": "Verify",
+    "reset": "Reset",
+    "done": "Done"
+  },
+  "action": {
+    "install": "Install",
+    "installPin": "Install pinned build",
+    "flash": "Flash",
+    "flashPin": "Flash pinned build",
+    "remove": "Remove",
+    "dismiss": "Dismiss"
+  },
+  "status": {
+    "unknown": "Firmware unknown",
+    "onBoard": "Firmware {{version}} ({{variant}})",
+    "flashing": "Flashing firmware: {{stage}}",
+    "failed": "Firmware flash failed",
+    "tooltip": "Show the firmware view"
+  },
+  "command": {
+    "install": "Install Firmware for the Board (Simulated)",
+    "flash": "Flash Firmware to the Board (Simulated)",
+    "forget": "Forget the Firmware on the Board (Simulated)"
+  }
+}

@@ -1,0 +1,13 @@
+# Writes the board data and scaffolds Wasmicon Studio reads, from the Rust sources of truth.
+[package]
+name = "studio-data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+wasmicon-port.workspace = true
+wasmicon-cli = { path = "../wasmicon-cli" }
+anyhow = "1.0.104"
+serde_json = "1.0.151"

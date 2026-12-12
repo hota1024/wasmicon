@@ -1,0 +1,16 @@
+{
+  "label": "Command Palette",
+  "placeholderCommands": "Search commands",
+  "placeholderCommandInput": "Type a command",
+  "placeholderFiles": "Search files by name (> for commands, : for a line)",
+  "showCommands": "Show All Commands",
+  "goToFile": "Go to File",
+  "goToLine": "Go to line {{line}}",
+  "goToLineColumn": "Go to line {{line}}, column {{column}}",
+  "goToLineHint": "Type a line number, then press Enter",
+  "noActiveEditor": "Open a file to go to a line",
+  "noResults": "No matching results",
+  "noProject": "Open a project to search its files",
+  "loadingFiles": "Reading files",
+  "recentlyUsed": "recently used"
+}

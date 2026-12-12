@@ -1,0 +1,54 @@
+{
+  "appName": "Wasmicon Studio",
+  "simulated": "Simulated",
+  "simulatedHint": "This action is simulated. Nothing is sent to a device.",
+  "cancel": "Cancel",
+  "ok": "OK",
+  "close": "Close",
+  "save": "Save",
+  "noProject": "No project open",
+  "views": "Views",
+  "view": {
+    "explorer": "Explorer",
+    "pins": "Pins",
+    "firmware": "Firmware"
+  },
+  "panel": {
+    "console": "Console",
+    "uart": "UART",
+    "build": "Build",
+    "problems": "Problems"
+  },
+  "status": {
+    "vimOn": "Vim",
+    "vimOff": "Vim off",
+    "board": "Board: {{board}}",
+    "noBoard": "No board"
+  },
+  "command": {
+    "category": {
+      "view": "View",
+      "file": "File",
+      "project": "Project",
+      "build": "Build",
+      "device": "Device",
+      "firmware": "Firmware",
+      "editor": "Editor",
+      "preferences": "Preferences"
+    },
+    "toggleSidebar": "Toggle Side Bar",
+    "togglePanel": "Toggle Panel",
+    "showExplorer": "Show Explorer",
+    "showPins": "Show Pins",
+    "showFirmware": "Show Firmware",
+    "showConsole": "Show Console",
+    "showUart": "Show UART",
+    "showBuild": "Show Build Output",
+    "showProblems": "Show Problems",
+    "saveFile": "Save File",
+    "closeEditor": "Close Editor",
+    "toggleTheme": "Toggle Light/Dark Theme",
+    "toggleVim": "Toggle Vim Mode",
+    "selectBoard": "Select Board: {{board}}"
+  }
+}

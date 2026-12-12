@@ -1,0 +1,126 @@
+/* Styles of the Build panel (compiler log) and the Problems panel (diagnostics by file). */
+
+.empty {
+  padding: var(--space-5) var(--space-6);
+  color: var(--fg-subtle);
+  font-size: var(--text-sm);
+}
+
+.log {
+  height: 100%;
+  overflow: auto;
+  padding: var(--space-4) var(--space-6);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  user-select: text;
+}
+.logLine {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--fg-default);
+}
+.logLine[data-command] {
+  color: var(--fg-muted);
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  font-family: var(--font-ui);
+  color: var(--fg-muted);
+}
+.summary[data-tone="success"] {
+  color: var(--success);
+}
+.summary[data-tone="danger"] {
+  color: var(--danger);
+}
+.summaryExtra {
+  color: var(--warning);
+}
+
+.spin {
+  animation: spin 900ms linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.problems {
+  height: 100%;
+  overflow: auto;
+  padding: var(--space-2) 0;
+  font-size: var(--text-md);
+}
+.group,
+.problem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--fg-default);
+  text-align: left;
+  cursor: pointer;
+}
+.group {
+  height: 22px;
+  padding: 0 var(--space-5);
+  font-weight: 500;
+}
+.group:hover,
+.problem:hover {
+  background: var(--bg-hover);
+}
+.groupName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.count {
+  min-width: 16px;
+  padding: 0 var(--space-2);
+  border-radius: 8px;
+  background: var(--bg-active);
+  color: var(--fg-muted);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+.problem {
+  min-height: 22px;
+  padding: var(--space-1) var(--space-5) var(--space-1) 34px;
+}
+.problem[data-static] {
+  cursor: default;
+}
+.message {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.code,
+.position {
+  color: var(--fg-subtle);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.iconError {
+  flex: none;
+  color: var(--danger);
+}
+.iconWarning {
+  flex: none;
+  color: var(--warning);
+}
+.iconInfo {
+  flex: none;
+  color: var(--info);
+}

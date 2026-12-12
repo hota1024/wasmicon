@@ -295,6 +295,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "studio-data"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "wasmicon-cli",
+ "wasmicon-port",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

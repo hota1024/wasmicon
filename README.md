@@ -94,6 +94,8 @@ apps/                 Guests (separate workspace). Rust and AS versions of blink
                       console-echo-rs reads lines from the board's own USB console (wasmicon:hal/console)
                       and writes each back; talk to it with wasmicon monitor --console
 verify/               Verification tools: differential test against wasmtime, trace diff
+studio/               Wasmicon Studio: a browser development environment (own npm project; studio/README.md)
+tools/studio-data/    Writes Studio's board data and scaffold from the profiles and `new` (--check in CI)
 docs/                 Spec, design, verification report, remaining work
 ```
 

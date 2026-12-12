@@ -1,0 +1,38 @@
+{
+  "connect": "Connect",
+  "disconnect": "Disconnect",
+  "clear": "Clear",
+  "send": "Send",
+  "baud": "Baud rate",
+  "baudValue": "{{baud}} baud",
+  "status": {
+    "connected": "Connected",
+    "disconnected": "Not connected"
+  },
+  "hint": {
+    "console": "The board's USB console",
+    "uart": "A USB-serial adapter wired to the app's UART 1"
+  },
+  "input": {
+    "label": "Text to send",
+    "placeholder": "Type a line and press Enter (sent with CR LF)",
+    "disconnected": "Connect to send text"
+  },
+  "unsupported": {
+    "title": "Serial terminals need a Chromium-based browser.",
+    "body": "This browser has no Web Serial. Open Wasmicon Studio in Chrome or Edge to connect to a board."
+  },
+  "error": {
+    "open": "Could not open the port: {{detail}}",
+    "write": "Could not send: {{detail}}",
+    "unplugged": "The device was disconnected.",
+    "lost": "The connection was lost: {{detail}}"
+  },
+  "command": {
+    "connectConsole": "Connect Console",
+    "disconnectConsole": "Disconnect Console",
+    "connectUart": "Connect UART Adapter",
+    "disconnectUart": "Disconnect UART Adapter",
+    "clear": "Clear Terminal"
+  }
+}

@@ -16,6 +16,9 @@ helpers live beside them.
   and every `asconfig.json` are byte-exact copies checked by `tests/flags.rs`.
 - `src/new.rs` scaffolds must stay English and pass `tools/check-english.sh`
   when generated.
+- `studio-data` writes `studio/src/generated/*.json` from the profiles and
+  `new::create`. A change to a profile, `new.rs` or `flags.rs` needs
+  `cargo run -p studio-data`; `--check` and `tests/up_to_date.rs` fail otherwise.
 - Scripts are POSIX `sh` with a header of purpose, `Requires:` and `Usage:`.
 - Verify from the repository root:
   `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test -p wasmicon-gen -p wasmicon-cli`,
