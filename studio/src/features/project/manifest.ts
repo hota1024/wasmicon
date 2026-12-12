@@ -30,6 +30,11 @@ export function readDefaultBoard(text: string): string | null {
   return typeof b === "string" ? b : null;
 }
 
+/** `[runtime] jit`: the app wants a firmware with the JIT tier. False when absent or unreadable. */
+export function readRuntimeJit(text: string): boolean {
+  return sub(table(text), "runtime")?.jit === true;
+}
+
 /** The `[firmware]` pin, or null when the project pins nothing (or the file does not parse). */
 export function readFirmwarePin(text: string): FirmwarePin | null {
   const fw = sub(table(text), "firmware");
