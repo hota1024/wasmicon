@@ -13,8 +13,15 @@ export type Theme = "dark" | "light";
 interface WorkbenchState {
   sidebarView: SidebarView;
   sidebarVisible: boolean;
+  /** The tool panel last asked for (Console, UART, Build, Problems). */
   panelTab: PanelTab;
+  /** Whether the tool panels are open in the dock. */
   panelVisible: boolean;
+  /**
+   * Bumped by every showPanel call. The dock (src/ui/workbench/dock.tsx)
+   * watches it, so asking twice for the same panel still brings it forward.
+   */
+  panelRequest: number;
   theme: Theme;
   vim: boolean;
   /** Selected firmware profile name (`esp32s3`, `rp2350`, ...). */
@@ -42,6 +49,7 @@ export const useWorkbench = create<WorkbenchState>()(
       sidebarVisible: true,
       panelTab: "console",
       panelVisible: true,
+      panelRequest: 0,
       theme: "dark",
       vim: false,
       board: "esp32s3",
@@ -55,7 +63,7 @@ export const useWorkbench = create<WorkbenchState>()(
             : { sidebarView: view, sidebarVisible: true },
         ),
       toggleSidebar: () => set({ sidebarVisible: !get().sidebarVisible }),
-      showPanel: (tab) => set({ panelTab: tab, panelVisible: true }),
+      showPanel: (tab) => set((s) => ({ panelTab: tab, panelVisible: true, panelRequest: s.panelRequest + 1 })),
       togglePanel: () => set({ panelVisible: !get().panelVisible }),
       setTheme: (theme) => set({ theme }),
       setVim: (vim) => set({ vim }),

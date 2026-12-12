@@ -27,8 +27,9 @@ import {
 } from "./lines";
 import s from "./terminal.module.css";
 
-export { useSerial } from "./lines";
+export { borrowConsolePort, lines as serialLines, returnConsolePort, useSerial } from "./lines";
 export type { LineId, LineState } from "./lines";
+export { type WebSerialPort, webSerial } from "./serial";
 
 function xtermTheme(): ITheme {
   return {
@@ -134,7 +135,11 @@ function SerialPanel({ id }: { id: LineId }) {
       <div className={s.toolbar}>
         <span className={s.status} data-connected={state.connected}>
           <span className={s.dot} aria-hidden />
-          {state.connected ? t("terminal:status.connected") : t("terminal:status.disconnected")}
+          {state.connected
+            ? t("terminal:status.connected")
+            : state.lent
+              ? t("terminal:status.lent")
+              : t("terminal:status.disconnected")}
         </span>
         <span className={s.hint}>{t(`terminal:hint.${id}`)}</span>
         <span className={s.spacer} />

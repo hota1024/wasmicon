@@ -1,0 +1,17 @@
+# Builds `wasmicon deploy`'s decision for wasm32-unknown-unknown so Wasmicon Studio flashes the same bytes.
+[package]
+name = "studio-pack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# cdylib for the browser; rlib so the tests call the same code natively.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasmicon-cli = { path = "../wasmicon-cli", default-features = false }
+wasmicon-port.workspace = true
+anyhow = "1.0.104"
+serde_json = "1.0.151"

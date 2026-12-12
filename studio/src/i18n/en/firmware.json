@@ -1,5 +1,5 @@
 {
-  "simulatedNote": "No firmware release has been published yet. The versions below are made up, and install and flash only walk through the steps; nothing is downloaded or sent to a board.",
+  "simulatedNote": "Below: no firmware release has been published yet. These versions are made up, and install and flash only walk through the steps; nothing is downloaded or sent to a board.",
   "buildTitle": "{{version}} ({{variant}})",
   "buildId": "Build ID {{id}}",
   "onBoard": {
@@ -59,5 +59,42 @@
     "install": "Install Firmware for the Board (Simulated)",
     "flash": "Flash Firmware to the Board (Simulated)",
     "forget": "Forget the Firmware on the Board (Simulated)"
+  },
+  "file": {
+    "title": "Flash a Firmware File",
+    "hint": "Pick an ELF or UF2 built for this board (wasmicon fw build, or the port's cargo build). Only the sectors the image fills are written, so the app, config and assets slots stay.",
+    "notPico": "Studio flashes firmware files to the RP2350 only for now. For {{board}}, use wasmicon fw flash.",
+    "choose": "Choose File",
+    "facts": "{{format}}, {{size}} B at {{start}} to {{end}}",
+    "build": "Build {{build}}, ID {{id}}",
+    "noBuild": "No build name or ID in the image.",
+    "flash": "Flash Firmware",
+    "done": "Flashed {{id}}. The board restarts in it.",
+    "stage": {
+      "pack": "Preparing ({{percent}}%)",
+      "connect": "Connecting ({{percent}}%)",
+      "erase": "Erasing ({{percent}}%)",
+      "write": "Writing ({{percent}}%)",
+      "verify": "Verifying ({{percent}}%)",
+      "reset": "Restarting ({{percent}}%)",
+      "done": "Done"
+    },
+    "error": {
+      "notFirmware": "This is not an ELF or UF2 file.",
+      "badElf": "The ELF cannot be read: {{detail}}",
+      "notLoadable": "The ELF has nothing to put in flash.",
+      "ramImage": "This image runs from RAM ({{detail}}); only images that boot from flash are written.",
+      "outsideFlash": "Part of the image is outside flash: {{detail}}",
+      "badUf2": "The UF2 cannot be read: {{detail}}",
+      "wrongFamily": "The UF2 is not for the RP2350: {{detail}}",
+      "empty": "The image writes nothing to flash."
+    },
+    "problem": {
+      "notPico": "{{board}} is not flashed over PICOBOOT.",
+      "noSlot": "{{board}} has no app slot to keep clear of.",
+      "overlapsSlot": "The image ends at {{end}}, past the start of the app slot at {{slot}}: writing it would erase the app.",
+      "noId": "The image carries no build ID, so Studio cannot tell which board it is for.",
+      "otherBoard": "The image is built for {{id}}, not for {{board}}."
+    }
   }
 }

@@ -7,7 +7,8 @@
   "baudValue": "{{baud}} baud",
   "status": {
     "connected": "Connected",
-    "disconnected": "Not connected"
+    "disconnected": "Not connected",
+    "lent": "In use for flashing; reconnects afterwards"
   },
   "hint": {
     "console": "The board's USB console",
@@ -26,7 +27,8 @@
     "open": "Could not open the port: {{detail}}",
     "write": "Could not send: {{detail}}",
     "unplugged": "The device was disconnected.",
-    "lost": "The connection was lost: {{detail}}"
+    "lost": "The connection was lost: {{detail}}",
+    "reopen": "Could not reconnect after flashing: {{detail}}. Press Connect."
   },
   "command": {
     "connectConsole": "Connect Console",

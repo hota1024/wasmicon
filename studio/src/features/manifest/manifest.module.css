@@ -61,7 +61,55 @@
   flex-direction: column;
   gap: var(--space-6);
   max-width: 980px;
+  /* Centered in the pane, so a wide pane does not leave the form hugging the left edge. */
+  margin: 0 auto;
   padding: var(--space-6) var(--space-7) var(--space-8);
+}
+
+.history {
+  display: flex;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* Two-column forms: label, control, and the issues of the field under both. */
+.form {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) minmax(220px, 1fr);
+  gap: var(--space-3) var(--space-6);
+  align-items: center;
+}
+.fieldLabel {
+  color: var(--fg-muted);
+  font-size: var(--text-sm);
+}
+.fieldControl {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.fieldStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.monoInput {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.numberInput {
+  width: 120px;
+}
+.assetTable {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(220px, 2fr) auto;
+  gap: var(--space-3) var(--space-4);
+  align-items: center;
 }
 
 .banner {

@@ -102,6 +102,61 @@ export function validRoleName(name: string): boolean {
   return /^[a-z][a-z0-9-]{0,15}$/.test(name);
 }
 
+/** The asset name rule of `wasmicon_port::assets::valid_name`: 1 to 32 bytes, a lowercase letter or digit first. */
+export function validAssetName(name: string): boolean {
+  return /^[a-z0-9][a-z0-9._-]{0,31}$/.test(name);
+}
+
+/** `wasmicon_port::assets::MAX_ENTRIES`: the assets slot's directory has room for this many. */
+export const MAX_ASSETS = 8;
+
+/** `fw::store::check_version` plus the pin's own rule: a release, not a local (`+...`) build. */
+export function validFirmwareVersion(v: string): boolean {
+  return /^[A-Za-z0-9+.-]{1,31}$/.test(v) && !v.startsWith(".") && !v.includes("+");
+}
+
+export const FIRMWARE_VARIANTS = ["notrace", "trace"] as const;
+
+export type BackendKind = "display" | "touch";
+
+/** Keys a driver takes in `[board.<w>.display]` / `.touch` (`build_display` / `build_touch`), besides `driver`. */
+export interface DriverSpec {
+  required: readonly string[];
+  optional: readonly string[];
+}
+
+export const BACKENDS: Record<BackendKind, Record<string, DriverSpec>> = {
+  display: {
+    ili9341: { required: ["cs", "dc", "rst"], optional: ["spi", "rotation", "scale"] },
+    st7789: { required: ["cs", "dc"], optional: ["rst", "bl", "spi", "rotation", "scale"] },
+    tab5: { required: [], optional: ["scale"] },
+  },
+  touch: {
+    tab5: { required: [], optional: [] },
+    xpt2046: { required: ["cs", "x-min", "x-max", "y-min", "y-max"], optional: ["irq"] },
+  },
+};
+
+/** Backend keys that name a GPIO. */
+export const BACKEND_PIN_KEYS: readonly string[] = ["cs", "dc", "rst", "bl", "irq"];
+
+/** The display driver each touch driver lies over (`TouchConfig::check`). */
+export const TOUCH_OVER: Record<string, string> = { tab5: "tab5", xpt2046: "ili9341" };
+
+export const ROTATIONS = [0, 90, 180, 270] as const;
+/** `roles::MAX_SCALE`. */
+export const MAX_SCALE = 4;
+/** `crate::MAX_SPI`: spi indexes a display entry may name. */
+export const MAX_SPI = 2;
+/** `roles::XPT2046_RAW_MAX`: the XPT2046 reads 12 bits. */
+export const XPT2046_RAW_MAX = 4095;
+
+/** A driver's keys in the order the editor writes and shows them. */
+export function driverKeys(kind: BackendKind, driver: string): string[] {
+  const spec = BACKENDS[kind][driver];
+  return spec ? [...spec.required, ...spec.optional] : [];
+}
+
 export const SPI_SIGNALS = ["sck", "mosi", "miso"] as const;
 export const I2C_SIGNALS = ["sda", "scl"] as const;
 export const UART_SIGNALS = ["tx", "rx"] as const;
@@ -142,7 +197,23 @@ export type IssueCode =
   | "unknownBoard"
   | "variantTable"
   | "unknownDefaultBoard"
-  | "pinRolesMalformed";
+  | "pinRolesMalformed"
+  | "driverUnknown"
+  | "driverMissing"
+  | "keyMissing"
+  | "keyExtra"
+  | "keyValue"
+  | "backendShared"
+  | "touchNeedsDisplay"
+  | "touchDisplayDriver"
+  | "badRotation"
+  | "badScale"
+  | "badSpi"
+  | "calibration"
+  | "assetName"
+  | "tooManyAssets"
+  | "firmwareVersion"
+  | "firmwareVariant";
 
 export interface Issue {
   severity: Severity;
@@ -152,6 +223,8 @@ export interface Issue {
   /** The GPIO the issue is about, for the pin diagram. */
   gpio?: number;
   role?: string;
+  /** The field the issue is about, shown next to it: `display.cs`, `touch.x-min`, `assets`, `firmware.version`. */
+  field?: string;
 }
 
 export interface PinUse {
@@ -220,23 +293,97 @@ function displayPins(tables: BoardTables): Array<{ kind: "display" | "touch"; ke
   return out;
 }
 
-/** Validates the manifest for one firmware profile and lays out its GPIO grid. */
-export function analyze(m: ManifestModel, profile: BoardProfile): Analysis {
-  const wiring = profile.wiring;
-  const tables = m.boards[wiring] ?? EMPTY_TABLES;
+/** Checks that do not depend on a board: role names, board keys, assets and the firmware pin. */
+export function fileIssues(m: ManifestModel): Issue[] {
   const issues: Issue[] = [];
   const add = (severity: Severity, code: IssueCode, params: Issue["params"] = {}, extra: Partial<Issue> = {}) =>
     issues.push({ severity, code, params, ...extra });
-
-  // Whole-file checks.
   if (m.pinRolesMalformed) add("error", "pinRolesMalformed");
   for (const r of m.pinRoles) if (!validRoleName(r)) add("error", "badRoleName", { role: r, table: "requirements" }, { role: r });
   for (const name of Object.keys(m.boards)) {
     const p = profileByName(name);
-    if (!p) add("error", "unknownBoard", { board: name });
-    else if (p.wiring !== p.name) add("error", "variantTable", { board: name, wiring: p.wiring });
+    if (!p) add("error", "unknownBoard", { board: name }, { field: `board.${name}` });
+    else if (p.wiring !== p.name) add("error", "variantTable", { board: name, wiring: p.wiring }, { field: `board.${name}` });
   }
   if (m.defaultBoard !== null && !profileByName(m.defaultBoard)) add("error", "unknownDefaultBoard", { board: m.defaultBoard });
+  if (m.assets.length > MAX_ASSETS) add("error", "tooManyAssets", { count: m.assets.length, max: MAX_ASSETS }, { field: "assets" });
+  for (const [name] of m.assets) if (!validAssetName(name)) add("error", "assetName", { name }, { field: `assets.${name}` });
+  if (m.firmware) {
+    const v = m.firmware.version;
+    if (v === null || !validFirmwareVersion(v)) add("error", "firmwareVersion", { version: v ?? "" }, { field: "firmware.version" });
+    const variant = m.firmware.variant;
+    if (variant !== null && !(FIRMWARE_VARIANTS as readonly string[]).includes(variant)) {
+      add("error", "firmwareVariant", { variant }, { field: "firmware.variant" });
+    }
+  }
+  return issues;
+}
+
+/** A non-negative integer as written, or null. */
+function uint(v: unknown): number | null {
+  const r = roleValue(v);
+  return r.kind === "pin" ? r.pin : null;
+}
+
+/** The checks of `build_display` / `build_touch` that the board data can decide. */
+function backendIssues(
+  tables: BoardTables,
+  profile: BoardProfile,
+  wiring: string,
+  add: (severity: Severity, code: IssueCode, params?: Issue["params"], extra?: Partial<Issue>) => void,
+): void {
+  for (const kind of ["display", "touch"] as const) {
+    const t = tables[kind];
+    if (!t) continue;
+    const at = `[board.${wiring}.${kind}]`;
+    const driver = typeof t.driver === "string" ? t.driver : null;
+    const spec = driver === null ? undefined : BACKENDS[kind][driver];
+    if (!spec) {
+      add("error", "driverUnknown", { at, driver: driver ?? "", known: Object.keys(BACKENDS[kind]).join(", ") }, { field: `${kind}.driver` });
+      continue;
+    }
+    const has = kind === "display" ? profile.displayDrivers : profile.touchDrivers;
+    if (!has.includes(driver!)) {
+      add("error", "driverMissing", { at, driver: driver!, board: profile.name, has: has.join(", ") || "none" }, { field: `${kind}.driver` });
+    }
+    const allowed = new Set(["driver", ...spec.required, ...spec.optional]);
+    for (const k of spec.required) if (t[k] === undefined) add("error", "keyMissing", { at, driver: driver!, key: k }, { field: `${kind}.${k}` });
+    for (const k of Object.keys(t)) {
+      if (!allowed.has(k)) add("error", "keyExtra", { at, driver: driver!, key: k }, { field: `${kind}.${k}` });
+      else if (k !== "driver" && uint(t[k]) === null) add("error", "keyValue", { at, key: k }, { field: `${kind}.${k}` });
+    }
+    const rotation = uint(t.rotation);
+    if (rotation !== null && !(ROTATIONS as readonly number[]).includes(rotation)) add("error", "badRotation", { at, value: rotation }, { field: `${kind}.rotation` });
+    const scale = uint(t.scale);
+    if (scale !== null && (scale < 1 || scale > MAX_SCALE)) add("error", "badScale", { at, value: scale, max: MAX_SCALE }, { field: `${kind}.scale` });
+    const spi = uint(t.spi);
+    if (spi !== null && spi >= MAX_SPI) add("error", "badSpi", { at, value: spi, max: MAX_SPI - 1 }, { field: `${kind}.spi` });
+    if (kind === "touch") {
+      const d = tables.display;
+      const want = TOUCH_OVER[driver!]!;
+      if (!d) add("error", "touchNeedsDisplay", { at, wiring }, { field: "touch.driver" });
+      else if (d.driver !== want) add("error", "touchDisplayDriver", { at, driver: driver!, want, got: String(d.driver) }, { field: "touch.driver" });
+      if (driver === "xpt2046") {
+        for (const axis of ["x", "y"]) {
+          const lo = uint(t[`${axis}-min`]);
+          const hi = uint(t[`${axis}-max`]);
+          if (lo !== null && hi !== null && (lo === hi || Math.max(lo, hi) > XPT2046_RAW_MAX)) {
+            add("error", "calibration", { at, axis, max: XPT2046_RAW_MAX }, { field: `touch.${axis}-max` });
+          }
+        }
+      }
+    }
+  }
+}
+
+/** Validates the manifest for one firmware profile and lays out its GPIO grid. */
+export function analyze(m: ManifestModel, profile: BoardProfile): Analysis {
+  const wiring = profile.wiring;
+  const tables = m.boards[wiring] ?? EMPTY_TABLES;
+  const issues: Issue[] = fileIssues(m);
+  const add = (severity: Severity, code: IssueCode, params: Issue["params"] = {}, extra: Partial<Issue> = {}) =>
+    issues.push({ severity, code, params, ...extra });
+  backendIssues(tables, profile, wiring, add);
 
   // Bus pins in effect: moved ones, else the firmware's defaults.
   const fixedMux = profile.pinMux === "fixed";
@@ -318,9 +465,23 @@ export function analyze(m: ManifestModel, profile: BoardProfile): Analysis {
     if (pins.tx === pins.rx) add("error", "uartShared", { gpio: pins.tx }, { gpio: pins.tx });
   }
 
+  // Display and touch pins, against the pins in effect (`DisplayConfig::check`, `TouchConfig::check`).
+  const dpins = displayPins(tables);
+  dpins.forEach((d, i) => {
+    const p = { at: `[board.${wiring}.${d.kind}]`, signal: d.key, gpio: d.pin, board: profile.name, role: `${d.kind}.${d.key}` };
+    const extra = { gpio: d.pin, field: `${d.kind}.${d.key}` };
+    if (d.pin >= profile.gpioCount) add("error", "outOfRange", { ...p, max: profile.gpioCount - 1 }, extra);
+    else if (profile.reserved.includes(d.pin)) add("error", "reserved", p, extra);
+    else if (isBusPin(d.pin)) add("error", "busPin", p, extra);
+    else if (buses.uart1 && (buses.uart1.tx === d.pin || buses.uart1.rx === d.pin)) add("error", "uartPin", p, extra);
+    else {
+      const other = dpins.slice(0, i).find((x) => x.pin === d.pin);
+      if (other) add("error", "backendShared", { ...p, other: `${other.kind}.${other.key}` }, extra);
+    }
+  });
+
   // Roles.
   const declared = new Set(m.pinRoles);
-  const dpins = displayPins(tables);
   const byPin = new Map<number, string[]>();
   for (const [role, v] of Object.entries(tables.roles)) {
     if (!validRoleName(role)) add("error", "badRoleName", { role, table: `board.${wiring}.roles` }, { role });

@@ -30,7 +30,9 @@
     "assets": "Assets",
     "firmware": "Firmware",
     "replay": "Replay files",
-    "issues": "Problems"
+    "issues": "Problems",
+    "backends": "Display and touch",
+    "backendsHint": "The board's display and touch backends; deploy writes them to the config slot."
   },
   "requirements": {
     "empty": "No roles. Add one to look up a pin by name.",
@@ -150,11 +152,105 @@
     "unknownBoard": "[board.{{board}}] names an unknown board.",
     "variantTable": "[board.{{board}}] is a firmware variant; write its wiring in [board.{{wiring}}].",
     "unknownDefaultBoard": "[defaults] board = \"{{board}}\" names an unknown board.",
-    "pinRolesMalformed": "[requirements] pin-roles must be an array of role names."
+    "pinRolesMalformed": "[requirements] pin-roles must be an array of role names.",
+    "driverUnknown": "{{at}} driver = \"{{driver}}\" is not a known driver ({{known}}).",
+    "driverMissing": "{{at}} driver = \"{{driver}}\" is not in the firmware of {{board}} (it has: {{has}}).",
+    "keyMissing": "{{at}} needs {{key}} for driver {{driver}}.",
+    "keyExtra": "{{at}} {{key}} is not a key of driver {{driver}}.",
+    "keyValue": "{{at}} {{key}} must be a whole number.",
+    "backendShared": "{{at}} {{signal}} = {{gpio}} is also {{other}}.",
+    "touchNeedsDisplay": "{{at}} needs a [board.{{wiring}}.display] entry to lie over.",
+    "touchDisplayDriver": "{{at}} driver {{driver}} lies over a {{want}} display, but the display is {{got}}.",
+    "badRotation": "{{at}} rotation = {{value}} must be 0, 90, 180 or 270.",
+    "badScale": "{{at}} scale = {{value}} must be 1 to {{max}}.",
+    "badSpi": "{{at}} spi = {{value}} must be 0 to {{max}}.",
+    "calibration": "{{at}} {{axis}}-min and {{axis}}-max must differ and stay within 0 to {{max}}.",
+    "assetName": "[assets] {{name}} is not a valid asset name.",
+    "tooManyAssets": "[assets] has {{count}} entries; at most {{max}} are allowed.",
+    "firmwareVersion": "[firmware] version = \"{{version}}\" is not a release version (like 0.1.0).",
+    "firmwareVariant": "[firmware] variant = \"{{variant}}\" must be notrace or trace."
   },
   "command": {
     "openVisual": "Open wasmicon.toml (Visual)",
     "openText": "Open wasmicon.toml (Text)",
     "toggleMode": "Toggle wasmicon.toml Visual/Text View"
+  },
+  "backend": {
+    "display": "Display",
+    "touch": "Touch",
+    "noDrivers": {
+      "display": "The firmware of {{board}} has no display driver.",
+      "touch": "The firmware of {{board}} has no touch driver."
+    },
+    "noEntry": "No entry",
+    "over": "over {{display}}",
+    "notInFirmware": "not in this board's firmware",
+    "noDriver": "No driver key",
+    "notSet": "Not set",
+    "keyLabel": "{{kind}} {{key}}",
+    "driver": "Driver",
+    "driverLabel": "{{kind}} driver",
+    "removeKey": "Remove",
+    "draftHint": "Pick {{keys}}, then write the entry.",
+    "write": "Write Entry",
+    "cancel": "Cancel",
+    "removesTouch": "The touch entry lies over this display: remove it first, or the check fails.",
+    "touchHint": "A touch driver lies over a display driver: {{pairs}}.",
+    "default": {
+      "rotation": "Default (90)",
+      "scale": "Default (1)",
+      "spi": "Default (0)"
+    },
+    "tab5": {
+      "display": "The Tab5 display needs no pins: the firmware knows them.",
+      "touch": "The Tab5 touch panel needs no pins: the firmware knows them."
+    }
+  },
+  "field": {
+    "notNumber": "A whole number from 0 to {{max}}."
+  },
+  "boards": {
+    "label": "Board",
+    "hint": "Each board has its own wiring table. The status bar board is checked against it.",
+    "followStatus": "{{board}} (status bar)",
+    "add": "Add Board",
+    "addLabel": "Board to add",
+    "remove": "Remove Board",
+    "removeHint": "Removes every [board.{{wiring}}] table: wiring, buses, display and touch.",
+    "written": "has tables",
+    "notWritten": "no tables yet"
+  },
+  "assetsEdit": {
+    "name": "Name",
+    "file": "File",
+    "add": "Add Asset",
+    "remove": "Remove {{name}}",
+    "newName": "Asset name",
+    "newFile": "Path relative to wasmicon.toml",
+    "limit": "{{count}} of {{max}} assets",
+    "badName": "1 to 32 of a-z, 0-9, -, _ and ., starting with a letter or a digit.",
+    "duplicate": "{{name}} is already an asset."
+  },
+  "firmwareEdit": {
+    "pin": "Pin a Release",
+    "unpin": "Unpin",
+    "version": "Version",
+    "variant": "Variant",
+    "variantDefault": "Default (notrace)",
+    "hint": "check and deploy compare the board's build with this pin."
+  },
+  "replayEdit": {
+    "i2c": "I2C replay file",
+    "uart": "UART replay file",
+    "placeholder": "Path relative to wasmicon.toml"
+  },
+  "roleEdit": {
+    "rename": "Rename {{role}}",
+    "renameHint": "Renames the role in pin-roles and in every board's wiring table.",
+    "removeEverywhere": "Remove {{role}} everywhere"
+  },
+  "history": {
+    "undo": "Undo",
+    "redo": "Redo"
   }
 }

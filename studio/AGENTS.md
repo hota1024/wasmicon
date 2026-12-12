@@ -23,5 +23,8 @@ of the root npm workspace. Remaining work and open questions: docs/TODO.md §10.
   `src/state` (workbench and project stores), `src/ui` (workbench, primitives),
   `src/features/<feature>` (each feature's components, store and `commands()`),
   registered in `src/features/registry.ts`.
+- What a flash writes comes only from `src/core/pack` (`planDeploy`), which runs the
+  CLI's `deploy::decide` built for wasm32 (tools/studio-pack). Never build slot images
+  or config slots in TypeScript.
 - Verify from `studio/`: `npm ci && npm run typecheck && npm test && npx vite build`.
   Run it in the browser with `npm run dev` (Chrome or Edge).

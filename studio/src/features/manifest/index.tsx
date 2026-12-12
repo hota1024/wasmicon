@@ -2,12 +2,13 @@
 
 import { Toggle } from "@base-ui/react/toggle";
 import { ToggleGroup } from "@base-ui/react/toggle-group";
-import { useEffect, useState } from "react";
+import { Redo2, Undo2 } from "lucide-react";
+import { type KeyboardEvent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { boardLabel, profileByName } from "../../core/boards";
 import type { Command } from "../../core/commands";
 import { useProject } from "../../state/project";
-import { Button } from "../../ui/primitives";
+import { Button, IconButton } from "../../ui/primitives";
 import { CodeEditor } from "../editor";
 import { type ManifestMode, useManifestMode, useManifestUi } from "./store";
 import { MANIFEST_PATH, useManifest } from "./useManifest";
@@ -19,11 +20,21 @@ export function ManifestEditor({ path }: { path: string }) {
   const { t } = useTranslation();
   const mode = useManifestMode(path);
   const setMode = useManifestUi((st) => st.setMode);
-  const doc = useManifest(path);
+  const doc = useManifest(path, true);
   const profile = profileByName(doc.board);
 
+  // Visual edits have their own undo; the text view keeps Monaco's.
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (mode !== "visual" || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
+    const target = e.target as HTMLElement;
+    if (target.closest("input, textarea")) return;
+    e.preventDefault();
+    if (e.shiftKey) doc.redo();
+    else doc.undo();
+  };
+
   return (
-    <div className={s.root}>
+    <div className={s.root} onKeyDown={onKeyDown}>
       <div className={s.toolbar}>
         <ToggleGroup
           className={s.segmented}
@@ -45,6 +56,16 @@ export function ManifestEditor({ path }: { path: string }) {
           {t("manifest:boardLine", { board: boardLabel(doc.board) })}
           {profile && profile.wiring !== profile.name && ` (${t("manifest:readsWiring", { wiring: profile.wiring })})`}
         </span>
+        {mode === "visual" && (
+          <span className={s.history}>
+            <IconButton label={t("manifest:history.undo")} shortcut="Mod+Z" disabled={!doc.canUndo} onClick={() => doc.undo()}>
+              <Undo2 size={14} />
+            </IconButton>
+            <IconButton label={t("manifest:history.redo")} shortcut="Mod+Shift+Z" disabled={!doc.canRedo} onClick={() => doc.redo()}>
+              <Redo2 size={14} />
+            </IconButton>
+          </span>
+        )}
       </div>
       {mode === "text" ? (
         <div className={s.textBody}>

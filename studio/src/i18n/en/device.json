@@ -1,6 +1,7 @@
 {
   "command": {
     "flash": "Flash",
+    "flashSimulated": "Flash (Simulated, No Board)",
     "cancelFlash": "Cancel Flash"
   },
   "toolbar": {
@@ -8,23 +9,30 @@
     "buildHint": "Compile the project",
     "flash": "Flash",
     "flashing": "Flashing {{percent}}%",
-    "flashHint": "Build if needed, then flash the app to the board (simulated in this version)",
+    "flashHint": "Build if needed, check the app, then flash it to the board",
+    "flashSimulated": "Simulated flash: run the steps without a board; nothing is sent",
     "details": "Flash details"
   },
   "flash": {
     "title": "Flash to {{board}}",
-    "simulatedNotice": "Flashing is simulated in this version: the steps run, but nothing is sent to a device.",
-    "building": "Building the app...",
-    "done": "Flashed {{size}} to the app slot of {{board}}.",
+    "simulatedNotice": "This flash is simulated: the steps run, but nothing is sent to a device.",
+    "building": "Building and checking the app...",
+    "summary": "What is written",
+    "done": "Flashed the app ({{size}}) to {{board}} and reset it.",
     "doneSimulated": "Simulated flash finished ({{size}}). Nothing was written to {{board}}.",
     "cancelled": "Flash cancelled.",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "noCancel": "Writing cannot be cancelled: stopping now would leave a half-written slot.",
+    "selectBoard": "Select the board",
+    "selectBootsel": "Select the board in BOOTSEL mode",
+    "pinUnchecked": "wasmicon.toml pins the firmware {{pin}}. The Studio cannot read which firmware the board runs, so this is not checked; wasmicon deploy checks it.",
+    "jitUnchecked": "The app asks for the JIT tier. The Studio cannot read whether the board's firmware has it; on a firmware without it the app runs interpreted."
   },
   "stage": {
     "pack": "Packing the app",
     "connect": "Connecting to the board",
-    "erase": "Erasing the app slot",
-    "write": "Writing the app slot",
+    "erase": "Erasing flash",
+    "write": "Writing flash",
     "verify": "Verifying",
     "reset": "Resetting the board",
     "done": "Done"
@@ -42,7 +50,41 @@
     "rust": "Rust projects need a build server, which is not available in this version, so they cannot be flashed from the Studio.",
     "build": "The build failed. Fix the problems and flash again.",
     "unknownBoard": "Unknown board {{board}}.",
-    "tooLarge": "The app ({{size}} B) does not fit in the app slot of {{board}} ({{slot}} B).",
-    "flash": "Flashing failed: {{message}}"
+    "noFlasher": "{{board}} has no flasher, so it cannot be flashed from the Studio.",
+    "noWebSerial": "Flashing {{board}} needs Web Serial, which only Chromium-based browsers (Chrome, Edge) have. Open the Studio in one of them, or run a simulated flash.",
+    "noWebUsb": "Flashing {{board}} needs WebUSB, which only Chromium-based browsers (Chrome, Edge) have. Open the Studio in one of them, or run a simulated flash.",
+    "plan": "Could not prepare the flash: {{message}}",
+    "check": "The check failed for {{board}}, so nothing was flashed:",
+    "flash": "Flashing failed: {{message}}",
+    "notEsp": "{{board}} is not flashed over Web Serial.",
+    "regions": "The flash plan cannot be written: {{detail}}.",
+    "noPortSelected": "No serial port was selected. Flash again and pick the board's USB port.",
+    "needGesture": "The browser shows its port chooser only right after a click. Click Flash again.",
+    "openPort": "Could not get a serial port: {{detail}}",
+    "consoleGone": "The Console was disconnected before flashing started. Flash again to pick the port.",
+    "portBusy": "The port is in use by another program, such as wasmicon monitor, espflash or a serial monitor. Close it and flash again. ({{detail}})",
+    "portOpen": "The port is already open in the Studio (the UART terminal?). Disconnect it there and flash again.",
+    "noLoader": "Could not reach the chip's ROM loader ({{detail}}). Check the USB cable; if it still fails, hold BOOT, press RESET, release BOOT and flash again.",
+    "connect": "Could not connect to the board: {{detail}}",
+    "chipMismatch": "The connected chip is {{detected}}, but {{board}} is built for {{expected}}. Nothing was written; pick the matching board.",
+    "partialFirst": "Writing the {{what}} failed: {{detail}}. Nothing after it was written; the board may be parked in its loader. Flash again.",
+    "partialLater": "The {{previous}} is written but the {{what}} is not: {{detail}}. The board was not reset, so the new app does not run with the previous wiring table; it waits in its loader. Flash again."
+  },
+  "rp2": {
+    "no-webusb": "This browser has no WebUSB. Flash from a Chromium-based browser (Chrome, Edge).",
+    "needs-gesture-pair": "The browser needs a click to show its device chooser. Select the board, and the flash runs again.",
+    "needs-gesture-bootsel": "The board rebooted into BOOTSEL mode, which the browser treats as a new device. Select it (RP2 Boot), and the flash runs again.",
+    "no-device": "No board was selected.",
+    "busy": "The board's USB interface is in use (picotool, another tab, or a missing WinUSB driver on Windows): {{detail}}",
+    "no-interface": "The board has no PICOBOOT interface: {{detail}}",
+    "bootsel-timeout": "The board did not come back in BOOTSEL mode: {{detail}}",
+    "bad-request": "This cannot be flashed over WebUSB: {{detail}}",
+    "command-failed": "The boot ROM refused a command: {{detail}}",
+    "timeout": "A USB transfer timed out: {{detail}}",
+    "verify-mismatch": "What was read back differs from what was written: {{detail}}"
+  },
+  "firmware": {
+    "summary": "Firmware {{name}} to {{board}}",
+    "rp2Only": "Studio flashes firmware files to the RP2350 only. Use `wasmicon fw flash` for {{board}}."
   }
 }

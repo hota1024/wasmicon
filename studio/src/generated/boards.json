@@ -2,6 +2,7 @@
   "boards": [
     {
       "appSlotBytes": 65536,
+      "appSlotOffset": 1048576,
       "buses": {
         "i2c0": {
           "scl": 5,
@@ -55,6 +56,7 @@
     },
     {
       "appSlotBytes": 65536,
+      "appSlotOffset": 1048576,
       "buses": {
         "i2c0": {
           "scl": 5,
@@ -154,6 +156,7 @@
     },
     {
       "appSlotBytes": 1048576,
+      "appSlotOffset": 1048576,
       "buses": {
         "i2c0": {
           "scl": 9,
@@ -578,6 +581,7 @@
     },
     {
       "appSlotBytes": 1048576,
+      "appSlotOffset": 1048576,
       "buses": {
         "i2c0": {
           "scl": 9,
@@ -1002,6 +1006,7 @@
     },
     {
       "appSlotBytes": 1048576,
+      "appSlotOffset": 1048576,
       "buses": {
         "i2c0": {
           "scl": 9,
@@ -1424,6 +1429,7 @@
     },
     {
       "appSlotBytes": 65536,
+      "appSlotOffset": 1048576,
       "buses": {
         "i2c0": {
           "scl": 9,
@@ -1698,6 +1704,7 @@
     },
     {
       "appSlotBytes": 1048576,
+      "appSlotOffset": 1048576,
       "buses": {
         "i2c0": {
           "scl": 53,
@@ -2147,6 +2154,7 @@
     },
     {
       "appSlotBytes": 1048576,
+      "appSlotOffset": 1048576,
       "buses": {
         "i2c0": {
           "scl": 53,

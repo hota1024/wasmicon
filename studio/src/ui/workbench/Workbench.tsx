@@ -1,41 +1,32 @@
-// The workbench: top bar, activity bar, side bar, editor area, panel and status bar.
+// The workbench: top bar, activity bar, side bar, the dock and the status bar.
 //
-// The layout follows VS Code (so the command palette, panels and key bindings
+// The frame follows VS Code (so the command palette, views and key bindings
 // are where users expect them), with the board and the Build / Flash actions in
-// the top bar because every action targets one board.
+// the top bar because every action targets one board. Editors and tool panels
+// live in the dock (dock.tsx), where any tab can be dragged to split the screen.
 
 import { Allotment } from "allotment";
 import "allotment/dist/style.css";
-import { Cpu, Files, HardDriveDownload, Moon, Search, Sun, X } from "lucide-react";
+import { Cpu, Files, HardDriveDownload, Moon, Search, Sun } from "lucide-react";
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { commandForEvent, getCommand, runCommand } from "../../core/commands";
 import { boardLabel, profiles } from "../../core/boards";
-import { BuildPanel, ProblemsPanel } from "../../features/build";
 import { DeviceStatus, DeviceToolbar } from "../../features/device";
-import { CodeEditor } from "../../features/editor";
 import { FirmwareStatus, FirmwareView } from "../../features/firmware";
-import { ManifestEditor, PinsView } from "../../features/manifest";
+import { PinsView } from "../../features/manifest";
 import { CommandPalette } from "../../features/palette";
-import { ExplorerView, ProjectDialogs, Welcome } from "../../features/project";
-import { ConsolePanel, UartPanel } from "../../features/terminal";
-import { basename } from "../../core/vfs/types";
+import { ExplorerView, ProjectDialogs } from "../../features/project";
 import { useProject } from "../../state/project";
-import { type PanelTab, type SidebarView, useWorkbench } from "../../state/workbench";
-import { IconButton, Kbd, Select, cx } from "../primitives";
+import { type SidebarView, useWorkbench } from "../../state/workbench";
+import { IconButton, Kbd, Select } from "../primitives";
+import { Dock } from "./dock";
 import s from "./Workbench.module.css";
 
 const views: Array<{ id: SidebarView; icon: typeof Files; title: string; command: string }> = [
   { id: "explorer", icon: Files, title: "common:view.explorer", command: "view.explorer" },
   { id: "pins", icon: Cpu, title: "common:view.pins", command: "view.pins" },
   { id: "firmware", icon: HardDriveDownload, title: "common:view.firmware", command: "view.firmware" },
-];
-
-const panels: Array<{ id: PanelTab; title: string }> = [
-  { id: "console", title: "common:panel.console" },
-  { id: "uart", title: "common:panel.uart" },
-  { id: "build", title: "common:panel.build" },
-  { id: "problems", title: "common:panel.problems" },
 ];
 
 /** Runs a command bound to a key before Monaco or the page sees the key. */
@@ -56,7 +47,6 @@ function useGlobalKeybindings(): void {
 export function Workbench() {
   useGlobalKeybindings();
   const sidebarVisible = useWorkbench((st) => st.sidebarVisible);
-  const panelVisible = useWorkbench((st) => st.panelVisible);
   return (
     <div className={s.root}>
       <TopBar />
@@ -68,14 +58,7 @@ export function Workbench() {
               <Sidebar />
             </Allotment.Pane>
             <Allotment.Pane>
-              <Allotment vertical proportionalLayout={false}>
-                <Allotment.Pane minSize={120}>
-                  <EditorArea />
-                </Allotment.Pane>
-                <Allotment.Pane preferredSize={240} minSize={90} visible={panelVisible} snap>
-                  <PanelArea />
-                </Allotment.Pane>
-              </Allotment>
+              <Dock empty={EmptyDock} />
             </Allotment.Pane>
           </Allotment>
         </div>
@@ -108,7 +91,7 @@ function TopBar() {
       </div>
       <button type="button" className={s.search} onClick={() => openPalette(">")}>
         <Search size={13} />
-        <span>{t("palette:placeholderCommands", "Search commands")}</span>
+        <span>{t("palette:placeholderCommands")}</span>
         <Kbd binding={paletteKey} />
       </button>
       <div className={s.actions}>
@@ -164,58 +147,15 @@ function Sidebar() {
   );
 }
 
-function EditorArea() {
-  const { t } = useTranslation();
-  const fs = useProject((st) => st.fs);
-  const tabs = useProject((st) => st.tabs);
-  const active = useProject((st) => st.active);
-  const buffers = useProject((st) => st.buffers);
-  const openFile = useProject((st) => st.openFile);
-  const closeFile = useProject((st) => st.closeFile);
-  const setText = useProject((st) => st.setText);
-
-  if (!fs) return <Welcome />;
-  return (
-    <section className={s.editorArea}>
-      {tabs.length > 0 && (
-        <div className={s.tabs} role="tablist">
-          {tabs.map((p) => {
-            const b = buffers[p];
-            const dirty = !!b && b.text !== b.saved;
-            return (
-              <div key={p} role="tab" aria-selected={p === active} className={cx(s.tab, p === active && s.tabActive)} title={p}>
-                <button type="button" className={s.tabLabel} onClick={() => void openFile(p)}>
-                  {basename(p)}
-                </button>
-                <button type="button" className={s.tabClose} aria-label={t("common:close")} onClick={() => closeFile(p)} data-dirty={dirty}>
-                  <span className={s.dirtyDot} />
-                  <X size={12} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      <div className={s.editorBody}>
-        {active && basename(active) === "wasmicon.toml" ? (
-          <ManifestEditor key={active} path={active} />
-        ) : active ? (
-          <CodeEditor key={active} path={active} value={buffers[active]?.text ?? ""} onChange={(v) => setText(active, v)} />
-        ) : (
-          <EmptyEditor />
-        )}
-      </div>
-    </section>
-  );
-}
-
-function EmptyEditor() {
+/** Shown when every panel of the dock is closed: the key bindings to get going. */
+function EmptyDock() {
   const { t } = useTranslation();
   const rows: Array<[string, string]> = [
     ["palette.open", "palette:showCommands"],
     ["palette.quickOpen", "palette:goToFile"],
     ["build.run", "build:command.build"],
     ["device.flash", "device:command.flash"],
+    ["view.togglePanel", "common:command.togglePanel"],
   ];
   return (
     <div className={s.empty}>
@@ -235,45 +175,6 @@ function EmptyEditor() {
         })}
       </dl>
     </div>
-  );
-}
-
-function PanelArea() {
-  const { t } = useTranslation();
-  const tab = useWorkbench((st) => st.panelTab);
-  const showPanel = useWorkbench((st) => st.showPanel);
-  return (
-    <section className={s.panel}>
-      <div className={s.panelTabs} role="tablist">
-        {panels.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === p.id}
-            className={cx(s.panelTab, tab === p.id && s.panelTabActive)}
-            onClick={() => showPanel(p.id)}
-          >
-            {t(p.title)}
-          </button>
-        ))}
-      </div>
-      {/* Every panel stays mounted so terminals keep their scrollback. */}
-      <div className={s.panelBody}>
-        <div hidden={tab !== "console"} className={s.panelPane}>
-          <ConsolePanel />
-        </div>
-        <div hidden={tab !== "uart"} className={s.panelPane}>
-          <UartPanel />
-        </div>
-        <div hidden={tab !== "build"} className={s.panelPane}>
-          <BuildPanel />
-        </div>
-        <div hidden={tab !== "problems"} className={s.panelPane}>
-          <ProblemsPanel />
-        </div>
-      </div>
-    </section>
   );
 }
 

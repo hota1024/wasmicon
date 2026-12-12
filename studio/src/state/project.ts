@@ -13,6 +13,11 @@ export interface ProjectMeta {
   storage: "opfs" | "local";
 }
 
+/** Files opened with a viewer instead of the text editor. */
+export function isBinaryPath(path: string): boolean {
+  return /\.(wasm|bin|uf2|png|jpe?g|gif|psf|wad)$/i.test(path);
+}
+
 export interface Buffer {
   /** Current text in the editor. */
   text: string;
@@ -33,6 +38,8 @@ interface ProjectState {
   close(): void;
   openFile(path: string): Promise<void>;
   closeFile(path: string): void;
+  /** Makes an open tab the active one (the dock reports a tab the user clicked). */
+  setActive(path: string): void;
   /** Loads a file into a buffer without opening a tab (for the manifest editor and builds). */
   load(path: string): Promise<string>;
   setText(path: string, text: string): void;
@@ -70,7 +77,9 @@ export const useProject = create<ProjectState>()((set, get) => ({
   },
 
   async openFile(path) {
-    await get().load(path);
+    // Binary files get a tab but no text buffer: their viewer reads the bytes
+    // itself, and a buffer would let save write decoded text back over them.
+    if (!isBinaryPath(path)) await get().load(path);
     set((s) => ({ tabs: s.tabs.includes(path) ? s.tabs : [...s.tabs, path], active: path }));
   },
 
@@ -81,6 +90,10 @@ export const useProject = create<ProjectState>()((set, get) => ({
       const active = s.active === path ? (tabs[Math.min(i, tabs.length - 1)] ?? null) : s.active;
       return { tabs, active };
     });
+  },
+
+  setActive(path) {
+    if (get().active !== path && get().tabs.includes(path)) set({ active: path });
   },
 
   setText(path, text) {

@@ -5,18 +5,20 @@
 
 import type { SerialLine } from "../../core/device/types";
 
-interface WebSerialPort extends EventTarget {
+export interface WebSerialPort extends EventTarget {
   readonly readable: ReadableStream<Uint8Array> | null;
   readonly writable: WritableStream<Uint8Array> | null;
   open(options: { baudRate: number }): Promise<void>;
   close(): Promise<void>;
+  getInfo(): { usbVendorId?: number; usbProductId?: number };
 }
 
-interface WebSerial extends EventTarget {
+export interface WebSerial extends EventTarget {
   requestPort(options?: { filters?: unknown[] }): Promise<WebSerialPort>;
+  getPorts(): Promise<WebSerialPort[]>;
 }
 
-function webSerial(): WebSerial {
+export function webSerial(): WebSerial {
   const serial = (navigator as unknown as { serial?: WebSerial }).serial;
   if (!serial) throw new Error("Web Serial is not available in this browser");
   return serial;
@@ -69,6 +71,30 @@ export class WebSerialLine implements SerialLine {
     if (!port) return;
     await this.stop(port);
     this.detach();
+  }
+
+  /** The open port, if any; the flasher compares it with the ports it may use. */
+  get currentPort(): WebSerialPort | null {
+    return this.port;
+  }
+
+  /**
+   * Closes the port and hands it out, still granted, so a flasher can open it
+   * itself: an ESP board flashes over the same USB port its console uses.
+   */
+  async release(): Promise<WebSerialPort | null> {
+    const port = this.port;
+    if (!port) return null;
+    await this.stop(port);
+    this.detach();
+    return port;
+  }
+
+  /** Opens a port that is already granted (no chooser) and reads from it, as `connect` does. */
+  async adopt(port: WebSerialPort, baud: number): Promise<void> {
+    if (this.port) return;
+    await port.open({ baudRate: baud });
+    this.attach(port);
   }
 
   async write(data: Uint8Array): Promise<void> {

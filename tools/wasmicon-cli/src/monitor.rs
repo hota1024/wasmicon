@@ -113,6 +113,7 @@ impl Session {
     }
 
     /// The open port, for `console`, which reads it with timeouts.
+    #[cfg(feature = "host")]
     pub(crate) fn into_file(self) -> std::fs::File {
         self.file
     }

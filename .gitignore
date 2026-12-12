@@ -11,3 +11,5 @@ verify/usb-console/*.wasm
 verify/usb-console/*.bin
 verify/usb-console/*.uf2
 studio/dist/
+# tools/studio-pack built for wasm32 by `npm run pack-wasm`.
+studio/src/core/pack/build/

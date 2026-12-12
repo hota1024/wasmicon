@@ -74,7 +74,8 @@ pub struct Plan {
     /// padded to whole sectors (`pack::regions`).
     pub regions: [pack::Region; 2],
     /// The files handed to the flasher, in the order they are written (one
-    /// flasher call each, `Write`).
+    /// flasher call each, `Write`). Empty from `decide`, which writes no
+    /// file.
     pub writes: Vec<Write>,
     pub wasm_len: usize,
     /// The slot image: header + wasm.
@@ -178,33 +179,74 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
     let wasm = std::fs::read(&opts.path)
         .with_context(|| format!("cannot read `{}`", opts.path.display()))?;
 
+    let mut plan = decide(
+        &wasm,
+        &opts.path.display().to_string(),
+        board,
+        opts.manifest.as_ref(),
+        Flags {
+            flash_baud: opts.flash_baud,
+            ser: opts.ser.as_deref(),
+        },
+        crate::fw::store::manifest,
+    )?;
+    plan.writes = write_files(&opts.path, plan.slot.flasher, &plan.regions)?;
+    Ok(plan)
+}
+
+/// The flasher options `decide` refuses before anything is written.
+#[derive(Clone, Copy, Default)]
+pub struct Flags<'a> {
+    /// `--flash-baud`.
+    pub flash_baud: Option<u32>,
+    /// `--ser`.
+    pub ser: Option<&'a str>,
+}
+
+/// Checks the app and decides what goes to flash, without touching any
+/// file: the part of `prepare` that Wasmicon Studio runs too
+/// (tools/studio-pack), so the bytes it flashes are the ones `deploy`
+/// writes. `writes` is left empty.
+///
+/// `shown` names the app in the messages (`prepare` passes its path).
+/// `installed` looks up the release manifest installed for a version, as
+/// `fw::store::manifest` does (`fw::judged_profile_from`).
+///
+/// # Errors
+/// When `check` fails, the image does not fit the slot, a flasher option
+/// does not apply to the board's flasher, the wiring table is invalid, or a
+/// pinned build cannot read the config slot.
+pub fn decide(
+    wasm: &[u8],
+    shown: &str,
+    board: &'static Profile,
+    manifest: Option<&Manifest>,
+    flags: Flags<'_>,
+    installed: impl Fn(&str) -> Result<Option<crate::fw::manifest::Manifest>>,
+) -> Result<Plan> {
     // Never flash what does not run. Declared role names are part of the
     // guarantee (docs/app-workflow.md §4.7).
-    let facts = check::facts(&wasm)?;
-    let declared: Option<&[String]> = opts
-        .manifest
-        .as_ref()
+    let facts = check::facts(wasm)?;
+    let declared: Option<&[String]> = manifest
         .filter(|m| !m.pin_roles.is_empty())
         .map(|m| m.pin_roles.as_slice());
-    let provided = check::provided_roles(board, opts.manifest.as_ref());
+    let provided = check::provided_roles(board, manifest);
     if facts.failures() > 0 {
         bail!(
-            "check failed ({} failures common to every board); see `wasmicon check {}`",
+            "check failed ({} failures common to every board); see `wasmicon check {shown}`",
             facts.failures(),
-            opts.path.display()
         );
     }
-    let tables = check::Tables::of(opts.manifest.as_ref(), board);
+    let tables = check::Tables::of(manifest, board);
     // With a `[firmware]` pin, the pinned build's limits (docs/firmware-manager.md §7).
     let (judged, pinned_facts, judged_note) =
-        crate::fw::judged_profile(opts.manifest.as_ref(), board)?;
-    let verdict = check::judge(&wasm, judged, &facts, declared, &provided, tables);
+        crate::fw::judged_profile_from(manifest, board, installed)?;
+    let verdict = check::judge(wasm, judged, &facts, declared, &provided, tables);
     if !verdict.is_ok() {
         bail!(
-            "check failed ({} failures on {}); see `wasmicon check {} --board {}`",
+            "check failed ({} failures on {}); see `wasmicon check {shown} --board {}`",
             verdict.fails(),
             board.name,
-            opts.path.display(),
             board.name
         );
     }
@@ -214,24 +256,23 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
     // shares the arena with linear memory, so an app that fits interpreted
     // may not fit with the JIT: check that too before flashing, as `check`
     // does.
-    let jit = opts.manifest.as_ref().is_some_and(|m| m.jit);
-    if jit && let Err((_, e)) = check::instantiate_tier(&wasm, judged, true) {
+    let jit = manifest.is_some_and(|m| m.jit);
+    if jit && let Err((_, e)) = check::instantiate_tier(wasm, judged, true) {
         bail!(
-            "the JIT tier does not fit on {}: {e}; see `wasmicon check {} --board {}`",
+            "the JIT tier does not fit on {}: {e}; see `wasmicon check {shown} --board {}`",
             board.name,
-            opts.path.display(),
             board.name
         );
     }
-    let app = pack::build(&wasm, jit);
+    let app = pack::build(wasm, jit);
     let slot = pack::fits(board, app.len())?;
-    check_flash_baud(opts.flash_baud, slot.flasher)?;
-    check_ser(opts.ser.as_deref(), slot.flasher)?;
+    check_flash_baud(flags.flash_baud, slot.flasher)?;
+    check_ser(flags.ser, slot.flasher)?;
     // The wiring table (docs/app-workflow.md §3.9). The firmware has no
     // default table, so it is written every time. The UART line only for an
     // app that imports `uart`: it needs format version 7, which an older
     // firmware refuses whole, roles and all.
-    let wiring = match &opts.manifest {
+    let wiring = match manifest {
         Some(m) => m.wiring(board, facts.per_iface.contains_key("uart"))?,
         None => Wiring::EMPTY,
     };
@@ -239,20 +280,19 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         crate::fw::check_formats(f, wiring.version())?;
     }
     let regions = pack::regions(&app, board, &wiring)?;
-    let writes = write_files(&opts.path, slot.flasher, &regions)?;
 
     Ok(Plan {
         board,
         slot,
         regions,
-        writes,
+        writes: Vec::new(),
         wasm_len: wasm.len(),
         image_len: app.len(),
         crc: pack::crc_of(&app),
         jit,
         judged_note,
         expect: Expect {
-            pin: opts.manifest.as_ref().and_then(|m| m.pinned_build(board)),
+            pin: manifest.and_then(|m| m.pinned_build(board)),
             jit,
             devices: [
                 ("display", board.interfaces.display),
@@ -361,35 +401,8 @@ pub fn run(opts: &Options) -> Result<bool> {
     let plan = prepare(opts)?;
 
     print_summary(&plan, opts);
-    match &plan.roles {
-        Some(r) => println!("  wiring: {r}"),
-        None => println!(
-            "  wiring: none (no roles handed out; see [board.{}.roles] in wasmicon.toml)",
-            plan.board.wiring
-        ),
-    }
-    // Only when moved: a table without bus lines keeps the firmware's pins.
-    // deploy writes the slots without reading the firmware, so it cannot
-    // tell whether the firmware reads bus lines; it says what to look for.
-    if let Some(b) = &plan.buses {
-        println!("  buses: {b}");
-        println!("{}", BUS_FIRMWARE_NOTE);
-    }
-    if let Some(u) = &plan.uart {
-        println!("  uart: {u}");
-        println!("{}", UART_FIRMWARE_NOTE);
-    }
-    if let Some(d) = &plan.display {
-        println!("  display: {d}");
-    }
-    if let Some(t) = &plan.touch {
-        println!("  touch: {t}");
-    }
-    if let Some(pin) = &plan.expect.pin {
-        println!("  firmware: {pin} (pinned)");
-    }
-    if let Some(n) = &plan.judged_note {
-        println!("  {n}");
+    for line in detail_lines(&plan) {
+        println!("{line}");
     }
 
     let mode = Mode::of(opts, plan.slot.flasher);
@@ -879,13 +892,7 @@ pub fn jit_trace_build_command(board: &Profile, uart: bool) -> String {
 /// Offsets are flash offsets. The absolute address picotool works with
 /// means nothing on the ESP32 boards, which flash by offset.
 fn print_summary(plan: &Plan, opts: &Options) {
-    println!(
-        "{} -> {}  wasm {} B, crc32 {:08x}",
-        opts.path.display(),
-        plan.board.name,
-        plan.wasm_len,
-        plan.crc
-    );
+    println!("{}", head_line(plan, &opts.path.display().to_string()));
     let how = match (plan.slot.flasher, plan.writes.len()) {
         (Flasher::Picotool, _) => "one picotool load".to_string(),
         (Flasher::Espflash { .. }, 1) => "one espflash write-bin call".to_string(),
@@ -893,13 +900,7 @@ fn print_summary(plan: &Plan, opts: &Options) {
     };
     println!("  writes {} B to flash in {how}:", plan.flash_len());
     for r in &plan.regions {
-        println!(
-            "    {:<11} +{:#08x}  {:>6} B ({} B used)",
-            r.what,
-            r.offset,
-            r.bytes.len(),
-            r.content
-        );
+        println!("{}", region_line(r));
     }
     let gap = plan.flash_len() - plan.regions.iter().map(|r| r.bytes.len()).sum::<usize>();
     if gap > 0 {
@@ -914,6 +915,67 @@ fn print_summary(plan: &Plan, opts: &Options) {
         .map(|w| w.path.display().to_string())
         .collect();
     println!("  files: {}", files.join(", "));
+}
+
+/// The first line of the summary: the app, the board, the wasm size and the
+/// image's CRC, which the device's log repeats.
+#[must_use]
+pub fn head_line(plan: &Plan, shown: &str) -> String {
+    format!(
+        "{shown} -> {}  wasm {} B, crc32 {:08x}",
+        plan.board.name, plan.wasm_len, plan.crc
+    )
+}
+
+/// One region of the summary: where it goes, its size in flash and how much
+/// of it has meaning.
+#[must_use]
+pub fn region_line(r: &pack::Region) -> String {
+    format!(
+        "    {:<11} +{:#08x}  {:>6} B ({} B used)",
+        r.what,
+        r.offset,
+        r.bytes.len(),
+        r.content
+    )
+}
+
+/// The lines after the regions: the wiring table, the bus and UART pins it
+/// moves (with what they need of the firmware), the display and touch
+/// entries, the pin and which limits judged the app.
+#[must_use]
+pub fn detail_lines(plan: &Plan) -> Vec<String> {
+    let mut lines = vec![match &plan.roles {
+        Some(r) => format!("  wiring: {r}"),
+        None => format!(
+            "  wiring: none (no roles handed out; see [board.{}.roles] in wasmicon.toml)",
+            plan.board.wiring
+        ),
+    }];
+    // Only when moved: a table without bus lines keeps the firmware's pins.
+    // deploy writes the slots without reading the firmware, so it cannot
+    // tell whether the firmware reads bus lines; it says what to look for.
+    if let Some(b) = &plan.buses {
+        lines.push(format!("  buses: {b}"));
+        lines.push(BUS_FIRMWARE_NOTE.to_string());
+    }
+    if let Some(u) = &plan.uart {
+        lines.push(format!("  uart: {u}"));
+        lines.push(UART_FIRMWARE_NOTE.to_string());
+    }
+    if let Some(d) = &plan.display {
+        lines.push(format!("  display: {d}"));
+    }
+    if let Some(t) = &plan.touch {
+        lines.push(format!("  touch: {t}"));
+    }
+    if let Some(pin) = &plan.expect.pin {
+        lines.push(format!("  firmware: {pin} (pinned)"));
+    }
+    if let Some(n) = &plan.judged_note {
+        lines.push(format!("  {n}"));
+    }
+    lines
 }
 
 impl Plan {

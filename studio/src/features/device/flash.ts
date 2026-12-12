@@ -1,14 +1,34 @@
-// The Flash action: build if the sources changed, check the app slot, then hand the module to the (simulated) flasher.
+// The Flash action: build if needed, plan the deploy as the CLI does, then write the regions with the board's flasher.
+//
+// The real path picks the flasher from the board profile: esptool-js over
+// Web Serial for an espflash board (./esp), PICOBOOT over WebUSB for a
+// picotool board (./rp2). The simulated path (`device.flashSimulated`) runs
+// the same build, check and plan but sends nothing, and says so everywhere.
+//
+// The browser shows its port chooser only during a click, so everything up
+// to choosing the ESP port runs synchronously in the click handler, before
+// the build's first await.
 
 import i18n from "i18next";
 import { create } from "zustand";
-import { boardLabel, profileByName } from "../../core/boards";
+import { type BoardProfile, boardLabel, profileByName } from "../../core/boards";
 import { detectLanguage } from "../../core/build/types";
-import type { FlashProgress, Flasher } from "../../core/device/types";
 import { SimulatedFlasher } from "../../core/device/simulated";
+import {
+  type FlashProgress,
+  type FlashRegion,
+  type FlashRequest,
+  type Flasher,
+  hasWebSerial,
+  hasWebUsb,
+} from "../../core/device/types";
+import { planDeploy } from "../../core/pack";
 import { useProject } from "../../state/project";
 import { useWorkbench } from "../../state/workbench";
 import { ensureBuilt } from "../build";
+import { DeviceError, isAbortError, messageOf } from "./errors";
+import { EspFlasher, leaseEspPort } from "./esp";
+import { type GestureKind, Rp2FlashError, Rp2Flasher } from "./rp2";
 
 export type FlashStatus = "idle" | "building" | "flashing" | "done" | "failed" | "cancelled";
 
@@ -17,10 +37,27 @@ export interface FlashState {
   progress: FlashProgress | null;
   /** Translated reason when status is "failed". */
   error: string | null;
+  /** The check's findings when it refused the app. */
+  problems: string[];
+  /** The `wasmicon check --board` report when the check refused the app. */
+  check: string[];
+  /** The deploy plan's summary lines (slot, roles, buses, uart). */
+  summary: string[];
+  /**
+   * What `deploy` would read from the board's firmware before writing (a
+   * `[firmware]` pin, `[runtime] jit`). The Studio does not read the board,
+   * so these are only shown.
+   */
+  unchecked: { pin: string | null; jit: boolean };
   board: string | null;
+  /** Size of the built module. */
   size: number | null;
-  /** Whether the last flash only simulated the transfer. */
+  /** Whether this flash only simulates the transfer. */
   simulated: boolean;
+  /** Whether Cancel still leaves the board as it was. */
+  cancellable: boolean;
+  /** Set when the RP2350 flasher needs a click to show the browser's device chooser. */
+  gesture: GestureKind | null;
   finishedAt: number | null;
 }
 
@@ -28,34 +65,115 @@ const idle: FlashState = {
   status: "idle",
   progress: null,
   error: null,
+  problems: [],
+  check: [],
+  summary: [],
+  unchecked: { pin: null, jit: false },
   board: null,
   size: null,
-  simulated: true,
+  simulated: false,
+  cancellable: true,
+  gesture: null,
   finishedAt: null,
 };
 
 export const useFlash = create<FlashState>()(() => ({ ...idle }));
 
-/** Every board is flashed by the simulated flasher in this version (core/device/simulated.ts). */
-const flasher: Flasher = new SimulatedFlasher();
+export type FlashMode = "device" | "simulated";
+
+/**
+ * Which flasher writes `profile`, or the device-namespace error key that says
+ * why none can. `webSerial` and `webUsb` say what the browser has.
+ */
+export function flasherKind(
+  profile: BoardProfile | undefined,
+  mode: FlashMode,
+  env: { webSerial: boolean; webUsb: boolean },
+): { kind: "simulated" | "esp" | "rp2" } | { error: string } {
+  if (!profile) return { error: "unknownBoard" };
+  if (mode === "simulated") return { kind: "simulated" };
+  switch (profile.flasher) {
+    case "espflash":
+      return env.webSerial ? { kind: "esp" } : { error: "noWebSerial" };
+    case "picotool":
+      return env.webUsb ? { kind: "rp2" } : { error: "noWebUsb" };
+    default:
+      return { error: "noFlasher" };
+  }
+}
+
+/** Stages after which stopping an ESP flash would leave a half-written slot (esp/index.ts). */
+const ESP_CANCELLABLE: ReadonlySet<FlashProgress["stage"]> = new Set(["pack", "connect"]);
+
+/** Kept across flashes: it remembers the board's serial number for the BOOTSEL step. */
+const rp2 = new Rp2Flasher();
 
 let controller: AbortController | null = null;
+/** The last request, so a flash interrupted for a click can run again with it. */
+let lastRequest: FlashRequest | null = null;
 
 const set = (p: Partial<FlashState>) => useFlash.setState(p);
-const fail = (error: string) => set({ status: "failed", error, progress: null, finishedAt: Date.now() });
+const fail = (error: string, extra: Partial<FlashState> = {}) =>
+  set({ status: "failed", error, progress: null, finishedAt: Date.now(), ...extra });
 
 export function isFlashing(): boolean {
   const s = useFlash.getState().status;
   return s === "building" || s === "flashing";
 }
 
-/** Builds when needed and flashes the module to the selected board's app slot. */
-export async function flashApp(): Promise<void> {
-  if (isFlashing()) return;
+/**
+ * Builds when needed, checks and packs the app as `wasmicon deploy` does, and
+ * flashes it. Call it straight from the click (or key press) handler.
+ */
+export function flashApp(mode: FlashMode = "device"): Promise<void> {
+  if (isFlashing()) return Promise.resolve();
   const { fs } = useProject.getState();
+  if (!fs) return Promise.resolve();
   const board = useWorkbench.getState().board;
-  if (!fs) return;
+  const label = boardLabel(board);
+  const profile = profileByName(board);
+
+  const choice = flasherKind(profile, mode, { webSerial: hasWebSerial(), webUsb: hasWebUsb() });
+  if ("error" in choice) {
+    set({ ...idle, board, simulated: mode === "simulated" });
+    fail(i18n.t(`device:error.${choice.error}`, { board: label }));
+    return Promise.resolve();
+  }
+  // Synchronous up to here: leaseEspPort may call requestPort, which needs this click.
+  const flasher: Flasher =
+    choice.kind === "simulated" ? new SimulatedFlasher() : choice.kind === "esp" ? new EspFlasher(leaseEspPort()) : rp2;
   set({ ...idle, status: "building", board, simulated: flasher.simulated });
+  return buildAndFlash(flasher, board);
+}
+
+/**
+ * Flashes a firmware image (core/firmware has read and checked it) to the
+ * selected board over PICOBOOT, with the same progress, cancel and click
+ * flow as an app. Only the RP2350 is flashed this way; the ESP32 boards need
+ * flashable binaries the release does not ship yet (docs/TODO.md §10).
+ */
+export function flashFirmware(board: string, regions: FlashRegion[], name: string): Promise<void> {
+  if (isFlashing()) return Promise.resolve();
+  const profile = profileByName(board);
+  const choice = flasherKind(profile, "device", { webSerial: hasWebSerial(), webUsb: hasWebUsb() });
+  const size = regions.reduce((n, r) => n + r.bytes.length, 0);
+  set({ ...idle, board, simulated: false, size, summary: [i18n.t("device:firmware.summary", { name, board: boardLabel(board) })] });
+  if ("error" in choice) {
+    fail(i18n.t(`device:error.${choice.error}`, { board: boardLabel(board) }));
+    return Promise.resolve();
+  }
+  if (choice.kind !== "rp2") {
+    fail(i18n.t("device:firmware.rp2Only", { board: boardLabel(board) }));
+    return Promise.resolve();
+  }
+  lastRequest = { board, regions, firmware: { version: name, bytes: new Uint8Array(0) } };
+  // The click that started this is recent: Rp2Flasher may show the device chooser.
+  return runFlasher(rp2, lastRequest);
+}
+
+async function buildAndFlash(flasher: Flasher, board: string): Promise<void> {
+  const { fs } = useProject.getState();
+  if (!fs) return fail(i18n.t("device:error.build"));
 
   // A Rust project cannot be built here, so say so before attempting a build.
   if ((await detectLanguage(fs)) === "rust") return fail(i18n.t("device:error.rust"));
@@ -65,45 +183,97 @@ export async function flashApp(): Promise<void> {
     useWorkbench.getState().showPanel("problems");
     return fail(i18n.t("device:error.build"));
   }
-  const wasm = built.wasm;
-  set({ size: wasm.length });
+  set({ size: built.wasm.length });
 
-  const profile = profileByName(board);
-  if (!profile) return fail(i18n.t("device:error.unknownBoard", { board }));
-  if (profile.appSlotBytes !== null && wasm.length > profile.appSlotBytes) {
-    return fail(
-      i18n.t("device:error.tooLarge", { size: wasm.length, slot: profile.appSlotBytes, board: boardLabel(board) }),
-    );
+  // The open editor's text is what the user sees, so it wins over the file.
+  const project = useProject.getState();
+  let manifest: string | null = project.buffers["wasmicon.toml"]?.text ?? null;
+  if (manifest === null) {
+    try {
+      if (await fs.exists("wasmicon.toml")) manifest = await fs.readText("wasmicon.toml");
+    } catch {
+      manifest = null;
+    }
   }
 
-  let wiring: string | undefined;
+  let plan;
   try {
-    if (await fs.exists("wasmicon.toml")) wiring = await fs.readText("wasmicon.toml");
-  } catch {
-    // The wiring table is optional for the flash itself.
-  }
-
-  controller = new AbortController();
-  set({ status: "flashing" });
-  try {
-    await flasher.flash({ board, wasm, wiring }, (progress) => set({ progress }), controller.signal);
-    set({ status: "done", finishedAt: Date.now() });
+    plan = await planDeploy(built.wasm, manifest, board);
   } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
-      set({ status: "cancelled", progress: null, finishedAt: Date.now() });
+    return fail(i18n.t("device:error.plan", { message: messageOf(err) }));
+  }
+  set({ summary: plan.summary, unchecked: { pin: plan.pin, jit: plan.jit } });
+  if (!plan.ok) {
+    return fail(i18n.t("device:error.check", { board: boardLabel(board) }), {
+      problems: plan.problems,
+      check: plan.check,
+    });
+  }
+
+  lastRequest = { board, regions: plan.regions };
+  await runFlasher(flasher, lastRequest);
+}
+
+async function runFlasher(flasher: Flasher, req: FlashRequest): Promise<void> {
+  const esp = flasher instanceof EspFlasher;
+  controller = new AbortController();
+  set({ status: "flashing", error: null, gesture: null, cancellable: true });
+  try {
+    await flasher.flash(
+      req,
+      (progress) => set({ progress, cancellable: !esp || ESP_CANCELLABLE.has(progress.stage) }),
+      controller.signal,
+    );
+    set({ status: "done", finishedAt: Date.now(), cancellable: true });
+  } catch (err) {
+    if (isAbortError(err)) {
+      set({ status: "cancelled", progress: null, finishedAt: Date.now(), cancellable: true });
     } else {
-      fail(i18n.t("device:error.flash", { message: err instanceof Error ? err.message : String(err) }));
+      fail(describeError(err), {
+        cancellable: true,
+        gesture: err instanceof Rp2FlashError && err.code === "needs-gesture" ? (err.gesture ?? "pair") : null,
+      });
     }
   } finally {
     controller = null;
   }
 }
 
+/** A translated, readable reason for a flasher's failure. */
+export function describeError(err: unknown): string {
+  if (err instanceof DeviceError) return i18n.t(`device:error.${err.key}`, err.params);
+  if (err instanceof Rp2FlashError) {
+    const key = err.code === "needs-gesture" ? `needs-gesture-${err.gesture ?? "pair"}` : err.code;
+    return i18n.t(`device:rp2.${key}`, { detail: err.message });
+  }
+  return i18n.t("device:error.flash", { message: messageOf(err) });
+}
+
+/**
+ * Shows the RP2350 device chooser the last flash asked for, then flashes the
+ * same request again. Call it straight from the click handler.
+ */
+export function grantAndRetry(): Promise<void> {
+  const { gesture } = useFlash.getState();
+  const req = lastRequest;
+  if (!gesture || !req || isFlashing()) return Promise.resolve();
+  // requestAccess reaches requestDevice before its first await, inside this click.
+  const access = rp2.requestAccess(gesture);
+  set({ status: "flashing", error: null, gesture: null, progress: null, simulated: false });
+  return access.then(
+    () => runFlasher(rp2, req),
+    (err: unknown) => fail(describeError(err), { gesture: err instanceof Rp2FlashError && err.code === "needs-gesture" ? (err.gesture ?? gesture) : null }),
+  );
+}
+
 export function cancelFlash(): void {
-  controller?.abort();
+  if (useFlash.getState().cancellable) controller?.abort();
 }
 
 // A flash result belongs to the project it was made from.
 useProject.subscribe((s, prev) => {
-  if (s.meta?.id !== prev.meta?.id && !isFlashing()) useFlash.setState({ ...idle });
+  if (s.meta?.id !== prev.meta?.id && !isFlashing()) {
+    lastRequest = null;
+    useFlash.setState({ ...idle });
+  }
 });

@@ -113,79 +113,168 @@
   overflow: auto;
 }
 
-.editorArea {
-  display: flex;
-  flex-direction: column;
+/* The dock wrapper. It carries dockview's dark theme class for the layout
+   variables and maps every color to a design token, so the light theme
+   follows the tokens too. */
+:global(.dockview-theme-dark).dock {
   height: 100%;
-  background: var(--bg-base);
+  color-scheme: inherit;
+  --dv-group-view-background-color: var(--bg-base);
+  --dv-tabs-and-actions-container-background-color: var(--bg-surface);
+  --dv-tabs-and-actions-container-height: var(--tab-height);
+  --dv-tabs-and-actions-container-font-size: var(--text-md);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--bg-base);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--bg-surface);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--bg-base);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--bg-surface);
+  --dv-activegroup-visiblepanel-tab-color: var(--fg-default);
+  --dv-activegroup-hiddenpanel-tab-color: var(--fg-muted);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--fg-muted);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--fg-subtle);
+  --dv-tab-divider-color: var(--border-subtle);
+  --dv-separator-border: var(--border-subtle);
+  --dv-paneview-header-border-color: var(--border-subtle);
+  --dv-paneview-active-outline-color: var(--accent);
+  --dv-drag-over-background-color: color-mix(in srgb, var(--accent) 16%, transparent);
+  --dv-drag-over-border-color: var(--accent);
+  --dv-edge-dock-indicator-color: var(--accent);
+  --dv-icon-hover-background-color: var(--bg-hover);
+  --dv-active-sash-color: var(--accent);
+  --dv-context-menu-background-color: var(--bg-overlay);
+  --dv-context-menu-color: var(--fg-default);
+  --dv-tabs-container-scrollbar-color: var(--border-strong);
 }
-.tabs {
-  display: flex;
-  height: var(--tab-height);
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  overflow-x: auto;
-  scrollbar-width: none;
+/* Tabs. The strip is the surface color; the active tab takes the content's
+   background so it reads as one sheet with its pane, and a 2px line marks it
+   (the accent in the focused group, a quiet line elsewhere). */
+.dock :global(.dv-tabs-and-actions-container) {
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
 }
-.tab {
-  display: flex;
-  align-items: center;
+.dock :global(.dv-tab) {
+  position: relative;
+  padding: 0;
+  font-family: var(--font-ui);
   border-right: 1px solid var(--border-subtle);
-  color: var(--fg-muted);
+  transition: background var(--duration-fast), color var(--duration-fast);
 }
-.tabActive {
-  background: var(--bg-base);
-  color: var(--fg-default);
-  box-shadow: inset 0 1px 0 var(--accent);
-}
-.tabLabel {
-  height: 100%;
-  padding: 0 var(--space-2) 0 var(--space-5);
-  border: none;
-  background: none;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.tabClose {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin-right: var(--space-3);
-  border: none;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--fg-subtle);
-  cursor: pointer;
-}
-.tabClose:hover {
+.dock :global(.dv-tab.dv-inactive-tab:hover) {
   background: var(--bg-hover);
   color: var(--fg-default);
 }
-.dirtyDot {
+/* Only the focused group's tab gets a top line: elsewhere it would sit right
+   under the separator between groups and read as a double border. */
+.dock :global(.dv-groupview.dv-active-group .dv-tab.dv-active-tab)::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: var(--accent);
+}
+/* The active tab covers the strip's bottom line so it joins its pane. */
+.dock :global(.dv-tab.dv-active-tab)::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 1px;
+  background: var(--dv-activegroup-visiblepanel-tab-background-color);
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 100%;
+  padding: 0 var(--space-2) 0 var(--space-5);
+  font-size: var(--text-sm);
+  user-select: none;
+}
+.tabIcon {
+  flex: none;
+  color: var(--fg-subtle);
+}
+:global(.dv-active-tab) .tabIcon[data-kind="code"] {
+  color: var(--accent);
+}
+:global(.dv-active-tab) .tabIcon[data-kind="config"] {
+  color: var(--warning);
+}
+:global(.dv-active-tab) .tabIcon[data-kind="binary"] {
+  color: var(--success);
+}
+:global(.dv-active-tab) .tabIcon {
+  color: var(--fg-muted);
+}
+.tabTitle {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tabCount {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--space-2);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 22%, transparent);
+  color: var(--danger);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  text-align: center;
+}
+.tabClose {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-left: var(--space-1);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-muted);
+  cursor: pointer;
+  visibility: hidden;
+}
+.tabClose:hover {
+  background: var(--bg-active);
+  color: var(--fg-default);
+}
+.tabClose > * {
+  grid-area: 1 / 1;
+}
+.tab:hover .tabClose,
+:global(.dv-active-tab) .tabClose,
+.tab[data-dirty="true"] .tabClose {
+  visibility: visible;
+}
+.tabDot {
   display: none;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--fg-muted);
 }
-.tabClose[data-dirty="true"] .dirtyDot {
+.tab[data-dirty="true"] .tabDot {
   display: block;
 }
-.tabClose[data-dirty="true"] svg {
+.tab[data-dirty="true"] .tabX {
   display: none;
 }
-.tabClose[data-dirty="true"]:hover .dirtyDot {
+.tab[data-dirty="true"] .tabClose:hover .tabDot {
   display: none;
 }
-.tabClose[data-dirty="true"]:hover svg {
+.tab[data-dirty="true"] .tabClose:hover .tabX {
   display: block;
 }
-.editorBody {
-  flex: 1;
-  min-height: 0;
-  position: relative;
+.toolPane {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-surface);
+}
+.unsupported {
+  padding: var(--space-6);
+  color: var(--fg-muted);
 }
 
 .empty {
@@ -219,49 +308,6 @@
 }
 .hintRow dd {
   margin: 0;
-}
-
-.panel {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-.panelTabs {
-  display: flex;
-  gap: var(--space-2);
-  padding: 0 var(--space-4);
-  height: 30px;
-  align-items: stretch;
-}
-.panelTab {
-  padding: 0 var(--space-4);
-  border: none;
-  border-bottom: 1px solid transparent;
-  background: none;
-  color: var(--fg-muted);
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-.panelTab:hover {
-  color: var(--fg-default);
-}
-.panelTabActive {
-  color: var(--fg-default);
-  border-bottom-color: var(--accent);
-}
-.panelBody {
-  flex: 1;
-  min-height: 0;
-  position: relative;
-}
-.panelPane {
-  position: absolute;
-  inset: 0;
-}
-.panelPane[hidden] {
-  display: none;
 }
 
 .statusbar {

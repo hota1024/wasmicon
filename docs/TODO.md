@@ -2491,9 +2491,10 @@ implemented.
 A browser development environment: projects, a Monaco editor with Vim mode, a command
 palette, the visual `wasmicon.toml` editor with a GPIO diagram, the AssemblyScript build,
 and the USB console and UART terminals over Web Serial. Chromium-based browsers only
-(Web Serial, WebUSB, File System Access). The first version is a working mock: the build
-is real; the serial terminals are implemented but not yet run on a board; flashing and
-the firmware catalog are simulated.
+(Web Serial, WebUSB, File System Access). The build, the deploy check and the slot
+images are real (the CLI's own code, built for wasm32 as tools/studio-pack); app
+flashing and the serial terminals are implemented but not yet run on a board; the
+firmware catalog is simulated.
 
 ### Open questions (owner decisions; the text cites them as §10-1 ... §10-5)
 
@@ -2525,11 +2526,25 @@ the firmware catalog are simulated.
       ESP32-S3 and the RP2350, and a USB-serial adapter on `uart` index 1. The RP2350
       shows two CDC interfaces (console and control channel, docs/decisions.md A-11), so
       the port chooser lists both; Studio should pick or label the console one
-- [ ] (3) Real flashing: esptool-js over Web Serial for the ESP boards, PICOBOOT over
+- [x] (3) App flashing: esptool-js over Web Serial for the ESP boards, PICOBOOT over
       WebUSB for the RP2350 (with the picotool reset interface of docs/decisions.md A-11,
-      A-12), writing the app and config slots as `deploy` does
-- [ ] (4) `check` and `pack` in the browser: build the CLI's check and the slot packing
-      for wasm32 instead of the advisory wiring checks Studio runs in TypeScript
+      A-12), writing the app and config slots `deploy::decide` returns. Tested against
+      fakes of the transports only
+- [ ] (3a) Flash from Studio on hardware: ESP32-S3 (the console port hand-off around the
+      flash) and RP2350 (the reboot into BOOTSEL and the second device chooser on the
+      first flash; WinUSB on Windows)
+- [x] (4) `check` and the slot images in the browser: `wasmicon-cli` builds without its
+      `host` feature for wasm32, and tools/studio-pack exposes `deploy::decide`
+- [ ] (4a) Use the wasm32 check for the visual editor's findings in place of the
+      advisory TypeScript checks
+- [x] (5a) RP2350 firmware from a file: an ELF or UF2 is read into the sectors
+      `picotool load` writes (checked against `picotool info` and `picotool uf2
+      convert` on the built port), refused unless its binary-info build ID names the
+      board and it ends below the app slot, and written over PICOBOOT
+- [ ] (5b) Flash a firmware file from Studio on hardware, and check on the board that
+      the app, config and assets slots survive it (docs/firmware-manager.md §10)
+- [ ] (5c) ESP32 firmware from Studio: needs flashable binaries with offsets (bootloader,
+      partition table, app), which espflash builds from the ELF today
 - [ ] (5) Real firmware manager: the release manifest and images (§8), the build ID read
       from the board
 - [ ] (6) Simulator: the host port built for wasm32, running the app with the mock HAL

@@ -717,11 +717,26 @@ pub fn judged_profile(
     project: Option<&crate::manifest::Manifest>,
     board: &'static Profile,
 ) -> Result<(&'static Profile, Option<manifest::Facts>, Option<String>)> {
+    judged_profile_from(project, board, store::manifest)
+}
+
+/// `judged_profile` with the installed manifests looked up by `installed`.
+/// Wasmicon Studio has no firmware store and passes a lookup that finds
+/// none, so a pin is judged against the built-in profile, as for a pin
+/// that is not installed.
+///
+/// # Errors
+/// As `judged_profile`.
+pub fn judged_profile_from(
+    project: Option<&crate::manifest::Manifest>,
+    board: &'static Profile,
+    installed: impl Fn(&str) -> Result<Option<manifest::Manifest>>,
+) -> Result<(&'static Profile, Option<manifest::Facts>, Option<String>)> {
     let Some(id) = project.and_then(|m| m.pinned_build(board)) else {
         return Ok((board, None, None));
     };
     let version = id.split('/').next().unwrap_or_default();
-    let Some(build) = store::manifest(version)?.and_then(|m| m.find(&id).cloned()) else {
+    let Some(build) = installed(version)?.and_then(|m| m.find(&id).cloned()) else {
         return Ok((
             board,
             None,

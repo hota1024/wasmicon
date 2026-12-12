@@ -66,6 +66,8 @@ jobs:
       # The host and the CLI turn the JIT tier on, which the workspace build
       # unifies; the core alone is the build without it (docs/decisions.md A-14).
       - run: cargo clippy -p wasmicon-core --lib -- -D warnings
+      # The CLI without `host`, as Studio builds it for wasm32 (tools/studio-pack).
+      - run: cargo clippy -p studio-pack --target wasm32-unknown-unknown -- -D warnings
       # wasm-tools is used by check-sigs.sh, the spec tests and the guest feature check.
       - uses: taiki-e/install-action@v2
         with:
@@ -242,6 +244,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+      # `npm test` first builds tools/studio-pack for wasm32 (the CLI's deploy
+      # decision Studio flashes with), and its test runs the native deploy.
+      - run: rustup target add wasm32-unknown-unknown
       - run: npm ci
       - run: npm run typecheck
       # Includes the test that the in-browser AssemblyScript build is byte-identical
