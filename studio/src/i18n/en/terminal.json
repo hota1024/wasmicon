@@ -28,7 +28,8 @@
     "write": "Could not send: {{detail}}",
     "unplugged": "The device was disconnected.",
     "lost": "The connection was lost: {{detail}}",
-    "reopen": "Could not reconnect after flashing: {{detail}}. Press Connect."
+    "reopen": "Could not reconnect after flashing: {{detail}}. Press Connect.",
+    "noneChosen": "No port was chosen. The list shows only the USB console of {{detail}}; select the board you have connected, or use the UART tab for another device."
   },
   "command": {
     "connectConsole": "Connect Console",
@@ -36,5 +37,10 @@
     "connectUart": "Connect UART Adapter",
     "disconnectUart": "Disconnect UART Adapter",
     "clear": "Clear Terminal"
+  },
+  "identity": {
+    "waiting": "Checking this port: waiting for the board's output…",
+    "console": "The board's console (it sent output)",
+    "silent": "Nothing received yet. This board lists two ports that look the same, and its control port never sends anything. If the app should be printing, disconnect and choose the other port."
   }
 }

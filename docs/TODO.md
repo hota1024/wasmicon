@@ -2513,7 +2513,7 @@ images are real (the CLI's own code, built for wasm32 as tools/studio-pack); app
 flashing and the serial terminals are implemented but not yet run on a board; the
 firmware releases are read from the deployment, but none is published yet.
 
-### Open questions (owner decisions; the text cites them as §10-1 ... §10-5)
+### Open questions (owner decisions; the text cites them as §10-1 ... §10-6)
 
 - [ ] **§10-1 Bindings in a Studio project.** Studio writes the scaffold as `new` does
       when it finds no `bindings/` (`import ... from "@wasmicon/hal"`) and serves the
@@ -2536,6 +2536,13 @@ firmware releases are read from the deployment, but none is published yet.
       make the page cross-origin isolated later. Configured (`studio/wrangler.jsonc`,
       `.github/workflows/studio.yml`); needs the Cloudflare account, the secrets
       `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and a first deploy
+- [ ] **§10-6 An RP2350 console that says what it is.** In the browser the RP2350's
+      console and control ports look the same (§10 (2a)), and the control port sends
+      nothing, so Studio knows the console only once output arrives. If the firmware
+      sent a line (its identity line) each time a host opens the console (DTR up), Studio
+      would know at once. This changes the console behaviour of docs/decisions.md A-11 /
+      A-12 and needs a firmware release. **Recommended:** do it with the next firmware
+      change to the RP2350's USB
 
 ### Implementation
 
@@ -2546,8 +2553,12 @@ firmware releases are read from the deployment, but none is published yet.
       the `asc` CLI on the scaffold), serial terminals (implemented, not run on a board)
 - [ ] (2a) Run the Console and UART terminals against boards: the USB console of the
       ESP32-S3 and the RP2350, and a USB-serial adapter on `uart` index 1. The RP2350
-      shows two CDC interfaces (console and control channel, docs/decisions.md A-11), so
-      the port chooser lists both; Studio should pick or label the console one
+      shows two CDC interfaces (console and control channel, docs/decisions.md A-11).
+      Web Serial gives no interface number, so Studio narrows the Console's chooser to
+      the selected board's USB IDs, marks a port that sends output as the console,
+      warns after 3 s of silence that it may be the control port, and reopens a port
+      it saw sending (`features/terminal/console-port.ts`); tested against a fake Web
+      Serial only. Telling them apart at once needs §10-6
 - [x] (3) App flashing: esptool-js over Web Serial for the ESP boards, PICOBOOT over
       WebUSB for the RP2350 (with the picotool reset interface of docs/decisions.md A-11,
       A-12), writing the app and config slots `deploy::decide` returns. Tested against
