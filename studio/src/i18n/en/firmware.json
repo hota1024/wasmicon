@@ -63,11 +63,15 @@
   "file": {
     "title": "Flash a Firmware File",
     "hint": "Pick an ELF or UF2 built for this board (wasmicon fw build, or the port's cargo build). Only the sectors the image fills are written, so the app, config and assets slots stay.",
-    "notPico": "Studio flashes firmware files to the RP2350 only for now. For {{board}}, use wasmicon fw flash.",
+    "espHint": "Pick a release's manifest.toml together with the three files of one build it lists (*.bootloader.bin, *.partition-table.bin, *.app.bin). They are written at the offsets the manifest gives; the sectors from 0x9000 to 0x10000 and the app, config and assets slots stay.",
+    "noFlasher": "{{board}} has no flasher Studio can use. Use wasmicon fw flash.",
     "choose": "Choose File",
+    "espChoose": "Choose Files",
     "facts": "{{format}}, {{size}} B at {{start}} to {{end}}",
     "build": "Build {{build}}, ID {{id}}",
     "noBuild": "No build name or ID in the image.",
+    "espBuild": "Build {{id}}",
+    "espFile": "{{what}}: {{size}} B at {{offset}}",
     "flash": "Flash Firmware",
     "done": "Flashed {{id}}. The board restarts in it.",
     "stage": {
@@ -95,6 +99,25 @@
       "overlapsSlot": "The image ends at {{end}}, past the start of the app slot at {{slot}}: writing it would erase the app.",
       "noId": "The image carries no build ID, so Studio cannot tell which board it is for.",
       "otherBoard": "The image is built for {{id}}, not for {{board}}."
+    },
+    "espError": {
+      "noManifest": "Pick the release's manifest.toml along with the files.",
+      "badManifest": "The manifest cannot be read: {{detail}}",
+      "newerManifest": "The manifest is format {{format}}, newer than this Studio reads (up to {{max}}).",
+      "noSet": "No build in this manifest has flash files. Releases made before the flash files were added ship ELFs only; use wasmicon fw flash.",
+      "manySets": "The files belong to more than one build ({{ids}}). Pick the files of one build.",
+      "missing": "Some files of the build are missing: {{files}}",
+      "mismatch": "{{file}} is not the file the manifest lists (its size or SHA-256 differs)."
+    },
+    "espProblem": {
+      "otherBoard": "The build is for {{build}}, not for {{board}}.",
+      "otherChip": "The app image is not built for the {{chip}}.",
+      "idMismatch": "The app image carries the build ID {{embedded}}, but the manifest says {{id}}.",
+      "noId": "The app image carries no build ID, so Studio cannot tell which board it is for.",
+      "overlapsSlot": "{{file}} ends at {{end}}, past the start of the app slot at {{slot}}: writing it would erase the app.",
+      "overlapsKept": "{{file}} covers the sectors from 0x9000 to 0x10000, which a firmware write leaves alone.",
+      "notSector": "{{file}} starts at {{offset}}, not on a 4 KiB sector.",
+      "noSlot": "The board has no app slot to keep clear of."
     }
   }
 }

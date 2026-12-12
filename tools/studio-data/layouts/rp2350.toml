@@ -1,0 +1,64 @@
+# Raspberry Pi Pico 2 W from the component side, USB connector at the top.
+# Pin 1 is at the top left; pins 1..20 run down the left edge and 21..40 up
+# the right edge, so the right header lists 40 first. Labels are the names
+# of the official pinout. The 3-pin debug connector is not drawn.
+title = "Raspberry Pi Pico 2 W"
+view = "top view"
+sources = [
+  "https://www.raspberrypi.com/documentation/microcontrollers/images/pico2w-pinout.svg",
+  "https://pip.raspberrypi.com/documents/RP-008304-DS",
+]
+top = "USB"
+bottom = "Antenna"
+
+[[headers]]
+name = "Pins 1 to 20"
+edge = "left"
+pins = [
+  { number = 1, label = "GP0", gpio = 0 },
+  { number = 2, label = "GP1", gpio = 1 },
+  { number = 3, label = "GND", kind = "ground" },
+  { number = 4, label = "GP2", gpio = 2 },
+  { number = 5, label = "GP3", gpio = 3 },
+  { number = 6, label = "GP4", gpio = 4 },
+  { number = 7, label = "GP5", gpio = 5 },
+  { number = 8, label = "GND", kind = "ground" },
+  { number = 9, label = "GP6", gpio = 6 },
+  { number = 10, label = "GP7", gpio = 7 },
+  { number = 11, label = "GP8", gpio = 8 },
+  { number = 12, label = "GP9", gpio = 9 },
+  { number = 13, label = "GND", kind = "ground" },
+  { number = 14, label = "GP10", gpio = 10 },
+  { number = 15, label = "GP11", gpio = 11 },
+  { number = 16, label = "GP12", gpio = 12 },
+  { number = 17, label = "GP13", gpio = 13 },
+  { number = 18, label = "GND", kind = "ground" },
+  { number = 19, label = "GP14", gpio = 14 },
+  { number = 20, label = "GP15", gpio = 15 },
+]
+
+[[headers]]
+name = "Pins 40 to 21"
+edge = "right"
+pins = [
+  { number = 40, label = "VBUS", kind = "power" },
+  { number = 39, label = "VSYS", kind = "power" },
+  { number = 38, label = "GND", kind = "ground" },
+  { number = 37, label = "3V3_EN", kind = "other" },
+  { number = 36, label = "3V3(OUT)", kind = "power" },
+  { number = 35, label = "ADC_VREF", kind = "other" },
+  { number = 34, label = "GP28", gpio = 28 },
+  { number = 33, label = "AGND", kind = "ground" },
+  { number = 32, label = "GP27", gpio = 27 },
+  { number = 31, label = "GP26", gpio = 26 },
+  { number = 30, label = "RUN", kind = "other" },
+  { number = 29, label = "GP22", gpio = 22 },
+  { number = 28, label = "GND", kind = "ground" },
+  { number = 27, label = "GP21", gpio = 21 },
+  { number = 26, label = "GP20", gpio = 20 },
+  { number = 25, label = "GP19", gpio = 19 },
+  { number = 24, label = "GP18", gpio = 18 },
+  { number = 23, label = "GND", kind = "ground" },
+  { number = 22, label = "GP17", gpio = 17 },
+  { number = 21, label = "GP16", gpio = 16 },
+]

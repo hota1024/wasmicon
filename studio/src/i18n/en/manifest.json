@@ -74,7 +74,13 @@
     "noRoles": "No roles yet. Add a new one below.",
     "noActions": "This pin cannot take a role.",
     "dropHint": "Drag a role from Requirements onto a pin, or click a pin.",
-    "label": "GPIO {{gpio}}, {{state}}"
+    "label": "GPIO {{gpio}}, {{state}}",
+    "showGrid": "Show GPIO Grid",
+    "showBoard": "Show Board",
+    "picture": "Headers of the {{title}}",
+    "padTitle": "Pin {{number}}: {{label}}",
+    "elsewhere": "GPIOs not on a header:",
+    "source": "Pin order of the {{title}} from {{sources}}."
   },
   "bus": {
     "spi": "spi.0",
@@ -210,15 +216,15 @@
     "notNumber": "A whole number from 0 to {{max}}."
   },
   "boards": {
-    "label": "Board",
-    "hint": "Each board has its own wiring table. The status bar board is checked against it.",
-    "followStatus": "{{board}} (status bar)",
+    "hint": "Each board has its own wiring table, checked against that board. Click a pin to assign a role, or drag a role onto it.",
     "add": "Add Board",
     "addLabel": "Board to add",
-    "remove": "Remove Board",
     "removeHint": "Removes every [board.{{wiring}}] table: wiring, buses, display and touch.",
-    "written": "has tables",
-    "notWritten": "no tables yet"
+    "title": "Boards",
+    "empty": "No board tables yet. Add a board to assign its pins.",
+    "statusBar": "status bar board",
+    "issues_one": "{{count}} issue",
+    "issues_other": "{{count}} issues"
   },
   "assetsEdit": {
     "name": "Name",

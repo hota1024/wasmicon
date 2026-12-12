@@ -8,10 +8,14 @@
 //!   running `new::create` in a temporary directory outside the repository (so
 //!   the bindings are referenced as `@wasmicon/hal`, as Studio resolves them).
 //!   The app name is a placeholder that Studio substitutes.
+//! - Each circuit board's header layout (`layouts/<wiring>.toml`, module
+//!   `layouts`) goes into `boards.json` with the board, checked against it.
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+
+pub mod layouts;
 
 use wasmicon_cli::new;
 use wasmicon_port::profile::{self, Flasher, Profile};
@@ -35,7 +39,7 @@ pub fn outputs(root: &Path) -> Result<Vec<Output>> {
     Ok(vec![
         Output {
             path: dir.join("boards.json"),
-            contents: pretty(&boards()),
+            contents: pretty(&boards()?),
         },
         Output {
             path: dir.join("scaffold-as.json"),
@@ -51,16 +55,16 @@ fn pretty(v: &Value) -> String {
 }
 
 /// Board data, without the host mock (it has no pins and no flash).
-fn boards() -> Value {
-    let list: Vec<Value> = profile::PROFILES
+fn boards() -> Result<Value> {
+    let list = profile::PROFILES
         .iter()
         .filter(|p| p.slot.is_some())
         .map(|p| board(p))
-        .collect();
-    json!({ "boards": list })
+        .collect::<Result<Vec<Value>>>()?;
+    Ok(json!({ "boards": list }))
 }
 
-fn board(p: &Profile) -> Value {
+fn board(p: &Profile) -> Result<Value> {
     let (flasher, chip) = match p.slot.map(|s| s.flasher) {
         Some(Flasher::Picotool) => ("picotool", None),
         Some(Flasher::Espflash { chip }) => ("espflash", Some(chip)),
@@ -75,7 +79,8 @@ fn board(p: &Profile) -> Value {
             .collect()
     };
     let i = &p.interfaces;
-    json!({
+    let layout = layouts::for_profile(p)?;
+    Ok(json!({
         "name": p.name,
         "wiring": p.wiring,
         "flasher": flasher,
@@ -120,7 +125,8 @@ fn board(p: &Profile) -> Value {
         // A firmware image must end below this flash offset, or flashing it
         // overwrites the app slot (docs/firmware-manager.md §10).
         "appSlotOffset": p.slot.map(|s| s.offset),
-    })
+        "layout": layout,
+    }))
 }
 
 /// The AssemblyScript scaffold, once without a default board and once per

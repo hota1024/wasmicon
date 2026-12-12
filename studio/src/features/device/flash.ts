@@ -147,12 +147,18 @@ export function flashApp(mode: FlashMode = "device"): Promise<void> {
 }
 
 /**
- * Flashes a firmware image (core/firmware has read and checked it) to the
- * selected board over PICOBOOT, with the same progress, cancel and click
- * flow as an app. Only the RP2350 is flashed this way; the ESP32 boards need
- * flashable binaries the release does not ship yet (docs/TODO.md §10).
+ * Flashes a firmware (core/firmware has read and checked it) to the selected
+ * board, with the same progress, cancel and click flow as an app: an RP2350
+ * image over PICOBOOT, or an ESP flash set from a release (bootloader,
+ * partition table, app image) with esptool-js, where `esp` says what to
+ * check against the chip first. Call it straight from the click handler.
  */
-export function flashFirmware(board: string, regions: FlashRegion[], name: string): Promise<void> {
+export function flashFirmware(
+  board: string,
+  regions: FlashRegion[],
+  name: string,
+  esp?: NonNullable<FlashRequest["firmware"]>["esp"],
+): Promise<void> {
   if (isFlashing()) return Promise.resolve();
   const profile = profileByName(board);
   const choice = flasherKind(profile, "device", { webSerial: hasWebSerial(), webUsb: hasWebUsb() });
@@ -162,13 +168,14 @@ export function flashFirmware(board: string, regions: FlashRegion[], name: strin
     fail(i18n.t(`device:error.${choice.error}`, { board: boardLabel(board) }));
     return Promise.resolve();
   }
-  if (choice.kind !== "rp2") {
-    fail(i18n.t("device:firmware.rp2Only", { board: boardLabel(board) }));
+  if (choice.kind === "simulated") {
+    fail(i18n.t("device:firmware.noFlasher", { board: boardLabel(board) }));
     return Promise.resolve();
   }
-  lastRequest = { board, regions, firmware: { version: name, bytes: new Uint8Array(0) } };
-  // The click that started this is recent: Rp2Flasher may show the device chooser.
-  return runFlasher(rp2, lastRequest);
+  lastRequest = { board, regions, firmware: { version: name, bytes: new Uint8Array(0), ...(esp ? { esp } : {}) } };
+  // The click that started this is recent: leaseEspPort and Rp2Flasher may
+  // show the browser's chooser.
+  return runFlasher(choice.kind === "esp" ? new EspFlasher(leaseEspPort()) : rp2, lastRequest);
 }
 
 async function buildAndFlash(flasher: Flasher, board: string): Promise<void> {

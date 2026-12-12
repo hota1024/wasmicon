@@ -11,6 +11,7 @@
 //! build name, `ports/common/build/git.rs`).
 
 pub mod current;
+pub mod espset;
 pub mod local;
 pub mod manifest;
 pub mod store;
@@ -464,6 +465,13 @@ pub fn release_build(opts: &ReleaseBuild) -> Result<bool> {
                 build_argv(p, v),
                 Some(&dest),
             )?;
+            // The ESP boards also get the files espflash would write, for
+            // Studio (docs/TODO.md §8-8).
+            let flash = if is_esp(p) {
+                espset::write(&opts.out, &name, &espset::make(p, &dest)?)?
+            } else {
+                Vec::new()
+            };
             let entry = manifest::Entry {
                 id,
                 profile: p.name.to_string(),
@@ -472,6 +480,7 @@ pub fn release_build(opts: &ReleaseBuild) -> Result<bool> {
                 sha256: sha256_file(&dest)?,
                 size: std::fs::metadata(&dest)?.len(),
                 git: git.clone(),
+                flash,
             };
             let frag = opts.out.join(format!("{name}.toml"));
             std::fs::write(&frag, toml::to_string(&entry)?)

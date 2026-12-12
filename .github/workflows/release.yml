@@ -3,7 +3,9 @@
 # A tag `v<version>` builds every board profile in the four variants with
 # `wasmicon fw release-build`, gathers them with `wasmicon fw manifest` and
 # publishes the ELFs and manifest.toml as the GitHub release `v<version>`,
-# which `wasmicon fw install` downloads. Every port's package version must
+# which `wasmicon fw install` downloads. The ESP boards also get each ELF's
+# flash set (bootloader, partition table and app image, `*.bin`), which
+# Wasmicon Studio writes without espflash (docs/TODO.md §8-8). Every port's package version must
 # equal the tag's (one version for every port, docs/TODO.md §8-3).
 #
 # Run by hand (workflow_dispatch), it builds the same files and keeps them as
@@ -102,7 +104,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSION" dist/*.elf dist/manifest.toml \
+          gh release create "v$VERSION" dist/*.elf dist/*.bin dist/manifest.toml \
             --title "wasmicon $VERSION" \
             --notes "Firmware for every board, in four variants each: trace / notrace, with and without the JIT tier. Install with \`wasmicon fw install $VERSION --board <board>\`."
       - if: github.event_name != 'push'
@@ -111,5 +113,6 @@ jobs:
           name: firmware-${{ env.VERSION }}
           path: |
             dist/*.elf
+            dist/*.bin
             dist/manifest.toml
           if-no-files-found: error

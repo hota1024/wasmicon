@@ -1,0 +1,53 @@
+# Waveshare ESP32-S3-Touch-LCD-2 from the back (the side the header pins
+# stick out of; the display faces away), USB-C and the RST and BOOT buttons
+# at the bottom, as Waveshare's pinout draws it. Seen from the display side
+# the columns swap. Pins are numbered as the schematic's connectors P1 and
+# P2, each from the top; labels are the silkscreen ("G" is ground).
+title = "Waveshare ESP32-S3-Touch-LCD-2"
+view = "back view"
+sources = [
+  "https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-2",
+  "https://files.waveshare.com/wiki/ESP32-S3-Touch-LCD-2/ESP32-S3-Touch-LCD-2-SchDoc.pdf",
+]
+top = ""
+bottom = "USB-C, RST, BOOT"
+
+[[headers]]
+name = "P1"
+edge = "left"
+pins = [
+  { number = 1, label = "2", gpio = 2 },
+  { number = 2, label = "4", gpio = 4 },
+  { number = 3, label = "6", gpio = 6 },
+  { number = 4, label = "16", gpio = 16 },
+  { number = 5, label = "17", gpio = 17 },
+  { number = 6, label = "18", gpio = 18 },
+  { number = 7, label = "21", gpio = 21 },
+  { number = 8, label = "8", gpio = 8 },
+  { number = 9, label = "7", gpio = 7 },
+  { number = 10, label = "10", gpio = 10 },
+  { number = 11, label = "20", gpio = 20 },
+  { number = 12, label = "19", gpio = 19 },
+  { number = 13, label = "G", kind = "ground" },
+  { number = 14, label = "5V", kind = "power" },
+]
+
+[[headers]]
+name = "P2"
+edge = "right"
+pins = [
+  { number = 1, label = "3V3", kind = "power" },
+  { number = 2, label = "G", kind = "ground" },
+  { number = 3, label = "TX", gpio = 43 },
+  { number = 4, label = "RX", gpio = 44 },
+  { number = 5, label = "47", gpio = 47 },
+  { number = 6, label = "48", gpio = 48 },
+  { number = 7, label = "15", gpio = 15 },
+  { number = 8, label = "13", gpio = 13 },
+  { number = 9, label = "11", gpio = 11 },
+  { number = 10, label = "12", gpio = 12 },
+  { number = 11, label = "14", gpio = 14 },
+  { number = 12, label = "9", gpio = 9 },
+  { number = 13, label = "G", kind = "ground" },
+  { number = 14, label = "VBAT", kind = "power" },
+]

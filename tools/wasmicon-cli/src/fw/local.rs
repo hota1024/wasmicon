@@ -322,6 +322,7 @@ pub fn build(opts: &Options) -> Result<Outcome> {
             sha256: String::new(),
             size: 0,
             git: super::git_describe(&opts.source),
+            flash: Vec::new(),
         };
         store::add(
             &name,

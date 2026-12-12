@@ -1,0 +1,63 @@
+# Freenove ESP32-S3-WROOM board (the CAM board, N8R8 or N16R8) from the
+# component side, antenna at the top and the two USB-C connectors at the
+# bottom. Freenove does not number the pins; they are numbered here from the
+# top of each column. Labels are the board's silkscreen.
+title = "Freenove ESP32-S3-WROOM"
+view = "top view"
+sources = [
+  "https://github.com/Freenove/Freenove_ESP32_S3_WROOM_Board (ESP32S3_Pinout.png, C/C_Tutorial.pdf)",
+]
+top = "Antenna"
+bottom = "USB-C (OTG, UART)"
+
+[[headers]]
+name = "Left column"
+edge = "left"
+pins = [
+  { number = 1, label = "3V3", kind = "power" },
+  { number = 2, label = "EN", kind = "other" },
+  { number = 3, label = "4", gpio = 4 },
+  { number = 4, label = "5", gpio = 5 },
+  { number = 5, label = "6", gpio = 6 },
+  { number = 6, label = "7", gpio = 7 },
+  { number = 7, label = "15", gpio = 15 },
+  { number = 8, label = "16", gpio = 16 },
+  { number = 9, label = "17", gpio = 17 },
+  { number = 10, label = "18", gpio = 18 },
+  { number = 11, label = "8", gpio = 8 },
+  { number = 12, label = "3", gpio = 3 },
+  { number = 13, label = "46", gpio = 46 },
+  { number = 14, label = "9", gpio = 9 },
+  { number = 15, label = "10", gpio = 10 },
+  { number = 16, label = "11", gpio = 11 },
+  { number = 17, label = "12", gpio = 12 },
+  { number = 18, label = "13", gpio = 13 },
+  { number = 19, label = "14", gpio = 14 },
+  { number = 20, label = "5V", kind = "power" },
+]
+
+[[headers]]
+name = "Right column"
+edge = "right"
+pins = [
+  { number = 1, label = "TX", gpio = 43 },
+  { number = 2, label = "RX", gpio = 44 },
+  { number = 3, label = "1", gpio = 1 },
+  { number = 4, label = "2", gpio = 2 },
+  { number = 5, label = "42", gpio = 42 },
+  { number = 6, label = "41", gpio = 41 },
+  { number = 7, label = "40", gpio = 40 },
+  { number = 8, label = "39", gpio = 39 },
+  { number = 9, label = "38", gpio = 38 },
+  { number = 10, label = "37", gpio = 37 },
+  { number = 11, label = "36", gpio = 36 },
+  { number = 12, label = "35", gpio = 35 },
+  { number = 13, label = "0", gpio = 0 },
+  { number = 14, label = "45", gpio = 45 },
+  { number = 15, label = "48", gpio = 48 },
+  { number = 16, label = "47", gpio = 47 },
+  { number = 17, label = "21", gpio = 21 },
+  { number = 18, label = "20", gpio = 20 },
+  { number = 19, label = "19", gpio = 19 },
+  { number = 20, label = "GND", kind = "ground" },
+]

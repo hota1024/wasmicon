@@ -33,9 +33,11 @@ export interface TransportLike {
 
 /** The part of esptool-js's ESPLoader used here. */
 export interface LoaderLike {
-  chip: { CHIP_NAME: string };
+  chip: { CHIP_NAME: string; getChipRevision?(loader: never): Promise<number> };
   main(mode?: "default_reset"): Promise<string>;
   writeFlash(options: FlashOptions): Promise<void>;
+  /** The SPI flash's JEDEC ID; its third byte is log2 of the size. */
+  readFlashId(): Promise<number>;
 }
 
 export interface LoaderTerminal {
@@ -96,6 +98,55 @@ export function checkRegions(regions: readonly FlashRegion[]): string | null {
   return null;
 }
 
+/** The sectors after the partition table (`nvs`, `phy_init`) that a firmware set never writes. */
+const KEEP_FROM = 0x9000;
+const KEEP_TO = 0x1_0000;
+
+/**
+ * Why a firmware's regions cannot be written to `profile`, or null: they
+ * must end at or below the app slot (docs/firmware-manager.md §10) and leave
+ * the sectors between the partition table and the app alone.
+ * core/firmware/esp-set checks the set first; this guards the transfer.
+ */
+export function checkFirmwareRegions(regions: readonly FlashRegion[], profile: BoardProfile): string | null {
+  const slot = profile.appSlotOffset;
+  if (slot === null) return `${profile.name} has no app slot`;
+  for (const r of regions) {
+    const end = r.offset + r.bytes.length;
+    if (end > slot) return `the ${r.what} reaches ${hex(end)}, past the app slot at ${hex(slot)}`;
+    if (r.offset < KEEP_TO && end > KEEP_FROM) return `the ${r.what} covers ${hex(KEEP_FROM)}..${hex(KEEP_TO)}`;
+  }
+  return null;
+}
+
+/**
+ * Checks the connected chip against a firmware set before writing it: its
+ * flash must hold what the bootloader declares, and on the ESP32-P4 its
+ * revision must be one the image accepts (the P4 port supports silicon
+ * before v3.0 only, docs/TODO.md §8). Other chips' revisions are left to the
+ * bootloader, which refuses an image outside its range.
+ */
+async function checkChip(
+  loader: LoaderLike,
+  profile: BoardProfile,
+  esp: NonNullable<NonNullable<FlashRequest["firmware"]>["esp"]>,
+): Promise<void> {
+  if (esp.flashSize !== null) {
+    const log2 = ((await loader.readFlashId()) >> 16) & 0xff;
+    const have = log2 >= 18 && log2 <= 31 ? 2 ** log2 : null;
+    if (have !== null && have < esp.flashSize) {
+      throw new DeviceError("flashTooSmall", { have: `${have / 2 ** 20} MB`, want: `${esp.flashSize / 2 ** 20} MB`, board: profile.name });
+    }
+  }
+  if (profile.chip === "esp32p4" && loader.chip.getChipRevision) {
+    const rev = await loader.chip.getChipRevision(loader as never);
+    if (rev < esp.revision.min || rev > esp.revision.max) {
+      const v = (n: number) => `v${Math.floor(n / 100)}.${n % 100}`;
+      throw new DeviceError("chipRevision", { have: v(rev), min: v(esp.revision.min), max: v(esp.revision.max), board: profile.name });
+    }
+  }
+}
+
 function hex(n: number): string {
   return `0x${n.toString(16)}`;
 }
@@ -138,7 +189,7 @@ export class EspFlasher implements Flasher {
     if (!profile || profile.flasher !== "espflash" || !profile.chip) {
       throw new DeviceError("notEsp", { board: req.board });
     }
-    const bad = checkRegions(req.regions);
+    const bad = checkRegions(req.regions) ?? (req.firmware ? checkFirmwareRegions(req.regions, profile) : null);
     if (bad) throw new DeviceError("regions", { detail: bad });
     if (signal?.aborted) throw abortError();
 
@@ -146,7 +197,7 @@ export class EspFlasher implements Flasher {
     const esptool = await this.esptool();
     const port = await this.lease.take();
     try {
-      await this.session(esptool, port, profile, req.regions, onProgress, signal);
+      await this.session(esptool, port, profile, req, onProgress, signal);
     } finally {
       await this.lease.give(port);
     }
@@ -156,10 +207,11 @@ export class EspFlasher implements Flasher {
     esptool: Esptool,
     port: WebSerialPort,
     profile: BoardProfile,
-    regions: readonly FlashRegion[],
+    req: FlashRequest,
     onProgress: (p: FlashProgress) => void,
     signal?: AbortSignal,
   ): Promise<void> {
+    const regions = req.regions;
     const log: string[] = [];
     const terminal: LoaderTerminal = {
       clean: () => {},
@@ -186,6 +238,7 @@ export class EspFlasher implements Flasher {
       if (normalizeChip(detected) !== normalizeChip(profile.chip ?? "")) {
         throw new DeviceError("chipMismatch", { detected, expected: profile.chip ?? "", board: profile.name });
       }
+      if (req.firmware?.esp) await checkChip(loader, profile, req.firmware.esp);
       // The last point where cancelling leaves the board as it was. From the
       // first write on, stopping would leave a half-written slot.
       if (signal?.aborted) throw abortError();
@@ -193,7 +246,16 @@ export class EspFlasher implements Flasher {
 
       // From here a failure leaves the board in its loader on purpose (see the header).
       untouched = false;
-      await writeRegions(loader, regions, onProgress);
+      try {
+        await writeRegions(loader, regions, onProgress);
+      } catch (err) {
+        // A firmware write that stops part way leaves no bootable firmware,
+        // whatever region it stopped in; the slots were never in the plan.
+        if (req.firmware && err instanceof DeviceError) {
+          throw new DeviceError("firmwarePartial", { what: err.params.what ?? "", detail: err.params.detail ?? "" });
+        }
+        throw err;
+      }
 
       onProgress({ stage: "reset", fraction: 0, message: "reset into the app" });
       await hardReset(transport);

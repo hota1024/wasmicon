@@ -1,11 +1,11 @@
-// The visual view of wasmicon.toml: requirements, default board, the boards' wiring, buses, display and touch, runtime, assets, replay files and the firmware pin.
+// The visual view of wasmicon.toml: requirements, default board, one card per board (pin diagram, wiring, buses, display and touch), runtime, assets, replay files and the firmware pin.
 
 import { Switch } from "@base-ui/react/switch";
-import { AlertCircle, AlertTriangle, Plus, Trash2, X } from "lucide-react";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { AlertCircle, AlertTriangle, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react";
+import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { boardLabel, profiles, wiringBoards } from "../../core/boards";
+import { boardLabel, profileByName, profiles, wiringBoards } from "../../core/boards";
 import { Badge, Button, IconButton, Select, type SelectOption, inputClass } from "../../ui/primitives";
 import { BackendEditor } from "./Backends";
 import { CommitInput } from "./fields";
@@ -15,10 +15,10 @@ import {
   BUSES,
   type BusName,
   FIRMWARE_VARIANTS,
-  type Issue,
   MAX_ASSETS,
   type ManifestModel,
   type PinUse,
+  analyze,
   fileIssues,
   routablePins,
   validAssetName,
@@ -40,7 +40,7 @@ import {
   setRole,
 } from "./ops";
 import { PinDiagram, ROLE_DRAG_TYPE, usePinUseLabel } from "./PinDiagram";
-import type { ManifestDoc } from "./useManifest";
+import { type ManifestDoc, profileForWiring } from "./useManifest";
 import s from "./manifest.module.css";
 
 type Apply = ManifestDoc["apply"];
@@ -80,75 +80,119 @@ export function VisualEditor({ doc, onOpenText }: { doc: ManifestDoc; onOpenText
           </Button>
         </div>
       )}
-      <Requirements model={model} analysis={analysis} apply={apply} />
+      <Requirements model={model} draggable={analysis !== null || Object.keys(model.boards).length > 0} apply={apply} />
       <DefaultBoard model={model} apply={apply} />
-      <BoardBar doc={doc} model={model} />
-      {!analysis && (
-        <div className={s.banner} data-tone="warning">
-          <AlertTriangle size={16} />
-          <span className={s.bannerText}>{t("manifest:unknownBoard", { board: doc.wiring })}</span>
-        </div>
-      )}
-      {analysis && <Wiring analysis={analysis} apply={apply} />}
-      {analysis && (
-        <Section title={t("manifest:section.pins")}>
-          <PinDiagram analysis={analysis} apply={apply} />
-        </Section>
-      )}
-      {analysis && <Buses analysis={analysis} apply={apply} />}
-      {analysis && (
-        <Section title={t("manifest:section.backends")} hint={t("manifest:section.backendsHint")}>
-          <BackendEditor kind="display" analysis={analysis} apply={apply} />
-          <BackendEditor kind="touch" analysis={analysis} apply={apply} />
-        </Section>
-      )}
+      <Boards doc={doc} model={model} />
       <Runtime model={model} apply={apply} />
       <Assets model={model} apply={apply} />
       <Replay model={model} apply={apply} />
       <Firmware model={model} apply={apply} />
-      <Issues issues={analysis ? analysis.issues : fileIssues(model)} />
+      <Issues model={model} statusBoard={doc.board} />
     </div>
   );
 }
 
+/** Each written `[board.<wiring>]` key with the profile it is checked against (null: no known board). */
+function useBoardAnalyses(model: ManifestModel, statusBoard: string) {
+  return useMemo(
+    () =>
+      Object.keys(model.boards).map((wiring) => {
+        const profile = profileForWiring(wiring, statusBoard);
+        return { wiring, analysis: profile ? analyze(model, profile) : null };
+      }),
+    [model, statusBoard],
+  );
+}
+
 /**
- * Chooses the `[board.<wiring>]` tables the sections below edit, adds a board
- * (an empty wiring table) and removes one with all its tables. Every circuit
- * board is listed, with the ones the file already has tables for marked.
+ * One card per board the file has tables for, in file order, each with its
+ * pin diagram and the tables it reads; then a control that adds a board (an
+ * empty wiring table).
  */
-function BoardBar({ doc, model }: { doc: ManifestDoc; model: ManifestModel }) {
+function Boards({ doc, model }: { doc: ManifestDoc; model: ManifestModel }) {
   const { t } = useTranslation();
-  const written = Object.keys(model.boards);
-  const names = [...new Set([...written, ...wiringBoards.map((p) => p.name)])];
-  const options: SelectOption[] = names.map((w) => ({
-    value: w,
-    label: boardLabel(w),
-    hint: written.includes(w) ? t("manifest:boards.written") : t("manifest:boards.notWritten"),
-  }));
+  const boards = useBoardAnalyses(model, doc.board);
+  const written = boards.map((b) => b.wiring);
   const addable = wiringBoards.filter((p) => !written.includes(p.name));
-  const has = written.includes(doc.wiring);
   return (
-    <Section title={t("manifest:boards.label")} hint={t("manifest:boards.hint")}>
-      <div className={s.row}>
-        <Select ariaLabel={t("manifest:boards.label")} value={doc.wiring} options={options} onChange={(w) => doc.setWiring(w)} />
-        {addable.length > 0 && (
+    <section className={s.boards} aria-label={t("manifest:boards.title")}>
+      <header className={s.sectionHeader}>
+        <h2 className={s.sectionTitle}>{t("manifest:boards.title")}</h2>
+        <span className={s.hint}>{t("manifest:boards.hint")}</span>
+      </header>
+      {boards.length === 0 && <span className={s.muted}>{t("manifest:boards.empty")}</span>}
+      {boards.map(({ wiring, analysis }) => (
+        <BoardCard key={wiring} wiring={wiring} analysis={analysis} statusBoard={doc.board} fileCount={fileIssues(model).length} apply={doc.apply} />
+      ))}
+      {addable.length > 0 && (
+        <div className={s.addBoard}>
           <Select
             ariaLabel={t("manifest:boards.addLabel")}
             value={ADD}
             icon={<Plus size={13} />}
             options={[{ value: ADD, label: t("manifest:boards.add") }, ...addable.map((p) => ({ value: p.name, label: boardLabel(p.name), hint: p.name }))]}
             onChange={(w) => {
-              if (w !== ADD && doc.apply((x) => addBoard(x, w))) doc.setWiring(w);
+              if (w !== ADD) doc.apply((x) => addBoard(x, w));
             }}
           />
-        )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function BoardCard({ wiring, analysis, statusBoard, fileCount, apply }: { wiring: string; analysis: Analysis | null; statusBoard: string; fileCount: number; apply: Apply }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(true);
+  const current = profileByName(statusBoard)?.wiring === wiring;
+  const Chevron = open ? ChevronDown : ChevronRight;
+  const problems = analysis ? analysis.issues.length - fileCount : 0;
+  return (
+    <article className={s.boardCard} aria-label={boardLabel(wiring)}>
+      <header className={s.boardHead}>
+        <button type="button" className={s.boardToggle} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          <Chevron size={14} />
+          <span className={s.boardTitle}>{boardLabel(wiring)}</span>
+          <span className={s.mono}>[board.{wiring}]</span>
+        </button>
+        {current && <Badge tone="success">{t("manifest:boards.statusBar")}</Badge>}
+        {problems > 0 && <Badge tone="warning">{t("manifest:boards.issues", { count: problems })}</Badge>}
         <span className={s.spacer} />
-        <Button variant="danger" disabled={!has} title={t("manifest:boards.removeHint", { wiring: doc.wiring })} onClick={() => doc.apply((x) => removeBoard(x, doc.wiring))}>
-          <Trash2 size={13} />
-          {t("manifest:boards.remove")}
-        </Button>
-      </div>
-    </Section>
+        <IconButton label={t("manifest:boards.removeHint", { wiring })} onClick={() => apply((x) => removeBoard(x, wiring))}>
+          <Trash2 size={14} />
+        </IconButton>
+      </header>
+      {open && !analysis && (
+        <div className={s.banner} data-tone="warning">
+          <AlertTriangle size={16} />
+          <span className={s.bannerText}>{t("manifest:unknownBoard", { board: wiring })}</span>
+        </div>
+      )}
+      {open && analysis && (
+        <div className={s.boardBody}>
+          <PinDiagram analysis={analysis} apply={apply} />
+          <Wiring analysis={analysis} apply={apply} />
+          <Buses analysis={analysis} apply={apply} />
+          <Sub title={t("manifest:section.backends")} hint={t("manifest:section.backendsHint")}>
+            <BackendEditor kind="display" analysis={analysis} apply={apply} />
+            <BackendEditor kind="touch" analysis={analysis} apply={apply} />
+          </Sub>
+        </div>
+      )}
+    </article>
+  );
+}
+
+/** A titled part of a board card. */
+function Sub({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className={s.sub}>
+      <header className={s.sectionHeader}>
+        <h3 className={s.subTitle}>{title}</h3>
+        {hint && <span className={s.hint}>{hint}</span>}
+      </header>
+      {children}
+    </div>
   );
 }
 
@@ -166,7 +210,7 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
   );
 }
 
-function Requirements({ model, analysis, apply }: { model: ManifestModel; analysis: Analysis | null; apply: Apply }) {
+function Requirements({ model, draggable, apply }: { model: ManifestModel; draggable: boolean; apply: Apply }) {
   const { t } = useTranslation();
   const [name, setName] = useState("");
   const valid = validRoleName(name);
@@ -187,7 +231,7 @@ function Requirements({ model, analysis, apply }: { model: ManifestModel; analys
             <span
               key={role}
               className={s.chip}
-              draggable={analysis !== null}
+              draggable={draggable}
               onDragStart={(e) => {
                 e.dataTransfer.setData(ROLE_DRAG_TYPE, role);
                 e.dataTransfer.effectAllowed = "link";
@@ -265,10 +309,7 @@ function Wiring({ analysis, apply }: { analysis: Analysis; apply: Apply }) {
   const { wiring, tables, roles } = analysis;
   const options = pinOptions(analysis, t, usePinUseLabel());
   return (
-    <Section
-      title={t("manifest:section.wiring")}
-      hint={t("manifest:section.wiringHint", { board: boardLabel(analysis.profile.name), wiring })}
-    >
+    <Sub title={t("manifest:section.wiring")} hint={t("manifest:section.wiringHint", { board: boardLabel(analysis.profile.name), wiring })}>
       {roles.length === 0 ? (
         <span className={s.muted}>{t("manifest:wiring.empty")}</span>
       ) : (
@@ -302,7 +343,7 @@ function Wiring({ analysis, apply }: { analysis: Analysis; apply: Apply }) {
           })}
         </div>
       )}
-    </Section>
+    </Sub>
   );
 }
 
@@ -322,11 +363,11 @@ function RoleRow({ role, undeclared, children }: { role: string; undeclared: boo
 function Buses({ analysis, apply }: { analysis: Analysis; apply: Apply }) {
   const { t } = useTranslation();
   return (
-    <Section title={t("manifest:section.buses")} hint={t("manifest:section.busesHint")}>
+    <Sub title={t("manifest:section.buses")} hint={t("manifest:section.busesHint")}>
       {(["spi", "i2c", "uart"] as const).map((bus) => (
         <BusRow key={bus} bus={bus} analysis={analysis} apply={apply} />
       ))}
-    </Section>
+    </Sub>
   );
 }
 
@@ -599,15 +640,28 @@ function Firmware({ model, apply }: { model: ManifestModel; apply: Apply }) {
   );
 }
 
-function Issues({ issues }: { issues: Issue[] }) {
+/** The file's own findings, then each board's, under the board's name. */
+function Issues({ model, statusBoard }: { model: ManifestModel; statusBoard: string }) {
   const { t } = useTranslation();
+  const boards = useBoardAnalyses(model, statusBoard);
+  const file = fileIssues(model);
+  const perBoard = boards
+    .map(({ wiring, analysis }) => ({ wiring, issues: analysis ? analysis.issues.slice(file.length) : [] }))
+    .filter((b) => b.issues.length > 0);
   return (
     <Section title={t("manifest:section.issues")} hint={t("manifest:advisory")}>
-      {issues.length === 0 ? (
-        <span className={s.muted}>{t("manifest:noIssues")}</span>
-      ) : (
-        issues.map((i, n) => <IssueLine key={n} issue={i} />)
-      )}
+      {file.length === 0 && perBoard.length === 0 && <span className={s.muted}>{t("manifest:noIssues")}</span>}
+      {file.map((i, n) => (
+        <IssueLine key={n} issue={i} />
+      ))}
+      {perBoard.map((b) => (
+        <div key={b.wiring} className={s.issueGroup}>
+          <span className={s.subTitle}>{boardLabel(b.wiring)}</span>
+          {b.issues.map((i, n) => (
+            <IssueLine key={n} issue={i} />
+          ))}
+        </div>
+      ))}
     </Section>
   );
 }

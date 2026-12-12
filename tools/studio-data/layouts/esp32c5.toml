@@ -1,0 +1,58 @@
+# Waveshare ESP32-C5-WIFI6-KIT from the component side, antenna at the top
+# and the two USB-C connectors at the bottom. Pins are numbered as the
+# schematic's connectors P1 and P2, pin 1 at the antenna end; labels are the
+# silkscreen ("G" is ground). P2 pin 6 is drawn as GPIO15 by Waveshare, but on
+# a module with PSRAM (every listed SKU) it is the PSRAM chip select
+# (Espressif's ESP32-C5-WROOM-1 datasheet), and the profile reserves it.
+title = "Waveshare ESP32-C5-WIFI6-KIT"
+view = "top view"
+sources = [
+  "https://www.waveshare.com/wiki/ESP32-C5-WIFI6-KIT-NXRX",
+  "https://files.waveshare.com/wiki/ESP32-C5-WIFI6-KIT-NXRX/ESP32-C5-WIFI6-KIT-NXRX-Schematic.pdf",
+]
+top = "Antenna"
+bottom = "USB-C (USB, UART)"
+
+[[headers]]
+name = "P1"
+edge = "left"
+pins = [
+  { number = 1, label = "3V3", kind = "power" },
+  { number = 2, label = "RST", kind = "other" },
+  { number = 3, label = "2", gpio = 2 },
+  { number = 4, label = "3", gpio = 3 },
+  { number = 5, label = "0", gpio = 0 },
+  { number = 6, label = "1", gpio = 1 },
+  { number = 7, label = "6", gpio = 6 },
+  { number = 8, label = "7", gpio = 7 },
+  { number = 9, label = "8", gpio = 8 },
+  { number = 10, label = "9", gpio = 9 },
+  { number = 11, label = "10", gpio = 10 },
+  { number = 12, label = "26", gpio = 26 },
+  { number = 13, label = "25", gpio = 25 },
+  { number = 14, label = "5V", kind = "power" },
+  { number = 15, label = "G", kind = "ground" },
+  { number = 16, label = "VBAT", kind = "power" },
+]
+
+[[headers]]
+name = "P2"
+edge = "right"
+pins = [
+  { number = 1, label = "G", kind = "ground" },
+  { number = 2, label = "TX", gpio = 11 },
+  { number = 3, label = "RX", gpio = 12 },
+  { number = 4, label = "24", gpio = 24 },
+  { number = 5, label = "23", gpio = 23 },
+  { number = 6, label = "N/15", gpio = 15 },
+  { number = 7, label = "27", gpio = 27 },
+  { number = 8, label = "4", gpio = 4 },
+  { number = 9, label = "5", gpio = 5 },
+  { number = 10, label = "NC", kind = "other" },
+  { number = 11, label = "28", gpio = 28 },
+  { number = 12, label = "G", kind = "ground" },
+  { number = 13, label = "14", gpio = 14 },
+  { number = 14, label = "13", gpio = 13 },
+  { number = 15, label = "G", kind = "ground" },
+  { number = 16, label = "VBAT", kind = "power" },
+]

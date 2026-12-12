@@ -38,6 +38,39 @@ export interface BoardProfile {
   appSlotBytes: number | null;
   /** Flash offset of the app slot. A firmware image must end below it. */
   appSlotOffset: number | null;
+  /** The circuit board's headers as printed on it, for a picture of the board; null when no checked source exists. */
+  layout: BoardLayout | null;
+}
+
+/** The headers of a circuit board (tools/studio-data/layouts), drawn along the long edges of an outline of the board. */
+export interface BoardLayout {
+  /** The board the layout describes ("Raspberry Pi Pico 2 W"). */
+  title: string;
+  /** Which side the picture shows ("top view", "back view"). */
+  view: string;
+  /** Where the pin order comes from. */
+  sources: string[];
+  /** What sits at the top and bottom edge of the picture (antenna, USB), for orientation; may be empty. */
+  top: string;
+  bottom: string;
+  headers: LayoutHeader[];
+}
+
+export interface LayoutHeader {
+  name: string;
+  edge: "left" | "right";
+  /** Pins from the top of the picture to the bottom. */
+  pins: LayoutPin[];
+}
+
+export interface LayoutPin {
+  /** The pin's number on its header, as the source numbers it. */
+  number: number;
+  /** The pin's name in the maker's pinout. */
+  label: string;
+  /** The GPIO, or null for power, ground and control pins. */
+  gpio: number | null;
+  kind: "gpio" | "power" | "ground" | "other";
 }
 
 /** Every firmware profile with flash (the host mock is left out). */

@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { FlashOptions } from "esptool-js";
-import type { FlashProgress, FlashRegion } from "../../../core/device/types";
+import type { FlashProgress, FlashRegion, FlashRequest } from "../../../core/device/types";
 import type { WebSerialPort } from "../../terminal/serial";
 import { DeviceError } from "../errors";
 import { EspFlasher, type Esptool, type LoaderLike, type TransportLike, checkRegions, connectError, normalizeChip } from ".";
@@ -26,7 +26,9 @@ interface Fake {
 }
 
 /** A fake esptool-js that records what the flasher asks of it. */
-function fakeEsptool(opts: { chip?: string; failMain?: unknown; failWriteAt?: number } = {}): Fake {
+function fakeEsptool(
+  opts: { chip?: string; failMain?: unknown; failWriteAt?: number; flashLog2?: number; revision?: number } = {},
+): Fake {
   const events: string[] = [];
   const writes: Fake["writes"] = [];
   const transport: TransportLike = {
@@ -35,7 +37,14 @@ function fakeEsptool(opts: { chip?: string; failMain?: unknown; failWriteAt?: nu
     disconnect: async () => void events.push("disconnect"),
   };
   const loader: LoaderLike = {
-    chip: { CHIP_NAME: opts.chip ?? "ESP32-S3" },
+    chip: {
+      CHIP_NAME: opts.chip ?? "ESP32-S3",
+      ...(opts.revision !== undefined ? { getChipRevision: async () => opts.revision as number } : {}),
+    },
+    readFlashId: async () => {
+      events.push("flash id");
+      return ((opts.flashLog2 ?? 23) << 16) | 0x40ef;
+    },
     main: async () => {
       events.push("main");
       if (opts.failMain) throw opts.failMain;
@@ -77,10 +86,15 @@ function fakeLease(events: string[]): PortLease {
   };
 }
 
-async function run(fake: Fake, regions: FlashRegion[] = [app, config], board = "esp32s3") {
+async function run(
+  fake: Fake,
+  regions: FlashRegion[] = [app, config],
+  board = "esp32s3",
+  firmware?: FlashRequest["firmware"],
+) {
   const progress: FlashProgress[] = [];
   const flasher = new EspFlasher(fakeLease(fake.events), async () => fake.esptool);
-  const result = await flasher.flash({ board, regions }, (p) => progress.push(p)).then(
+  const result = await flasher.flash({ board, regions, ...(firmware ? { firmware } : {}) }, (p) => progress.push(p)).then(
     () => null,
     (e: unknown) => e,
   );
@@ -163,6 +177,58 @@ describe("EspFlasher", () => {
   it("refuses a board that is not flashed with espflash", async () => {
     const { error } = await run(fakeEsptool(), [app], "rp2350");
     expect((error as DeviceError).key).toBe("notEsp");
+  });
+});
+
+const sector = (what: string, offset: number, sectors = 1): FlashRegion => ({
+  what,
+  offset,
+  bytes: new Uint8Array(sectors * 4096).fill(0x5a),
+});
+const fwSet = [sector("bootloader", 0x0, 6), sector("partition-table", 0x8000), sector("app", 0x10000, 60)];
+const fw = (flashSize: number | null, revision = { min: 0, max: 99 }) => ({
+  version: "0.1.0/esp32s3/notrace",
+  bytes: new Uint8Array(0),
+  esp: { flashSize, revision },
+});
+
+describe("EspFlasher with a firmware set", () => {
+  it("checks the flash size, writes the three files in order and resets once", async () => {
+    const fake = fakeEsptool({ flashLog2: 24 });
+    const { error } = await run(fake, fwSet, "esp32s3", fw(8 << 20));
+    expect(error).toBeNull();
+    expect(fake.events).toEqual(["take", "main", "flash id", "write 0", "write 8000", "write 10000", "dtr=false", "rts=true", "rts=false", "disconnect", "give"]);
+  });
+
+  it("refuses a set that reaches the app slot or covers 0x9000..0x10000 before taking the port", async () => {
+    for (const regions of [[...fwSet, sector("app", 0xff000, 2)], [sector("bootloader", 0x0, 6), sector("nvs", 0x9000)]]) {
+      const fake = fakeEsptool();
+      const { error } = await run(fake, regions, "esp32s3", fw(null));
+      expect((error as DeviceError).key).toBe("regions");
+      expect(fake.events).toEqual([]);
+    }
+  });
+
+  it("refuses a chip with less flash than the bootloader declares, writes nothing and restarts the app", async () => {
+    const fake = fakeEsptool({ flashLog2: 22 });
+    const { error } = await run(fake, fwSet, "esp32s3", fw(8 << 20));
+    expect((error as DeviceError).key).toBe("flashTooSmall");
+    expect(fake.writes).toEqual([]);
+    expect(fake.events).toContain("rts=true");
+  });
+
+  it("refuses an ESP32-P4 revision outside the image's range", async () => {
+    const fake = fakeEsptool({ chip: "ESP32-P4", revision: 300 });
+    const { error } = await run(fake, fwSet, "esp32p4", fw(null, { min: 100, max: 199 }));
+    expect((error as DeviceError).key).toBe("chipRevision");
+    expect(fake.writes).toEqual([]);
+  });
+
+  it("says the board has no complete firmware when a write fails part way", async () => {
+    const fake = fakeEsptool({ failWriteAt: 1 });
+    const { error } = await run(fake, fwSet, "esp32s3", fw(null));
+    expect((error as DeviceError).key).toBe("firmwarePartial");
+    expect((error as DeviceError).params.what).toBe("partition-table");
   });
 });
 
