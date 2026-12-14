@@ -1095,3 +1095,71 @@ fn assert_says_hello(wasm: &[u8], name: &str) {
         "{name}"
     );
 }
+
+/// `env-monitor-rs` reads an SHT40 and a VEML7700 on one I2C bus and shows
+/// them through the display, at the 320x240 mock size and the Tab5's
+/// 720x1280. The replay holds three rounds; after it runs out every read is
+/// `nack`, and the app ends after three rounds with no sensor answering.
+/// Each run sleeps about six seconds of real time, so both sizes run at once.
+#[test]
+fn env_monitor_rs_reads_both_sensors_at_two_sizes() {
+    let wasm = build_rust_app("env-monitor-rs");
+    assert_within_feature_set(&wasm, "env-monitor-rs");
+    let replay = wasmicon_host::load_i2c_replay(&repo_root().join("verify/env-monitor-replay.txt"))
+        .expect("cannot read verify/env-monitor-replay.txt");
+
+    std::thread::scope(|scope| {
+        for (w, h) in [(320u32, 240u32), (720, 1280)] {
+            let (wasm, replay) = (&wasm, replay.clone());
+            scope.spawn(move || {
+                let label = format!("env-monitor-rs {w}x{h}");
+                let opts = wasmicon_host::Options {
+                    trace: true,
+                    display_size: Some((w, h)),
+                    i2c_replay: replay,
+                    ..Default::default()
+                };
+                let out = wasmicon_host::run_wasm_opts(wasm, opts).unwrap_or_else(|e| {
+                    panic!("{label} failed: {} [{}]", e.reason(), e.kind().name())
+                });
+                assert_display_calls_succeed(&out.trace, &label);
+                // Both sensors on one bus, told apart by address: the SHT40
+                // at 0x44 (68), the VEML7700 at 0x10 (16). The mock ignores
+                // the address, so check it in the calls.
+                for call in [
+                    "[method]bus.write(1, 68, 0xfd)",
+                    "[method]bus.read(1, 68, 6)",
+                    "[method]bus.write(1, 16, 0x000000)",
+                    "[method]bus.write-read(1, 16, 0x04, 2)",
+                ] {
+                    assert!(out.trace.contains(call), "{label}: no {call}");
+                }
+                for value in ["LUX=201.60", "LUX=208.32", "LUX=198.24"] {
+                    let line = format!(r#"write("[info] T=25.63C RH=74.49% {value}\r\n")"#);
+                    assert!(
+                        out.trace.contains(&line),
+                        "{label}: no {value}:\n{}",
+                        out.trace
+                    );
+                }
+                assert_eq!(
+                    out.trace
+                        .matches(r#"write("[info] T=-- RH=-- LUX=--\r\n")"#)
+                        .count(),
+                    3,
+                    "{label}: not three lost rounds"
+                );
+                assert!(
+                    out.trace
+                        .contains(r#"write("[info] env-monitor done\r\n")"#),
+                    "{label} did not run to the end:\n{}",
+                    out.trace
+                );
+                assert!(
+                    !out.trace.contains("wasmicon:hal/gpio"),
+                    "{label} touches gpio"
+                );
+            });
+        }
+    });
+}
