@@ -1163,3 +1163,98 @@ fn env_monitor_rs_reads_both_sensors_at_two_sizes() {
         }
     });
 }
+
+/// Runs a game for the Adafruit Mini I2C Gamepad (apps/pentafall-rs,
+/// apps/orbit-defense-rs) on its scripted replay, at the 320x240 mock size
+/// and the Tab5's 720x1280. The game starts, every pad reading goes to the
+/// seesaw at 0x50 (80) in the order the replay expects, and once the replay
+/// runs out the app gives up on the pad and returns. Each run sleeps about
+/// twelve seconds of real time, so both sizes run at once.
+fn run_gamepad_game(pkg: &str, replay: &str, done: &str) {
+    let wasm = build_rust_app(pkg);
+    assert_within_feature_set(&wasm, pkg);
+    let replay = wasmicon_host::load_i2c_replay(&repo_root().join(replay))
+        .unwrap_or_else(|e| panic!("cannot read {replay}: {e}"));
+    // Each frame reads 4 + 2 + 2 bytes; the file has whole frames only.
+    assert_eq!(replay.len() % 3, 0, "{pkg}: replay is not whole frames");
+    let frames = replay.len() / 3;
+
+    std::thread::scope(|scope| {
+        for (w, h) in [(320u32, 240u32), (720, 1280)] {
+            let (wasm, replay) = (&wasm, replay.clone());
+            scope.spawn(move || {
+                let label = format!("{pkg} {w}x{h}");
+                let opts = wasmicon_host::Options {
+                    trace: true,
+                    display_size: Some((w, h)),
+                    i2c_replay: replay,
+                    ..Default::default()
+                };
+                let out = wasmicon_host::run_wasm_opts(wasm, opts).unwrap_or_else(|e| {
+                    panic!("{label} failed: {} [{}]", e.reason(), e.kind().name())
+                });
+                assert_display_calls_succeed(&out.trace, &label);
+                for call in [
+                    // Pin setup: DIRCLR, PULLENSET, BULK_SET of pins 0 1 2 5 6 16.
+                    "[method]bus.write(1, 80, 0x010300010067)",
+                    "[method]bus.write(1, 80, 0x010b00010067)",
+                    "[method]bus.write(1, 80, 0x010500010067)",
+                    // Buttons, then the ADC channels of pins 14 and 15.
+                    "[method]bus.write(1, 80, 0x0104)",
+                    "[method]bus.write(1, 80, 0x0915)",
+                    "[method]bus.write(1, 80, 0x0916)",
+                ] {
+                    assert!(out.trace.contains(call), "{label}: no {call}");
+                }
+                let ok_reads = out
+                    .trace
+                    .matches("[method]bus.read(1, 80, 4)\n< 0 [len=4")
+                    .count();
+                assert_eq!(ok_reads, frames, "{label}: not every frame read the pad");
+                for line in [
+                    "[info] game start",
+                    "[warn] gamepad lost",
+                    &format!("[info] {done} done"),
+                ] {
+                    assert!(
+                        out.trace.contains(&format!(r#"write("{line}\r\n")"#)),
+                        "{label}: no {line}:\n{}",
+                        out.trace
+                    );
+                }
+                assert!(
+                    !out.trace.contains("wasmicon:hal/gpio"),
+                    "{label} touches gpio"
+                );
+            });
+        }
+    });
+}
+
+/// The two games carry the same pad driver on purpose (each stays an
+/// independent app); the copies must not drift apart.
+#[test]
+fn gamepad_driver_copies_are_identical() {
+    let read = |app: &str| {
+        let path = repo_root().join(format!("apps/{app}/src/gamepad.rs"));
+        std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+    };
+    assert!(
+        read("pentafall-rs") == read("orbit-defense-rs"),
+        "apps/pentafall-rs/src/gamepad.rs and apps/orbit-defense-rs/src/gamepad.rs differ"
+    );
+}
+
+#[test]
+fn pentafall_rs_plays_its_replay_at_two_sizes() {
+    run_gamepad_game("pentafall-rs", "verify/pentafall-replay.txt", "pentafall");
+}
+
+#[test]
+fn orbit_defense_rs_plays_its_replay_at_two_sizes() {
+    run_gamepad_game(
+        "orbit-defense-rs",
+        "verify/orbit-defense-replay.txt",
+        "orbit-defense",
+    );
+}

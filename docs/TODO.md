@@ -259,6 +259,20 @@ not marked with a 2026-10 date were measured there and live on only in these not
   - [ ] ESP32-S3 and Pico 2 W with an ILI9341
   - [ ] A board trace to replace the synthetic VEML7700 lines of
     `verify/env-monitor-replay.txt` (`wasmicon trace replay`)
+- [ ] **`apps/pentafall-rs` and `apps/orbit-defense-rs` on hardware** (their READMEs): two games
+  on an Adafruit Mini I2C Gamepad (seesaw at 0x50) on PORT.A, drawn on the Tab5's panel. The host
+  runs them on replays written by `verify/gamepad-replay.py`.
+  - [x] **Both boot on the Tab5** (2026-12-14, firmware 0.1.0+local.2ddc3e94 notrace,
+    v0.1.0-2-g9381269; the firmware on the board before predated `fw` and showed nothing): the
+    USB console showed `[info] <app> start`, `display tab5 up` and no `gamepad lost` within 10 s,
+    so the pad answered. Nobody watched the screen here; play was not reported
+  - [ ] The pad's readings are right: button bits and both ADC channels with the 250 / 500 us
+    waits taken from Adafruit_seesaw, at 400 kHz
+  - [ ] The stick directions (the code follows Adafruit's guide: X and Y read inverted) and
+    the button positions
+  - [ ] The frame time on the Tab5: the games aim at 30 frames a second and slow down, not
+    skip, when a frame takes longer
+  - [ ] A board trace to replace the scripted replays (`wasmicon trace replay`)
 - [x] **(5) The Tab5's own display** (2026-10-28): `display-demo-rs` through the `tab5` backend,
   the trace identical to the host mock at 720x1280 (§6, stage 4; docs/verification-report.md
   §28, §29). It uses PSRAM (the frame buffer) and enables no interrupt

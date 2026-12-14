@@ -1,0 +1,37 @@
+# App manifest (docs/app-workflow.md §4.7).
+# The app looks up no roles. It was made for the M5Stack Tab5's own panel
+# (portrait); the ILI9341 entries are those of apps/display-demo-rs and get
+# the landscape layout. The Adafruit Mini I2C Gamepad sits on i2c.bus 0 at
+# 0x50, on the firmware's default pins (docs/abi-spec.md §8) or, on the
+# Tab5, PORT.A with SDA and SCL swapped as in apps/env-monitor-rs.
+# Wiring: apps/pentafall-rs/README.md.
+version = 1
+
+[requirements]
+pin-roles = []
+
+[defaults]
+# The host has no pad: run / check replay a scripted game by default.
+i2c-replay = "../../verify/pentafall-replay.txt"
+
+[board.rp2350.display]
+driver = "ili9341"
+cs = 17
+dc = 20
+rst = 21
+
+[board.esp32s3.display]
+driver = "ili9341"
+cs = 10
+dc = 14
+rst = 15
+
+[board.esp32p4.display]
+# The Tab5's own 720x1280 panel.
+driver = "tab5"
+
+# On the Tab5's PORT.A, SDA is GPIO53 and SCL GPIO54, the opposite of the
+# firmware's default (apps/env-monitor-rs/README.md).
+[board.esp32p4.i2c.0]
+sda = 53
+scl = 54

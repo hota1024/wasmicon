@@ -94,6 +94,11 @@ jobs:
       - run: cargo run -p studio-data -- --check
       # Cross-checks the generated signatures against the reference tools/wit2sig.py.
       - run: sh tools/check-sigs.sh
+      # The gamepad games' host replays match their input scripts.
+      - run: |
+          for app in pentafall orbit-defense; do
+            python3 verify/gamepad-replay.py --check "verify/$app-input.txt" "verify/$app-replay.txt"
+          done
       # English only, and every section citation names its document and resolves.
       - run: sh tools/check-english.sh
       - run: sh tools/check-citations.sh
