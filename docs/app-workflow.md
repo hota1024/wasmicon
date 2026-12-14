@@ -804,9 +804,14 @@ offset  size  content
 
 `tools/wasmicon-cli` (root workspace, bin name `wasmicon`). Dependency crates are
 allowed (precedent: anyhow / wit-parser in `wasmicon-gen`). **"Zero dependencies, no
-`alloc`" is a constraint on `runtime/` only**, not on the CLI. Argument parsing
-follows `wasmicon-gen`: hand-written plus a `USAGE` constant. The flashers (picotool /
-espflash / probe-rs) are **invoked, never reimplemented**.
+`alloc`" is a constraint on `runtime/` only**, not on the CLI. The command line is
+declared with clap's derive in `src/main.rs` and turned into each command's own
+`Options`, so the library (which Wasmicon Studio also builds) knows nothing of clap.
+Every command has its own `--help` (`wasmicon <command> --help`). A usage error exits
+with status 2 and names the command it is in; a command that fails exits with 1, and
+so does one that finds no default in `wasmicon.toml` for what the command line left
+out (`tests/cli.rs`). The flashers (picotool / espflash / probe-rs) are **invoked, never
+reimplemented**.
 
 Output is status or data. Status lines (the plan, `-> ...` steps, reports, hints,
 errors) are styled through `anstream`: only on a terminal by default, with

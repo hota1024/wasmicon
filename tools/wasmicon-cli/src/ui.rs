@@ -117,40 +117,56 @@ fn paint<T>(style: Style, value: T) -> Painted<T> {
     Painted { style, value }
 }
 
+/// The style of `good`. The binary also gives clap these styles, so its help
+/// and usage errors look like the rest of the output.
+pub const GOOD: Style = AnsiColor::Green.on_default().effects(Effects::BOLD);
+/// The style of `bad`.
+pub const BAD: Style = AnsiColor::Red.on_default().effects(Effects::BOLD);
+/// The style of `warn`.
+pub const WARN: Style = AnsiColor::Yellow.on_default().effects(Effects::BOLD);
+/// The style of `step`.
+pub const STEP: Style = AnsiColor::Cyan.on_default().effects(Effects::BOLD);
+/// The style of `cmd`.
+pub const CMD: Style = AnsiColor::Cyan.on_default();
+/// The style of `em`.
+pub const EM: Style = Style::new().effects(Effects::BOLD);
+/// The style of `dim`.
+pub const DIM: Style = Style::new().effects(Effects::DIMMED);
+
 /// A result that went well: `-> pass`, `-> written`, `match: N lines`, `ok`.
 pub fn good<T>(value: T) -> Painted<T> {
-    paint(AnsiColor::Green.on_default().effects(Effects::BOLD), value)
+    paint(GOOD, value)
 }
 
 /// A failure: `-> fail`, the `wasmicon:` of an error, a rejected import.
 pub fn bad<T>(value: T) -> Painted<T> {
-    paint(AnsiColor::Red.on_default().effects(Effects::BOLD), value)
+    paint(BAD, value)
 }
 
 /// Something to look at that is not a failure: `note:`, a missing tool, a
 /// board left in its bootloader.
 pub fn warn<T>(value: T) -> Painted<T> {
-    paint(AnsiColor::Yellow.on_default().effects(Effects::BOLD), value)
+    paint(WARN, value)
 }
 
 /// A step under way or a heading: the `->` of a step, `[esp32s3]`, `Next:`.
 pub fn step<T>(value: T) -> Painted<T> {
-    paint(AnsiColor::Cyan.on_default().effects(Effects::BOLD), value)
+    paint(STEP, value)
 }
 
 /// A command for the reader to type.
 pub fn cmd<T>(value: T) -> Painted<T> {
-    paint(AnsiColor::Cyan.on_default(), value)
+    paint(CMD, value)
 }
 
 /// A name the line is about: a board, a file, a firmware id.
 pub fn em<T>(value: T) -> Painted<T> {
-    paint(Style::new().effects(Effects::BOLD), value)
+    paint(EM, value)
 }
 
 /// Side remarks: `(stops after 30 s of silence)`, sizes, how-to lines.
 pub fn dim<T>(value: T) -> Painted<T> {
-    paint(Style::new().effects(Effects::DIMMED), value)
+    paint(DIM, value)
 }
 
 /// Writes a status line to stdout through `anstream` (see the module docs).

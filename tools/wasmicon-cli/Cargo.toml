@@ -19,7 +19,7 @@ required-features = ["host"]
 # descriptors, is left out.
 [features]
 default = ["host"]
-host = []
+host = ["dep:clap"]
 
 [dependencies]
 # The check runs the real runtime (docs/app-workflow.md §4.3). An external
@@ -48,3 +48,7 @@ sha2 = "0.10"
 # gets the same bytes as before the styles. The same family as clap's output.
 anstream = "1.0.1"
 anstyle = "1.0.15"
+# The command line of the `wasmicon` binary (src/main.rs): a `--help` per
+# command and usage errors that name the command. Only the binary parses
+# arguments, so the library Studio builds does without it.
+clap = { version = "4.6.10", features = ["derive", "wrap_help"], optional = true }

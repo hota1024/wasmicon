@@ -82,5 +82,5 @@ fn boards_lists_without_failing_and_takes_no_argument() {
 
     let out = wasmicon(&["boards", "x"]);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("`boards` takes no argument: `x`"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unexpected argument 'x' found"));
 }

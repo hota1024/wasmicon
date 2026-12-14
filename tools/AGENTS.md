@@ -20,6 +20,11 @@ helpers live beside them.
   macros; `tests/color.rs` checks that a pipe gets no escapes, a trace is the
   same bytes with `--color always`, and trace text keeps its escapes. Do not pad a `String` that
   holds a styled value; pad the `Painted` value itself.
+- The `wasmicon` command line is clap derive types in `src/main.rs`, turned
+  into the library's `Options`; clap stays out of the library (`host` feature).
+  An option rule clap cannot state goes in the conversion and fails with
+  `usage(...)`, so it exits 2 like clap's own errors (docs/app-workflow.md §4.1,
+  `tests/cli.rs`).
 - `src/flags.rs` is the source of truth for guest build flags. `apps/.cargo/config.toml`
   and every `asconfig.json` are byte-exact copies checked by `tests/flags.rs`.
 - `src/new.rs` scaffolds must stay English and pass `tools/check-english.sh`
