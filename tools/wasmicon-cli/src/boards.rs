@@ -5,6 +5,7 @@
 //! disturb a board that is running. No external tool runs either, so the
 //! command answers the same with or without `picotool` or `espflash`.
 
+use anstyle::{AnsiColor, Style};
 use anyhow::Result;
 
 use crate::monitor::{self, Own, PortInfo};
@@ -89,12 +90,18 @@ fn row(port: &PortInfo) -> Row {
 }
 
 /// The groups of the listing, in the order printed: what a reader looks for
-/// first (a board running wasmicon) comes first.
-const GROUPS: [&str; 4] = [
-    "wasmicon firmware",
-    "ESP boards (their own USB; the S3, C5 and P4 look the same)",
-    "USB-serial adapters",
-    "other serial ports",
+/// first (a board running wasmicon) comes first. Each has a color for its
+/// heading and its rows' facts, so the kinds read apart at a glance: green
+/// for a board ready for `deploy`, none of the yellow and red that mean a
+/// warning or a failure elsewhere (`ui`).
+const GROUPS: [(&str, Style); 4] = [
+    ("wasmicon firmware", ui::GOOD),
+    (
+        "ESP boards (their own USB; the S3, C5 and P4 look the same)",
+        AnsiColor::Magenta.on_default(),
+    ),
+    ("USB-serial adapters", AnsiColor::Blue.on_default()),
+    ("other serial ports", ui::EM),
 ];
 
 fn group(kind: &Kind) -> usize {
@@ -142,7 +149,7 @@ fn columns(r: &Row) -> (String, String) {
 pub fn lines(rows: &[Row]) -> Vec<String> {
     let path_w = rows.iter().map(|r| r.path.len()).max().unwrap_or(0);
     let mut out = Vec::new();
-    for (g, heading) in GROUPS.iter().enumerate() {
+    for (g, &(heading, color)) in GROUPS.iter().enumerate() {
         let members: Vec<(&Row, (String, String))> = rows
             .iter()
             .filter(|r| group(&r.kind) == g)
@@ -154,17 +161,19 @@ pub fn lines(rows: &[Row]) -> Vec<String> {
         if !out.is_empty() {
             out.push(String::new());
         }
-        out.push(ui::step(heading).to_string());
+        out.push(ui::styled(color.bold(), heading).to_string());
         let what_w = members.iter().map(|(_, (w, _))| w.len()).max().unwrap_or(0);
         for (r, (what, detail)) in members {
             let line = match (what.is_empty(), detail.is_empty()) {
                 (true, true) => format!("  {}", r.path),
                 (true, false) => format!("  {:<path_w$}  {}", r.path, ui::dim(&detail)),
-                (false, true) => format!("  {:<path_w$}  {}", r.path, ui::em(&what)),
+                (false, true) => {
+                    format!("  {:<path_w$}  {}", r.path, ui::styled(color, &what))
+                }
                 (false, false) => format!(
                     "  {:<path_w$}  {:<what_w$}  {}",
                     r.path,
-                    ui::em(&what),
+                    ui::styled(color, &what),
                     ui::dim(&detail)
                 ),
             };
@@ -184,6 +193,23 @@ pub const HINTS: &[&str] = &[
     "an ESP board behind a USB-serial bridge shows up as the adapter",
 ];
 
+/// A hint dimmed, but for the commands in it (between backticks), which are
+/// styled as commands to type. The backticks stay, so a pipe gets the same
+/// text as before.
+fn hint_line(hint: &str) -> String {
+    hint.split('`')
+        .enumerate()
+        .filter(|(_, part)| !part.is_empty())
+        .map(|(i, part)| {
+            if i % 2 == 1 {
+                ui::cmd(format_args!("`{part}`")).to_string()
+            } else {
+                ui::dim(part).to_string()
+            }
+        })
+        .collect()
+}
+
 /// Lists the serial devices and what each one is. Finding none is not a
 /// failure: it is the answer.
 ///
@@ -201,7 +227,7 @@ pub fn run() -> Result<bool> {
     // Indented like every other hint the CLI prints under its result.
     ui::outln!();
     for hint in HINTS {
-        ui::outln!("{}", ui::dim(format_args!("  {hint}")));
+        ui::outln!("  {}", hint_line(hint));
     }
     Ok(true)
 }
@@ -317,6 +343,13 @@ mod tests {
             "  /dev/ttyACM9",
         ];
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_hint_keeps_its_text_without_color() {
+        for hint in HINTS {
+            assert_eq!(&hint_line(hint), hint);
+        }
     }
 
     #[test]
