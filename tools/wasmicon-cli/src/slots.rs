@@ -10,6 +10,7 @@
 
 use std::path::PathBuf;
 
+use anstyle::{AnsiColor, Style};
 use anyhow::{Context, Result};
 use wasmicon_port::profile::{self, Profile, SlotRead};
 use wasmicon_port::slot;
@@ -36,6 +37,12 @@ const BAR: usize = 24;
 /// eye: `check` decides what fits.
 const TIGHT: f64 = 0.75;
 const FULL: f64 = 0.9;
+
+/// The color of each kind of bar while it has room, so that flash and RAM
+/// read apart at a glance. Neither is green, cyan, yellow or red, which the
+/// rest of the output gives a meaning (`ui`).
+const SLOT: Style = AnsiColor::Blue.on_default();
+const ARENA: Style = AnsiColor::Magenta.on_default();
 
 /// `true` when the app fits every board shown.
 ///
@@ -106,9 +113,9 @@ fn slot_line(wasm: &[u8], p: &Profile) -> bool {
     let image = slot::image_len(wasm.len());
     let cap = sl.len as usize;
     ui::outln!(
-        "  {:<9} {}  {}",
-        "app slot",
-        bar(image, cap),
+        "  {}  {}  {}",
+        ui::styled(SLOT, "app slot"),
+        bar(image, cap, SLOT),
         amount(image, cap)
     );
     if image > cap {
@@ -130,9 +137,9 @@ fn arena_lines(wasm: &[u8], p: &Profile, jit: bool) -> bool {
     match check::arena_use(wasm, p, jit) {
         Ok(u) => {
             ui::outln!(
-                "  {:<9} {}  {}",
-                "arena",
-                bar(u.used(), u.capacity),
+                "  {}     {}  {}",
+                ui::styled(ARENA, "arena"),
+                bar(u.used(), u.capacity, ARENA),
                 amount(u.used(), u.capacity)
             );
             ui::outln!("  {:<9} {}", "", ui::dim(breakdown(&u, p)));
@@ -196,10 +203,11 @@ fn ratio(used: usize, cap: usize) -> f64 {
     r
 }
 
-/// A bar of `BAR` whole cells: full blocks for the part in use, colored by
-/// how full it is, and shaded ones for the rest, dimmed. The two read apart
-/// without color too. Never padded (see `ui::Painted`).
-fn bar(used: usize, cap: usize) -> String {
+/// A bar of `BAR` whole cells: full blocks for the part in use, in `color`
+/// until it is nearly full (yellow, then red), and shaded ones for the rest,
+/// dimmed. The two read apart without color too. Never padded (see
+/// `ui::Painted`).
+fn bar(used: usize, cap: usize, color: Style) -> String {
     let r = ratio(used, cap);
     let text = bar_text(r);
     let split = text.find('░').unwrap_or(text.len());
@@ -209,7 +217,7 @@ fn bar(used: usize, cap: usize) -> String {
     } else if r >= TIGHT {
         ui::warn(filled)
     } else {
-        ui::good(filled)
+        ui::styled(color, filled)
     };
     format!("{filled}{}", ui::dim(empty))
 }

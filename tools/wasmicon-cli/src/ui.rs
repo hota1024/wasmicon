@@ -300,6 +300,12 @@ pub fn dim<T>(value: T) -> Painted<T> {
     paint(DIM, value)
 }
 
+/// A style of a command's own, for what the meanings above do not cover:
+/// the two kinds of bar of `slots`.
+pub fn styled<T>(style: Style, value: T) -> Painted<T> {
+    paint(style, value)
+}
+
 /// Writes a status line to stdout through `anstream` (see the module docs).
 #[macro_export]
 #[doc(hidden)]
