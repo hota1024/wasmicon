@@ -816,9 +816,9 @@ reimplemented**.
 Output is status or data. Status lines (the plan, `-> ...` steps, reports, hints,
 errors) are styled through `anstream`: only on a terminal by default, with
 `--color auto|always|never` on every command and `NO_COLOR` / `CLICOLOR_FORCE` honored.
-Data (a trace on stdout, the bytes relayed from a board, a replay file) is written
-raw and never styled, whatever `--color` says, because other tools and the
-trace-equality checks read it (docs/abi-spec.md §9). With no terminal the bytes are
+Data (a trace on stdout, the bytes relayed from a board, a replay file, a line that
+quotes them) is written raw and never styled, whatever `--color` says, because other
+tools and the trace-equality checks read it (docs/abi-spec.md §9). With no terminal the bytes are
 the same as with no styles at all. A wait of the CLI's own (a firmware download, the
 source fetch of `fw build`, the console wait of `monitor --console`) gets a line that
 redraws itself, only when stderr is a terminal; a wait of espflash, picotool or cargo

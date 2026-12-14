@@ -9,11 +9,13 @@
 //!   stream is a terminal and `--color`, `NO_COLOR` and `CLICOLOR_FORCE` allow
 //!   it. A closed pipe (`wasmicon check app.wasm | head`) ends the output
 //!   quietly instead of panicking.
-//! - Data: a trace on stdout, the bytes relayed from a board, a replay file.
-//!   Other tools and the trace-equality tests read these
-//!   (docs/abi-spec.md §9), so they are written raw with `data` or a plain
-//!   `std::io::Write`, never styled and never passed through `anstream`:
-//!   its stripping would delete escapes that a guest app printed itself.
+//! - Data: a trace on stdout, the bytes relayed from a board, a replay file,
+//!   and a line that quotes them (`trace diff`'s diverging lines, a board's
+//!   id line in a hint). Other tools and the trace-equality tests read these
+//!   (docs/abi-spec.md §9), so they are written raw with `data` / `data_err`
+//!   or a plain `std::io::Write`, never styled and never passed through
+//!   `anstream`: its stripping would delete escapes that a guest app printed
+//!   itself, or that a garbled capture holds.
 //!
 //! `clippy.toml` disallows the `std` print macros in this crate, so a status
 //! line cannot reach a stream without the stripping by accident. (Not
