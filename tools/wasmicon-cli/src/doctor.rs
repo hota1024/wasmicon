@@ -70,6 +70,24 @@ pub fn run() -> Result<bool> {
     let probe_rs = probe("probe-rs", &["--version"]);
     let curl = probe("curl", &["--version"]);
 
+    // `--json`: each tool's version as it reported it (`null` when missing).
+    let tool = |name: &str, v: &Option<String>| Tool {
+        name: name.to_string(),
+        version: v.as_deref().map(|v| strip_name(name, v)),
+    };
+    ui::record(
+        "tools",
+        &[
+            tool("rustc", &rustc),
+            tool("asc", &asc),
+            tool("picotool", &picotool),
+            tool("espflash", &espflash),
+            tool("curl", &curl),
+            tool("probe-rs", &probe_rs),
+        ],
+    );
+    ui::record("wasm32_target", &wasm32);
+
     // Rust apps
     match &rustc {
         Some(v) if wasm32 => line(
@@ -147,6 +165,18 @@ pub fn run() -> Result<bool> {
         boards.push("esp32p4");
         boards.push("esp32p4-psram");
     }
+    ui::record("flashable_boards", &boards);
+    ui::record(
+        "builds",
+        &[
+            ("rust", rustc.is_some() && wasm32),
+            ("assemblyscript", asc.is_some()),
+        ]
+        .into_iter()
+        .filter(|&(_, can)| can)
+        .map(|(lang, _)| lang)
+        .collect::<Vec<_>>(),
+    );
     if boards.is_empty() {
         ui::outln!(
             "{} no board can be flashed from here; apps can still be built, checked and run",
@@ -166,6 +196,13 @@ pub fn run() -> Result<bool> {
         ui::outln!("  AssemblyScript apps can be built");
     }
     Ok(true)
+}
+
+/// A tool in the `--json` document.
+#[derive(serde::Serialize)]
+struct Tool {
+    name: String,
+    version: Option<String>,
 }
 
 fn line(label: &str, value: &str, ok: bool) {

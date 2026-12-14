@@ -38,9 +38,15 @@ pub struct Options {
 /// # Errors
 /// When the input cannot be read or the output cannot be written.
 pub fn run(opts: &Options) -> Result<bool> {
+    // Lossy: a path that is not UTF-8 would make serde fail.
+    ui::record("input", &opts.path.to_string_lossy());
     let wasm = std::fs::read(&opts.path)
         .with_context(|| format!("cannot read `{}`", opts.path.display()))?;
     let image = build(&wasm, opts.jit);
+    ui::record("wasm_len", &wasm.len());
+    ui::record("image_len", &image.len());
+    ui::record("crc32", &crc_of(&image));
+    ui::record("jit", &opts.jit);
 
     // The extension is `.bin`. `picotool load` decides the file type by
     // extension, so a custom name like `.slot` is rejected with "does not
@@ -51,6 +57,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         p.set_extension("bin");
         p
     });
+    ui::record("output", &out.to_string_lossy());
 
     // When the board is known, check that the image fits the slot before
     // writing. Flashing one that does not fit is only noticed when
@@ -60,6 +67,8 @@ pub fn run(opts: &Options) -> Result<bool> {
         Some(name) => Some(resolve_board(name)?),
     };
     if let Some(p) = board {
+        ui::record("board", p.name);
+        ui::record("slot", &p.slot.map(SlotJson::from));
         fits(p, image.len())?;
     }
 
@@ -117,6 +126,59 @@ pub fn run(opts: &Options) -> Result<bool> {
         );
     }
     Ok(true)
+}
+
+/// A slot in the `--json` document: where it is in flash, how much it
+/// holds and the tool that writes it. `pack`, `assets` and `deploy` share it.
+#[derive(serde::Serialize)]
+pub struct SlotJson {
+    /// Offset from the start of flash (not picotool's XIP address).
+    pub offset: u32,
+    /// Capacity in bytes.
+    pub len: u32,
+    /// `picotool` or `espflash`.
+    pub flasher: &'static str,
+    /// espflash's `--chip`; `None` for picotool.
+    pub chip: Option<&'static str>,
+}
+
+impl From<profile::Slot> for SlotJson {
+    fn from(sl: profile::Slot) -> Self {
+        let (flasher, chip) = match sl.flasher {
+            Flasher::Picotool => ("picotool", None),
+            Flasher::Espflash { chip } => ("espflash", Some(chip)),
+        };
+        SlotJson {
+            offset: sl.offset,
+            len: sl.len,
+            flasher,
+            chip,
+        }
+    }
+}
+
+/// A region `deploy` writes, in the `--json` document.
+#[derive(serde::Serialize)]
+pub struct RegionJson {
+    /// `app slot` or `config slot`.
+    pub what: &'static str,
+    /// Offset from the start of flash.
+    pub offset: u32,
+    /// Bytes written: `content` padded to whole sectors.
+    pub len: usize,
+    /// Bytes with meaning.
+    pub content: usize,
+}
+
+impl From<&Region> for RegionJson {
+    fn from(r: &Region) -> Self {
+        RegionJson {
+            what: r.what,
+            offset: r.offset,
+            len: r.bytes.len(),
+            content: r.content,
+        }
+    }
 }
 
 /// Prints the flasher command that writes `image` to `sl`. Shared by `pack`

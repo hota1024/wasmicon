@@ -23,6 +23,13 @@ helpers live beside them.
   gets `ui::waiting` / `ui::progress`, drawn on a terminal only and cleared
   when dropped; print nothing while one is alive. `tests/fw.rs` checks that a
   download into a pipe gets no carriage return.
+- `--json`: a command records its result with `ui::record("key", &value)`
+  (raw values, snake_case keys), and the binary writes the document when the
+  command ends. With `--json`, `ui::outln!` and `ui::data` already go to
+  stderr; a tool the CLI runs gets `.stdout(ui::child_stdout())`, and a new
+  raw write to stdout must check `ui::json()`. `tests/json.rs` checks that
+  stdout is one document for every command that needs no board
+  (docs/app-workflow.md §4.1).
 - The `wasmicon` command line is clap derive types in `src/main.rs`, turned
   into the library's `Options`; clap stays out of the library (`host` feature).
   An option rule clap cannot state goes in the conversion and fails with

@@ -176,6 +176,9 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         bail!("no target board: pass --board or set [defaults] board in wasmicon.toml");
     };
     let board = pack::resolve_board(&name)?;
+    ui::record("board", board.name);
+    // Lossy: a path that is not UTF-8 would make serde fail.
+    ui::record("app", &opts.path.to_string_lossy());
 
     let wasm = std::fs::read(&opts.path)
         .with_context(|| format!("cannot read `{}`", opts.path.display()))?;
@@ -192,6 +195,7 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         crate::fw::store::manifest,
     )?;
     plan.writes = write_files(&opts.path, plan.slot.flasher, &plan.regions)?;
+    record_plan(&plan);
     Ok(plan)
 }
 
@@ -227,12 +231,16 @@ pub fn decide(
 ) -> Result<Plan> {
     // Never flash what does not run. Declared role names are part of the
     // guarantee (docs/app-workflow.md §4.7).
-    let facts = check::facts(wasm)?;
+    // `check_passed` is recorded at each verdict so that the document of a
+    // deploy that stopped on one tells it from a deploy that stopped on
+    // something else (a pin, the wiring).
+    let facts = check::facts(wasm).inspect_err(|_| ui::record("check_passed", &false))?;
     let declared: Option<&[String]> = manifest
         .filter(|m| !m.pin_roles.is_empty())
         .map(|m| m.pin_roles.as_slice());
     let provided = check::provided_roles(board, manifest);
     if facts.failures() > 0 {
+        ui::record("check_passed", &false);
         bail!(
             "check failed ({} failures common to every board); see `wasmicon check {shown}`",
             facts.failures(),
@@ -244,6 +252,7 @@ pub fn decide(
         crate::fw::judged_profile_from(manifest, board, installed)?;
     let verdict = check::judge(wasm, judged, &facts, declared, &provided, tables);
     if !verdict.is_ok() {
+        ui::record("check_passed", &false);
         bail!(
             "check failed ({} failures on {}); see `wasmicon check {shown} --board {}`",
             verdict.fails(),
@@ -259,12 +268,14 @@ pub fn decide(
     // does.
     let jit = manifest.is_some_and(|m| m.jit);
     if jit && let Err((_, e)) = check::instantiate_tier(wasm, judged, true) {
+        ui::record("check_passed", &false);
         bail!(
             "the JIT tier does not fit on {}: {e}; see `wasmicon check {shown} --board {}`",
             board.name,
             board.name
         );
     }
+    ui::record("check_passed", &true);
     let app = pack::build(wasm, jit);
     let slot = pack::fits(board, app.len())?;
     check_flash_baud(flags.flash_baud, slot.flasher)?;
@@ -399,6 +410,9 @@ pub const UART_FIRMWARE_NOTE: &str = "  note: the uart line needs a firmware who
      if it predates it";
 
 pub fn run(opts: &Options) -> Result<bool> {
+    // Set to `true` once the flasher succeeds, so the document of a deploy
+    // that stopped anywhere before says the write did not complete.
+    ui::record("flashed", &false);
     let plan = prepare(opts)?;
 
     print_summary(&plan, opts);
@@ -479,6 +493,7 @@ pub fn run(opts: &Options) -> Result<bool> {
             }
             (Gate::Go(note), Gate::Go(drivers)) => {
                 if let crate::fw::current::BoardBuild::Build(id) = &board {
+                    ui::record("board_build", id);
                     ui::outln!("  board runs: {}", ui::em(id));
                 }
                 if let Some(n) = drivers {
@@ -524,6 +539,7 @@ pub fn run(opts: &Options) -> Result<bool> {
     )? {
         return Ok(false);
     }
+    ui::record("flashed", &true);
 
     if opts.no_run {
         ui::outln!("{} written; the app runs on the next reset", ui::good("->"));
@@ -879,7 +895,10 @@ pub fn driver_gate(
 /// # Errors
 /// As `monitor::report`.
 pub fn judge_capture(plan: &Plan, stats: &monitor::Stats, source: monitor::Source) -> Result<bool> {
+    // `monitor::report` records the capture itself.
     let usable = monitor::report(stats, source, plan.jit)?;
+    let ok = usable && !(plan.jit && stats.no_jit);
+    ui::record("capture_ok", &ok);
     if plan.jit && stats.no_jit {
         ui::errln!(
             "{}\n    {}",
@@ -896,6 +915,39 @@ pub fn judge_capture(plan: &Plan, stats: &monitor::Stats, source: monitor::Sourc
         return Ok(false);
     }
     Ok(usable)
+}
+
+/// A file handed to the flasher, in the `--json` document.
+#[derive(serde::Serialize)]
+struct WriteJson {
+    path: String,
+    /// `None` for a UF2 file, which carries its own addresses.
+    offset: Option<u32>,
+    flash_len: usize,
+}
+
+/// Records the plan, before anything is flashed, so the document of a
+/// deploy that stops at the flasher or the capture still says what it was
+/// about to write.
+fn record_plan(plan: &Plan) {
+    ui::record("wasm_len", &plan.wasm_len);
+    ui::record("image_len", &plan.image_len);
+    ui::record("crc32", &plan.crc);
+    ui::record("jit", &plan.jit);
+    ui::record("slot", &pack::SlotJson::from(plan.slot));
+    let regions: Vec<pack::RegionJson> = plan.regions.iter().map(pack::RegionJson::from).collect();
+    ui::record("regions", &regions);
+    let writes: Vec<WriteJson> = plan
+        .writes
+        .iter()
+        .map(|w| WriteJson {
+            path: w.path.to_string_lossy().into_owned(),
+            offset: w.offset,
+            flash_len: w.flash_len,
+        })
+        .collect();
+    ui::record("files", &writes);
+    ui::record("flash_len", &plan.flash_len());
 }
 
 /// The command that builds a firmware with the JIT tier for `board`, from
@@ -1368,8 +1420,12 @@ pub fn picotool_load_args(
 
 /// Runs an external command. Not found is an error; failure is `false`.
 fn spawn(cmd: &str, args: &[&str]) -> Result<bool> {
-    let status = Command::new(cmd).args(args).status().with_context(|| {
-        format!("cannot start {cmd} (run `wasmicon doctor` to see what is installed)")
-    })?;
+    let status = Command::new(cmd)
+        .args(args)
+        .stdout(crate::ui::child_stdout())
+        .status()
+        .with_context(|| {
+            format!("cannot start {cmd} (run `wasmicon doctor` to see what is installed)")
+        })?;
     Ok(status.success())
 }

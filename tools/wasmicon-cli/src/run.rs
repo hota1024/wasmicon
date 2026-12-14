@@ -52,6 +52,8 @@ pub struct Options {
 /// When a file cannot be read. A guest trap is `Ok(false)` (it is not a
 /// usage error).
 pub fn run(opts: &Options) -> Result<bool> {
+    ui::record("file", &opts.path);
+    ui::record("jit", &opts.jit);
     let wasm = std::fs::read(&opts.path)
         .with_context(|| format!("cannot read `{}`", opts.path.display()))?;
 
@@ -117,8 +119,9 @@ pub fn run(opts: &Options) -> Result<bool> {
         jit: opts.jit,
         uart_replay,
         // Stdout is the trace with --trace; guest bytes beside it could read
-        // as trace lines (docs/console-proposal.md §3.3).
-        console_echo: if opts.trace {
+        // as trace lines (docs/console-proposal.md §3.3). With `--json` it
+        // is the document's.
+        console_echo: if opts.trace || ui::json() {
             wasmicon_host::hal::ConsoleEcho::Stderr
         } else {
             wasmicon_host::hal::ConsoleEcho::Stdout
@@ -131,11 +134,28 @@ pub fn run(opts: &Options) -> Result<bool> {
     // there).
     let (out, result) = wasmicon_host::run_wasm_capture(&wasm, host_opts);
     if opts.trace {
-        ui::data(format_args!("{}", out.trace));
+        if ui::json() {
+            // In the document only: a trace can be long, and the same lines
+            // again on stderr would bury the status lines.
+            ui::record("trace", &out.trace.lines().collect::<Vec<_>>());
+        } else {
+            ui::data(format_args!("{}", out.trace));
+        }
+    }
+    if let Some(u) = &out.usage {
+        ui::record("usage", &UsageRecord::of(u, profile::PROFILES));
     }
     if let (Some(path), Some(frame)) = (&opts.display_out, &out.frame) {
         std::fs::write(path, crate::png::encode(frame))
             .with_context(|| format!("cannot write `{}`", path.display()))?;
+        ui::record(
+            "display_out",
+            &DisplayOut {
+                path,
+                width: frame.width,
+                height: frame.height,
+            },
+        );
         ui::errln!(
             "display: {}x{} -> {}",
             frame.width,
@@ -157,6 +177,13 @@ pub fn run(opts: &Options) -> Result<bool> {
             );
         }
     }
+    ui::record(
+        "trap",
+        &result.as_ref().err().map(|e| Trap {
+            reason: e.reason(),
+            kind: e.kind().name(),
+        }),
+    );
     match result {
         Ok(()) => Ok(true),
         Err(e) => {
@@ -167,7 +194,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                 e.reason(),
                 e.kind().name()
             );
-            if opts.trace {
+            if opts.trace && !ui::json() {
                 let n = out.trace.lines().count();
                 ui::errln!(
                     "{}",
@@ -177,6 +204,70 @@ pub fn run(opts: &Options) -> Result<bool> {
                 );
             }
             Ok(false)
+        }
+    }
+}
+
+/// The `display_out` field of the `--json` document.
+#[derive(serde::Serialize)]
+struct DisplayOut<'a> {
+    path: &'a Path,
+    width: u32,
+    height: u32,
+}
+
+/// The `trap` field of the `--json` document (`null` without a trap).
+#[derive(serde::Serialize)]
+struct Trap {
+    reason: &'static str,
+    kind: &'static str,
+}
+
+/// The `usage` field of the `--json` document: what `usage_report` says,
+/// as numbers.
+#[derive(serde::Serialize)]
+struct UsageRecord {
+    max_control_depth: u32,
+    max_value_stack: u32,
+    max_locals: u32,
+    max_call_depth: u32,
+    operand_stack_slots: u32,
+    /// Every limit of a board that the run went over; empty when it fits
+    /// every board.
+    over: Vec<Over>,
+}
+
+#[derive(serde::Serialize)]
+struct Over {
+    board: &'static str,
+    field: &'static str,
+    need: u32,
+    limit: usize,
+}
+
+impl UsageRecord {
+    fn of(u: &Usage, boards: &[&Profile]) -> Self {
+        let over = boards
+            .iter()
+            .filter(|p| p.name != profile::HOST.name)
+            .flat_map(|p| {
+                u.over(&p.config)
+                    .into_iter()
+                    .map(|(field, need, limit)| Over {
+                        board: p.name,
+                        field,
+                        need,
+                        limit,
+                    })
+            })
+            .collect();
+        UsageRecord {
+            max_control_depth: u.max_control_depth,
+            max_value_stack: u.max_value_stack,
+            max_locals: u.max_locals,
+            max_call_depth: u.max_call_depth,
+            operand_stack_slots: u.operand_stack_slots,
+            over,
         }
     }
 }

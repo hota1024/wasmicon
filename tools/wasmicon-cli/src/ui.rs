@@ -22,6 +22,12 @@
 //! `anstream::println!` either: it expands to `std::println!` under
 //! `cfg(test)`, which the lint would flag at every call.)
 //!
+//! `--json`: stdout holds one JSON document and nothing else, written by the
+//! binary when the command ends (`record`, `document`). Every status line and
+//! every piece of data that is not in the document goes to stderr instead, as
+//! does the stdout of a tool wasmicon runs (`child_stdout`), so a program can
+//! read stdout whole. The document is never styled.
+//!
 //! Progress: a wait of wasmicon's own (a firmware download, a source fetch,
 //! the console wait) gets a line on stderr that redraws itself (`waiting`,
 //! `progress`). It is drawn only on a terminal, whatever `--color` says: a
@@ -38,6 +44,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io::Write as _;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anstyle::{AnsiColor, Effects, Style};
@@ -48,6 +55,103 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Whether progress lines are drawn: stderr is a terminal and `init` ran.
 static PROGRESS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `--json` was given (`set_json`).
+static JSON: AtomicBool = AtomicBool::new(false);
+
+/// The fields of the `--json` document.
+static RECORD: Mutex<Vec<(String, serde_json::Value)>> = Mutex::new(Vec::new());
+
+/// Turns `--json` on: stdout is kept for the document (see the module docs).
+pub fn set_json() {
+    JSON.store(true, Ordering::Relaxed);
+}
+
+/// Whether `--json` was given. A command checks it only to leave out of
+/// stderr what it put in the document (a trace), or to skip work done only
+/// for a person to read.
+#[must_use]
+pub fn json() -> bool {
+    JSON.load(Ordering::Relaxed)
+}
+
+/// Adds `key` to the `--json` document; nothing without `--json`. A key
+/// recorded twice keeps the last value. The document's keys come out
+/// sorted, as serde_json's map keeps them.
+///
+/// A value JSON cannot hold (a path that is not UTF-8) is `null`: the
+/// document is still written, as the exit status is.
+pub fn record<T: serde::Serialize + ?Sized>(key: &str, value: &T) {
+    if !json() {
+        return;
+    }
+    let value = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
+    let mut r = RECORD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match r.iter_mut().find(|(k, _)| k == key) {
+        Some(slot) => slot.1 = value,
+        None => r.push((key.to_string(), value)),
+    }
+}
+
+/// The `--json` document of a command that ended: its name, whether it
+/// passed, the error that stopped it if one did, and what it recorded.
+#[must_use]
+pub fn document(command: &str, ok: bool, error: Option<String>) -> serde_json::Value {
+    let mut doc = serde_json::Map::new();
+    doc.insert("command".into(), command.into());
+    doc.insert("ok".into(), ok.into());
+    if let Some(e) = error {
+        doc.insert("error".into(), e.into());
+    }
+    let r = std::mem::take(
+        &mut *RECORD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for (k, v) in r {
+        doc.insert(k, v);
+    }
+    serde_json::Value::Object(doc)
+}
+
+/// Writes the `--json` document to stdout, raw, with a newline.
+pub fn write_document(doc: &serde_json::Value) {
+    let mut out = std::io::stdout().lock();
+    finish(
+        serde_json::to_writer_pretty(&mut out, doc)
+            .map_err(std::io::Error::from)
+            .and_then(|()| writeln!(out)),
+        "stdout",
+    );
+}
+
+/// The stdout to give a tool wasmicon runs whose output a person reads
+/// (espflash, picotool, cargo): the terminal's as before, and stderr with
+/// `--json`, which keeps stdout for the document.
+#[must_use]
+pub fn child_stdout() -> std::process::Stdio {
+    if json() {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd as _;
+            if let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() {
+                return std::process::Stdio::from(fd);
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsHandle as _;
+            if let Ok(h) = std::io::stderr().as_handle().try_clone_to_owned() {
+                return std::process::Stdio::from(h);
+            }
+        }
+        // Better lost than in the document.
+        return std::process::Stdio::null();
+    }
+    std::process::Stdio::inherit()
+}
 
 /// The `--color` option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,8 +474,12 @@ macro_rules! __ui_errln {
 
 pub use crate::{__ui_err as err, __ui_errln as errln, __ui_out as out, __ui_outln as outln};
 
+/// A status line for stdout; on stderr with `--json`.
 #[doc(hidden)]
 pub fn write_out(args: fmt::Arguments<'_>) {
+    if json() {
+        return write_err(args);
+    }
     finish(anstream::stdout().write_fmt(args), "stdout");
 }
 
@@ -392,7 +500,12 @@ fn finish(r: std::io::Result<()>, stream: &str) {
 
 /// Writes data to stdout as it is: a trace, a replay file, text a tool reads.
 /// Never styled and never stripped (see the module docs).
+/// With `--json` it goes to stderr: what a program needs of it is in the
+/// document.
 pub fn data(args: fmt::Arguments<'_>) {
+    if json() {
+        return data_err(args);
+    }
     #[allow(clippy::disallowed_macros, reason = "data is written raw on purpose")]
     {
         print!("{args}");

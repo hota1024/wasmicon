@@ -97,6 +97,14 @@ struct Common {
                   only so that the help lists it"
     )]
     color: Option<String>,
+    /// print the result as one JSON document on stdout, and everything else
+    /// on stderr
+    ///
+    /// The document has `command`, `ok` (as the exit status), `error` when the
+    /// command stopped on one, and the command's own fields. A usage error
+    /// (status 2) prints no document
+    #[arg(long, global = true)]
+    json: bool,
 }
 
 #[derive(Subcommand)]
@@ -525,23 +533,38 @@ fn board_help(what: &str, default: &str) -> String {
 }
 
 fn main() -> ExitCode {
-    match dispatch() {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(e) => match e.downcast_ref::<clap::Error>() {
-            // clap's message, with the usage of the command it is about.
-            Some(usage) => {
-                // Printing to a closed stderr has nowhere to report to.
-                let _ = usage.print();
-                ExitCode::from(u8::try_from(usage.exit_code()).unwrap_or(2))
-            }
-            None => {
-                ui::errln!("{} {e:#}", ui::bad("wasmicon:"));
-                ExitCode::FAILURE
-            }
-        },
+    let result = dispatch();
+    if let Err(e) = &result
+        && let Some(usage) = e.downcast_ref::<clap::Error>()
+    {
+        // clap's message, with the usage of the command it is about, and no
+        // document: the command did not run.
+        // Printing to a closed stderr has nowhere to report to.
+        let _ = usage.print();
+        return ExitCode::from(u8::try_from(usage.exit_code()).unwrap_or(2));
+    }
+    let (ok, error) = match result {
+        Ok(ok) => (ok, None),
+        Err(e) => {
+            ui::errln!("{} {e:#}", ui::bad("wasmicon:"));
+            (false, Some(format!("{e:#}")))
+        }
+    };
+    if ui::json()
+        && let Some(name) = COMMAND.get()
+    {
+        ui::write_document(&ui::document(name, ok, error));
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
+
+/// The command that ran, as typed (`check`, `trace diff`, `fw install`), for
+/// the `--json` document.
+static COMMAND: OnceLock<String> = OnceLock::new();
 
 /// clap's color, set from `--color` once before parsing, so that a usage
 /// error found after parsing (`usage`) is styled as clap's own.
@@ -614,6 +637,16 @@ fn dispatch() -> Result<bool> {
 
     let matches = command().try_get_matches_from(std::iter::once("wasmicon".into()).chain(args))?;
     let cli = Cli::from_arg_matches(&matches)?;
+    if cli.common.json && cli.command.is_some() {
+        let mut path = Vec::new();
+        let mut m = &matches;
+        while let Some((name, sub)) = m.subcommand() {
+            path.push(name);
+            m = sub;
+        }
+        COMMAND.set(path.join(" ")).expect("`dispatch` runs once");
+        ui::set_json();
+    }
     let Some(cmd) = cli.command else {
         // Through `ui`, so a closed pipe ends it quietly as any other output.
         ui::out!("{}", command().render_long_help().ansi());
@@ -1069,8 +1102,10 @@ fn fw_cmd(cmd: FwCmd) -> Result<bool> {
                     .and_then(|m| m.default_board)
                     .context("no board: pass --board or set [defaults] board in wasmicon.toml")?,
             };
+            let p = pack::resolve_board(&board)?;
+            ui::record("board", p.name);
             let id = fw::current::read(&fw::current::Current {
-                board: pack::resolve_board(&board)?,
+                board: p,
                 port: a.port,
                 ser: a.ser,
                 // `fw current` leaves the firmware running.
@@ -1078,6 +1113,9 @@ fn fw_cmd(cmd: FwCmd) -> Result<bool> {
             })?;
             let (version, ..) = fw::parse_id(&id)?;
             let installed = fw::store::manifest(&version)?.is_some_and(|m| m.find(&id).is_some());
+            ui::record("id", &id);
+            ui::record("version", &version);
+            ui::record("installed", &installed);
             ui::outln!(
                 "{id}{}",
                 if installed {

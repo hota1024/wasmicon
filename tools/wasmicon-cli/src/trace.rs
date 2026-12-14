@@ -172,9 +172,26 @@ pub fn first_divergence(a: &Trace, b: &Trace) -> Option<usize> {
 /// # Errors
 /// When a file cannot be read, or one of them yields no trace line.
 pub fn diff(opts: &Options) -> Result<bool> {
+    ui::record("a", &opts.a);
+    ui::record("b", &opts.b);
     let mut a = read(&opts.a)?;
     let mut b = read(&opts.b)?;
+    ui::record("lines_a", &a.lines.len());
+    ui::record("lines_b", &b.lines.len());
     warn_on_firmware_mismatch(opts)?;
+    let dropped: Vec<Dropped> = [(&opts.a, &a), (&opts.b, &b)]
+        .into_iter()
+        .flat_map(|(log, t)| {
+            t.dropped.iter().map(move |&(before_line, lines)| Dropped {
+                log,
+                before_line,
+                lines,
+            })
+        })
+        .collect();
+    ui::record("dropped", &dropped);
+    // Set before every verdict below, so a refused comparison says so too.
+    ui::record("match", &false);
 
     // A capture with lines the port dropped is not the whole trace, so the
     // first missing line would read as a firmware difference. Say so
@@ -211,6 +228,8 @@ pub fn diff(opts: &Options) -> Result<bool> {
         at_a = drop_calls(&mut a, &opts.ignore);
         at_b = drop_calls(&mut b, &opts.ignore);
         let (da, db) = (na - a.lines.len(), nb - b.lines.len());
+        ui::record("ignored_a", &da);
+        ui::record("ignored_b", &db);
         ui::errln!(
             "ignored: {da} lines of {}, {db} lines of {}",
             opts.a.display(),
@@ -230,8 +249,11 @@ pub fn diff(opts: &Options) -> Result<bool> {
         }
     }
 
-    match first_divergence(&a, &b) {
+    let divergence = first_divergence(&a, &b);
+    ui::record("first_divergence", &None::<Divergence>);
+    match divergence {
         None => {
+            ui::record("match", &true);
             ui::outln!(
                 "{} {} lines ({} and {})",
                 ui::good("match:"),
@@ -260,6 +282,20 @@ pub fn diff(opts: &Options) -> Result<bool> {
                     .unwrap_or_else(|| at.last().map_or(1, |n| n + 1))
             };
             let (la, lb) = (line(&at_a), line(&at_b));
+            let text = |t: &Trace| {
+                t.lines
+                    .get(i)
+                    .map(|l| String::from_utf8_lossy(l).into_owned())
+            };
+            ui::record(
+                "first_divergence",
+                &Divergence {
+                    line_a: la,
+                    line_b: lb,
+                    a: text(&a),
+                    b: text(&b),
+                },
+            );
             if la == lb {
                 ui::errln!("  {} line {la}", ui::warn("first divergence:"));
             } else {
@@ -274,6 +310,26 @@ pub fn diff(opts: &Options) -> Result<bool> {
             Ok(false)
         }
     }
+}
+
+/// A `! dropped` mark in the `--json` document of `trace diff`.
+#[derive(serde::Serialize)]
+struct Dropped<'a> {
+    log: &'a Path,
+    /// The trace line (1-based) the missing lines came before.
+    before_line: usize,
+    lines: u64,
+}
+
+/// The `first_divergence` field of `trace diff`'s `--json` document.
+#[derive(serde::Serialize)]
+struct Divergence {
+    /// Trace lines (1-based) in each log, before `--ignore` dropped any.
+    line_a: usize,
+    line_b: usize,
+    /// The diverging lines; `null` where that trace has ended.
+    a: Option<String>,
+    b: Option<String>,
 }
 
 /// The firmware identity in a log (the last one). `None` when there is none.
@@ -342,6 +398,8 @@ impl<'a> IdLine<'a> {
 fn warn_on_firmware_mismatch(opts: &Options) -> Result<()> {
     let ida = firmware_identity(&std::fs::read(&opts.a)?);
     let idb = firmware_identity(&std::fs::read(&opts.b)?);
+    ui::record("firmware_a", &ida);
+    ui::record("firmware_b", &idb);
     if let (Some(x), Some(y)) = (&ida, &idb)
         && x != y
     {
@@ -660,6 +718,18 @@ pub fn format_replay(reads: &[Vec<u8>], source: &str) -> String {
 /// When a file cannot be read or written, the log has no trace line, it
 /// lost lines (`! dropped`), or it has no successful read.
 pub fn replay(opts: &ReplayOptions) -> Result<bool> {
+    let kind = if opts.uart {
+        "uart"
+    } else if opts.console {
+        "console"
+    } else if opts.touch {
+        "touch"
+    } else {
+        "i2c"
+    };
+    ui::record("log", &opts.log);
+    ui::record("kind", kind);
+    ui::record("out", &opts.out);
     let t = read(&opts.log)?;
     // A capture with dropped lines may have lost reads: replayed, every read
     // after the gap would return the wrong bytes.
@@ -706,13 +776,18 @@ pub fn replay(opts: &ReplayOptions) -> Result<bool> {
 }
 
 fn write_replay(out: Option<&Path>, text: &str, reads: usize) -> Result<bool> {
+    ui::record("reads", &reads);
     match out {
         Some(p) => {
             std::fs::write(p, text).with_context(|| format!("cannot write `{}`", p.display()))?;
             ui::errln!("wrote {reads} reads to {}", ui::em(p.display()));
         }
-        // Data: a replay file a person or a tool reads back.
-        None => ui::data(format_args!("{text}")),
+        // Data: a replay file a person or a tool reads back. Short, so it
+        // stays on stderr with `--json` as well.
+        None => {
+            ui::record("replay", text);
+            ui::data(format_args!("{text}"));
+        }
     }
     Ok(true)
 }

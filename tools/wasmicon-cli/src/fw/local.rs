@@ -279,6 +279,10 @@ pub enum Outcome {
 /// be written.
 pub fn build(opts: &Options) -> Result<Outcome> {
     let p = opts.board;
+    ui::record("board", p.name);
+    ui::record("variant", &opts.variant.name());
+    ui::record("backends", &opts.backends);
+    ui::record("source", &opts.source.to_string_lossy());
     let dir = super::port_of(p).0;
     let have = super::port_version(&opts.source, p)?;
     if let Some(want) = &opts.version
@@ -296,8 +300,11 @@ pub fn build(opts: &Options) -> Result<Outcome> {
     if *dirty {
         let name = format!("{have}+dev");
         let id = super::build_id(&name, p, opts.variant);
+        ui::record("id", &id);
+        ui::record("stored", &false);
         let argv = super::local_argv(p, opts.variant, &opts.backends);
         let elf = super::run_build(&opts.source, p, &id, &name, argv, None)?;
+        ui::record("elf", &elf.to_string_lossy());
         return Ok(Outcome::Dirty { id, elf });
     }
     if have != CLI_VERSION {
@@ -310,6 +317,8 @@ pub fn build(opts: &Options) -> Result<Outcome> {
     }
     let name = build_name(&have, head, &opts.backends)?;
     let id = super::build_id(&name, p, opts.variant);
+    ui::record("id", &id);
+    ui::record("stored", &false);
     let file = super::file_name(&name, p, opts.variant);
     // The ELF is copied out of the port's target as soon as cargo ends,
     // and stored from that copy (`run_build`).
@@ -327,7 +336,7 @@ pub fn build(opts: &Options) -> Result<Outcome> {
                 opts.source.display()
             );
         }
-        let entry = Entry {
+        let mut entry = Entry {
             id: id.clone(),
             profile: p.name.to_string(),
             variant: opts.variant.name(),
@@ -338,15 +347,20 @@ pub fn build(opts: &Options) -> Result<Outcome> {
             git: super::git_describe(&opts.source),
             flash: Vec::new(),
         };
-        store::add(
+        let (path, size, sha256) = store::add(
             &name,
             Build {
-                entry,
+                entry: entry.clone(),
                 facts: facts(p, &opts.backends),
             },
             &stage,
             opts.replace,
-        )
+        )?;
+        entry.size = size;
+        entry.sha256 = sha256;
+        ui::record("stored", &true);
+        ui::record("build", &super::BuildJson::of(&entry, &path));
+        Ok((path, size))
     })();
     let _ = std::fs::remove_file(&stage);
     if stored.is_err() {

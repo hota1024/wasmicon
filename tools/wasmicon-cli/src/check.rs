@@ -363,6 +363,10 @@ pub fn report(
     emit(&out);
 
     let common = facts.failures() + missing;
+    ui::record("file", name);
+    ui::record("wasm_len", &wasm.len());
+    ui::record("module", &ModuleJson::of(&facts, assets, common));
+    let mut shown = Vec::new();
     let mut all_ok = common == 0;
     for &board in boards {
         // With a `[firmware]` pin, the pinned build's limits (docs/firmware-manager.md §7).
@@ -378,14 +382,167 @@ pub fn report(
             );
         }
         let mut out = String::from("\n");
-        if let Some(n) = note {
+        if let Some(n) = &note {
             let _ = writeln!(out, "{}: {n}", board.name);
         }
         let fit_fails = verdict_report(&mut out, &v, &facts, common, judged, declared, assets);
         emit(&out);
         all_ok &= v.is_ok() && fit_fails == 0;
+        shown.push(BoardJson::of(&v, note, fit_fails, common));
+        ui::record("boards", &shown);
     }
     Ok(all_ok)
+}
+
+/// The module section of the `--json` document: what holds on every board.
+#[derive(serde::Serialize)]
+struct ModuleJson<'a> {
+    imports: Vec<ImportJson<'a>>,
+    /// `null` when there is a `run` export of the right type, else why not.
+    run_export_error: Option<String>,
+    memory_export: bool,
+    /// The initial pages of the module's memory; `null` without one.
+    memory_pages: Option<u32>,
+    table_elems: Option<u32>,
+    assets: Vec<AssetJson<'a>>,
+    /// Failures that hold on every board (imports, exports, memory, asset
+    /// files).
+    failures: usize,
+}
+
+#[derive(serde::Serialize)]
+struct ImportJson<'a> {
+    module: &'a str,
+    name: &'a str,
+    /// Whether it links.
+    ok: bool,
+    /// `unknown`, `signature`, `not_a_function` or `bad_type_index` when it
+    /// does not; `as_abort` for AssemblyScript's `env.abort`, which links.
+    problem: Option<&'static str>,
+    /// With `signature`: the signature the import table has.
+    want: Option<&'static str>,
+}
+
+#[derive(serde::Serialize)]
+struct AssetJson<'a> {
+    name: &'a str,
+    path: &'a std::path::Path,
+    /// `null` when there is no file there.
+    len: Option<u64>,
+}
+
+impl<'a> ModuleJson<'a> {
+    fn of(f: &'a Facts, assets: &'a [AssetCheck], failures: usize) -> Self {
+        Self {
+            imports: f
+                .imports
+                .iter()
+                .map(|i| {
+                    let (problem, want) = match &i.state {
+                        ImportState::Ok => (None, None),
+                        ImportState::Unknown => (Some("unknown"), None),
+                        ImportState::SigMismatch { want } => (Some("signature"), Some(*want)),
+                        ImportState::AsAbort => (Some("as_abort"), None),
+                        ImportState::NotAFunc => (Some("not_a_function"), None),
+                        ImportState::BadTypeIndex { .. } => (Some("bad_type_index"), None),
+                    };
+                    ImportJson {
+                        module: &i.module,
+                        name: &i.name,
+                        ok: !i.state.is_failure(),
+                        problem,
+                        want,
+                    }
+                })
+                .collect(),
+            run_export_error: match &f.run_export {
+                Some(Ok(())) => None,
+                Some(Err(e)) => Some(e.clone()),
+                None => Some("missing".to_string()),
+            },
+            memory_export: f.has_memory_export,
+            memory_pages: f.mem_pages,
+            table_elems: f.table_elems,
+            assets: assets
+                .iter()
+                .map(|a| AssetJson {
+                    name: &a.name,
+                    path: &a.path,
+                    len: a.len,
+                })
+                .collect(),
+            failures,
+        }
+    }
+}
+
+/// A board of the `--json` document.
+#[derive(serde::Serialize)]
+struct BoardJson {
+    board: &'static str,
+    /// Whether the app runs on this board: its own checks and the module's.
+    ok: bool,
+    /// Which profile was judged, with a `[firmware]` pin.
+    note: Option<String>,
+    /// The stage that failed, or `instantiate` when every stage passed.
+    stage: String,
+    /// The board's page limit when validate passed.
+    page_limit: Option<u32>,
+    validate_error: Option<String>,
+    unimplemented: Vec<String>,
+    missing_declared_roles: Vec<String>,
+    display: Option<Outcome<String>>,
+    touch: Option<Outcome<String>>,
+    uart: Option<Outcome<String>>,
+    /// With `[runtime] jit`: the compiled code's size, or why it does not fit.
+    jit: Option<Outcome<usize>>,
+    /// The app slot and assets slot checks that failed.
+    fit_failures: usize,
+}
+
+/// A check that gives a value or a reason.
+#[derive(serde::Serialize)]
+struct Outcome<T> {
+    ok: bool,
+    value: Option<T>,
+    error: Option<String>,
+}
+
+impl<T: Clone> Outcome<T> {
+    fn of(r: Option<&std::result::Result<T, String>>) -> Option<Self> {
+        r.map(|r| match r {
+            Ok(v) => Self {
+                ok: true,
+                value: Some(v.clone()),
+                error: None,
+            },
+            Err(e) => Self {
+                ok: false,
+                value: None,
+                error: Some(e.clone()),
+            },
+        })
+    }
+}
+
+impl BoardJson {
+    fn of(v: &Verdict, note: Option<String>, fit_failures: usize, common: usize) -> Self {
+        Self {
+            board: v.board,
+            ok: common == 0 && v.is_ok() && fit_failures == 0,
+            note,
+            stage: v.stage.label().to_string(),
+            page_limit: v.validate.as_ref().ok().copied(),
+            validate_error: v.validate.as_ref().err().cloned(),
+            unimplemented: v.unimplemented.clone(),
+            missing_declared_roles: v.missing_declared_roles.clone(),
+            display: Outcome::of(v.display.as_ref()),
+            touch: Outcome::of(v.touch.as_ref()),
+            uart: Outcome::of(v.uart.as_ref()),
+            jit: Outcome::of(v.jit.as_ref()),
+            fit_failures,
+        }
+    }
 }
 
 /// Decodes and extracts the board-independent facts.

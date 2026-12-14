@@ -73,7 +73,13 @@ pub fn run(opts: &Options) -> Result<bool> {
         ))
     );
 
+    ui::record("file", &opts.path);
+    ui::record("wasm_len", &wasm.len());
+    ui::record("image_len", &slot::image_len(wasm.len()));
+    ui::record("jit", &opts.jit);
+
     let mut fits = true;
+    let mut shown = Vec::new();
     for board in boards {
         // The same profile `check` judges with (docs/firmware-manager.md §7).
         let (p, _, note) = crate::fw::judged_profile_from(
@@ -83,11 +89,20 @@ pub fn run(opts: &Options) -> Result<bool> {
         )?;
         ui::outln!();
         ui::outln!("{}", ui::step(board.name));
-        if let Some(n) = note {
+        if let Some(n) = &note {
             ui::outln!("{}", ui::dim(n));
         }
-        fits &= slot_line(&wasm, p);
-        fits &= arena_lines(&wasm, p, opts.jit);
+        let mut b = BoardJson {
+            board: board.name,
+            note,
+            slot: None,
+            arena: None,
+            arena_error: None,
+        };
+        fits &= slot_line(&wasm, p, &mut b);
+        fits &= arena_lines(&wasm, p, opts.jit, &mut b);
+        shown.push(b);
+        ui::record("boards", &shown);
     }
     ui::outln!();
     ui::outln!(
@@ -100,8 +115,40 @@ pub fn run(opts: &Options) -> Result<bool> {
     Ok(fits)
 }
 
+/// A board in the `--json` document. `slot` is `None` on a board with no app
+/// slot (the host); `arena` is `None` when the app does not start, and
+/// `arena_error` says why.
+#[derive(serde::Serialize)]
+struct BoardJson {
+    board: &'static str,
+    /// Which profile was measured, with a `[firmware]` pin.
+    note: Option<String>,
+    slot: Option<SlotJson>,
+    arena: Option<ArenaJson>,
+    arena_error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct SlotJson {
+    used: usize,
+    capacity: usize,
+    fits: bool,
+}
+
+#[derive(serde::Serialize)]
+struct ArenaJson {
+    used: usize,
+    capacity: usize,
+    app_copy: usize,
+    runtime: usize,
+    /// The JIT code, part of `runtime`.
+    jit_code: Option<usize>,
+    memory: usize,
+    grow_pages: u32,
+}
+
 /// The app slot line. `false` when the image does not fit.
-fn slot_line(wasm: &[u8], p: &Profile) -> bool {
+fn slot_line(wasm: &[u8], p: &Profile, b: &mut BoardJson) -> bool {
     let Some(sl) = p.slot else {
         ui::outln!(
             "  {:<9} {}",
@@ -112,6 +159,11 @@ fn slot_line(wasm: &[u8], p: &Profile) -> bool {
     };
     let image = slot::image_len(wasm.len());
     let cap = sl.len as usize;
+    b.slot = Some(SlotJson {
+        used: image,
+        capacity: cap,
+        fits: image <= cap,
+    });
     ui::outln!(
         "  {}  {}  {}",
         ui::styled(SLOT, "app slot"),
@@ -133,9 +185,18 @@ fn slot_line(wasm: &[u8], p: &Profile) -> bool {
 }
 
 /// The arena line and its breakdown. `false` when the app does not start.
-fn arena_lines(wasm: &[u8], p: &Profile, jit: bool) -> bool {
+fn arena_lines(wasm: &[u8], p: &Profile, jit: bool, b: &mut BoardJson) -> bool {
     match check::arena_use(wasm, p, jit) {
         Ok(u) => {
+            b.arena = Some(ArenaJson {
+                used: u.used(),
+                capacity: u.capacity,
+                app_copy: u.app_copy,
+                runtime: u.runtime,
+                jit_code: u.compiled,
+                memory: u.memory,
+                grow_pages: u.grow_pages,
+            });
             ui::outln!(
                 "  {}     {}  {}",
                 ui::styled(ARENA, "arena"),
@@ -146,6 +207,7 @@ fn arena_lines(wasm: &[u8], p: &Profile, jit: bool) -> bool {
             true
         }
         Err((stage, why)) => {
+            b.arena_error = Some(format!("{}: {why}", stage.label()));
             ui::outln!(
                 "  {:<9} {}",
                 "arena",

@@ -141,7 +141,8 @@ fn stdin_lines() -> std::sync::mpsc::Receiver<Vec<u8>> {
 }
 
 /// Why a console capture stopped.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stopped {
     /// Silence while the port was open (the app finished).
     Idle,
@@ -157,6 +158,7 @@ pub enum Stopped {
 pub fn run(opts: &Options) -> Result<bool> {
     let started = Instant::now();
     let left = |now: Instant| opts.timeout.map(|t| t.saturating_sub(now - started));
+    ui::record("capture_file", &opts.out);
     let mut sink = Sink::new(opts.out.as_deref())?;
     let mut follow: Option<String> = None;
     let mut bytes = 0usize;
@@ -204,6 +206,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         };
         if follow.is_none() {
             follow = serial(&port).map(str::to_string);
+            ui::record("port", &port.path);
         }
         std::thread::sleep(SETTLE);
         // Raw mode without a flush (item 3). The baud rate means nothing to
@@ -325,6 +328,16 @@ pub fn run(opts: &Options) -> Result<bool> {
         Stopped::Timeout => "hit the time limit",
     };
     ui::errln!("{reason}: {bytes} B / {lines} lines");
+    ui::record(
+        "capture",
+        &Capture {
+            source: "console",
+            bytes,
+            lines,
+            stopped,
+            usable: lines > 0,
+        },
+    );
     if lines == 0 {
         ui::errln!(
             "{}",
@@ -337,6 +350,17 @@ pub fn run(opts: &Options) -> Result<bool> {
         return Ok(false);
     }
     Ok(true)
+}
+
+/// The `capture` field of the `--json` document, in the shape of
+/// `monitor`'s, with lines in place of trace lines.
+#[derive(serde::Serialize)]
+struct Capture {
+    source: &'static str,
+    bytes: usize,
+    lines: usize,
+    stopped: Stopped,
+    usable: bool,
 }
 
 #[cfg(test)]

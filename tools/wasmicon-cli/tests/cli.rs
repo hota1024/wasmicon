@@ -37,8 +37,9 @@ fn each_command_has_a_help_of_its_own() {
             "{help}"
         );
         assert!(help.contains(option), "{args:?}: {help}");
-        // Every command takes `--color`, and its help says so.
+        // Every command takes `--color` and `--json`, and its help says so.
         assert!(help.contains("--color <when>"), "{args:?}: {help}");
+        assert!(help.contains("--json"), "{args:?}: {help}");
     }
 }
 

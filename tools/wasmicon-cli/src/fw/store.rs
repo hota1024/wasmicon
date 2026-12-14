@@ -13,7 +13,21 @@ use std::process::{Command, Stdio};
 
 use crate::ui;
 
+use super::BuildJson;
 use super::manifest::{Build, Manifest};
+
+/// A build `fw install` installed, in its `--json` document.
+#[derive(serde::Serialize)]
+struct InstalledJson {
+    #[serde(flatten)]
+    build: BuildJson,
+    /// Fetched by this run; `false` for one that was installed already.
+    downloaded: bool,
+    /// The file matched the manifest's SHA-256, a fetched one before it was
+    /// kept and one installed already when it was looked at again. Always
+    /// `true`: a file that does not match fails the command.
+    verified: bool,
+}
 
 /// Where releases are downloaded from: `<base>/v<version>/<file>`.
 pub const RELEASES: &str = "https://github.com/hota1024/wasmicon/releases/download";
@@ -143,6 +157,7 @@ pub fn installed(version: &str, b: &Build) -> Result<Option<PathBuf>> {
 /// # Errors
 /// When a download fails, a file does not match, or nothing is selected.
 pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build>> {
+    ui::record("version", version);
     check_version(version)?;
     let dir = root()?.join(version);
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create `{}`", dir.display()))?;
@@ -160,8 +175,19 @@ pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build
     if chosen.is_empty() {
         bail!("release {version} has no build that matches");
     }
+    // Recorded again after each build, so a failure keeps the ones before.
+    let mut done: Vec<InstalledJson> = Vec::new();
+    let mut note = |b: &Build, downloaded: bool| {
+        done.push(InstalledJson {
+            build: BuildJson::of(&b.entry, &dir.join(&b.entry.file)),
+            downloaded,
+            verified: true,
+        });
+        ui::record("builds", &done);
+    };
     for b in &chosen {
         if installed(version, b).ok().flatten().is_some() {
+            note(b, false);
             continue;
         }
         let part = part(&dir, &b.entry.file);
@@ -176,6 +202,7 @@ pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build
             );
         }
         std::fs::rename(&part, dir.join(&b.entry.file))?;
+        note(b, true);
     }
     Ok(chosen)
 }
@@ -241,14 +268,19 @@ impl Drop for Lock {
 /// toolchain) is refused unless `replace`: the board may run the old one,
 /// and the RTT capture reads the stored ELF. The new manifest is written
 /// and checked before either file is renamed into place, so a failure
-/// before the renames leaves the store as it was. Returns the stored file
-/// and its size.
+/// before the renames leaves the store as it was. Returns the stored file,
+/// its size and its SHA-256.
 ///
 /// # Errors
 /// When the store cannot be written, a manifest of `version` is there but
 /// cannot be read or is of another version, or the build is there with
 /// other bytes and `replace` is not set.
-pub fn add(version: &str, mut b: Build, file: &Path, replace: bool) -> Result<(PathBuf, u64)> {
+pub fn add(
+    version: &str,
+    mut b: Build,
+    file: &Path,
+    replace: bool,
+) -> Result<(PathBuf, u64, String)> {
     check_version(version)?;
     let dir = root()?.join(version);
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create `{}`", dir.display()))?;
@@ -284,6 +316,7 @@ pub fn add(version: &str, mut b: Build, file: &Path, replace: bool) -> Result<(P
             );
         }
         let size = b.entry.size;
+        let sha256 = b.entry.sha256.clone();
         m.builds.retain(|x| x.entry.id != b.entry.id);
         m.builds.push(b);
         m.builds.sort_by(|x, y| x.entry.id.cmp(&y.entry.id));
@@ -297,7 +330,7 @@ pub fn add(version: &str, mut b: Build, file: &Path, replace: bool) -> Result<(P
             .with_context(|| format!("cannot write `{}`", dest.display()))?;
         std::fs::rename(&m_part, dir.join("manifest.toml"))
             .with_context(|| format!("cannot write the manifest in `{}`", dir.display()))?;
-        Ok((dest, size))
+        Ok((dest, size, sha256))
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&elf_part);
@@ -306,7 +339,8 @@ pub fn add(version: &str, mut b: Build, file: &Path, replace: bool) -> Result<(P
     written
 }
 
-/// Every installed build, as `(version, build, file)`, sorted by ID.
+/// Every installed build, as `(version, build, file)`, sorted by ID; also
+/// the `builds` of the `--json` document of `fw list`, its only caller.
 ///
 /// # Errors
 /// When the store cannot be read.
@@ -314,6 +348,7 @@ pub fn list() -> Result<Vec<(String, Build, PathBuf)>> {
     let root = root()?;
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(&root) else {
+        ui::record("builds", &Vec::<BuildJson>::new());
         return Ok(out);
     };
     for e in entries.flatten() {
@@ -329,5 +364,10 @@ pub fn list() -> Result<Vec<(String, Build, PathBuf)>> {
         }
     }
     out.sort_by(|a, b| a.1.entry.id.cmp(&b.1.entry.id));
+    let listed: Vec<BuildJson> = out
+        .iter()
+        .map(|(_, b, path)| BuildJson::of(&b.entry, path))
+        .collect();
+    ui::record("builds", &listed);
     Ok(out)
 }

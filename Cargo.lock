@@ -741,6 +741,7 @@ dependencies = [
  "clap",
  "indicatif",
  "serde",
+ "serde_json",
  "serialport",
  "sha2",
  "toml",

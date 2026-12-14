@@ -77,7 +77,8 @@ pub struct Stats {
     pub stopped: Stopped,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stopped {
     /// Silence (the app finished and the firmware parked).
     Idle,
@@ -596,6 +597,8 @@ fn count_trace_lines(chunk: &[u8], partial: &mut Vec<u8>) -> usize {
 /// When no port can be chosen or opened, or writing fails.
 pub fn run(opts: &Options) -> Result<bool> {
     let port = choose(&ports(), opts.port.as_deref())?;
+    ui::record("port", &port);
+    ui::record("baud", &opts.baud);
     let session = open(&port, opts.baud)?;
     ui::errln!(
         "opened {} at {} baud; reset the board to start the output",
@@ -621,6 +624,7 @@ pub fn capture(session: Session, opts: &Options) -> Result<bool> {
 /// # Errors
 /// When writing fails.
 pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
+    ui::record("capture_file", &opts.out);
     if let Some(idle) = opts.idle {
         ui::errln!(
             "{}",
@@ -663,6 +667,7 @@ pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options) -> Result<bool> {
 /// # Errors
 /// As `capture_cmd`.
 pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Stats> {
+    ui::record("capture_file", &opts.out);
     if let Some(idle) = opts.idle {
         ui::errln!(
             "{}",
@@ -1098,6 +1103,8 @@ fn board_elf(
 /// # Errors
 /// When the reset fails, probe-rs cannot start, or writing fails.
 pub fn run_rtt(target: &RttTarget, opts: &Options) -> Result<Stats> {
+    ui::record("port", &target.port);
+    ui::record("elf", &target.elf);
     let status = espflash_reset_status(target.chip, &target.port)
         .context("cannot start espflash (run `wasmicon doctor` to see what is installed)")?;
     if !status.success() {
@@ -1116,6 +1123,7 @@ fn espflash_reset_status(chip: &str, port: &Path) -> std::io::Result<std::proces
         .args(["reset", "--chip", chip])
         .arg("--port")
         .arg(port)
+        .stdout(ui::child_stdout())
         .status()
 }
 
@@ -1125,7 +1133,8 @@ pub(crate) fn espflash_reset(chip: &str, port: &Path) -> bool {
 }
 
 /// Where a capture came from, for what `report` suspects when it is empty.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Source {
     /// UART0 through a USB-serial bridge, of a board not named (`monitor`
     /// without `--board`).
@@ -1157,6 +1166,42 @@ impl Source {
 /// # Errors
 /// None today; `Result` keeps the callers' shape.
 pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
+    let usable = report_text(stats, source, jit);
+    ui::record(
+        "capture",
+        &Capture {
+            source,
+            bytes: stats.bytes,
+            trace_lines: stats.trace_lines,
+            dropped: stats.dropped,
+            trace_off: stats.trace_off.as_deref(),
+            no_jit: stats.no_jit,
+            stopped: &stats.stopped,
+            usable,
+        },
+    );
+    Ok(usable)
+}
+
+/// The `capture` field of the `--json` document: what `report` judged.
+/// `deploy --monitor` gets it too, as it judges its capture with `report`.
+#[derive(serde::Serialize)]
+struct Capture<'a> {
+    source: Source,
+    bytes: usize,
+    trace_lines: usize,
+    /// How many `! dropped` marks the capture holds.
+    dropped: usize,
+    /// The firmware's identity line when it says `trace=off`.
+    trace_off: Option<&'a str>,
+    no_jit: bool,
+    stopped: &'a Stopped,
+    /// Trace lines and none lost: what `trace diff` will take.
+    usable: bool,
+}
+
+/// `report` without the record: prints and judges.
+fn report_text(stats: &Stats, source: Source, jit: bool) -> bool {
     ui::errln!(
         "{}: {} B / {} trace lines",
         stats.stopped.reason(),
@@ -1170,7 +1215,7 @@ pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
             // above a long log; said again here, where the capture ends.
             // Quotes the board's line, so raw (`ui::data_err`).
             ui::data_err(format_args!("{}\n", trace_off_hint(line, source, jit)));
-            return Ok(false);
+            return false;
         }
         // "Nothing captured" is never a silent success
         // (docs/verification-report.md §9).
@@ -1203,7 +1248,7 @@ pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
                 )
             ),
         }
-        return Ok(false);
+        return false;
     }
     if stats.dropped > 0 {
         ui::errln!(
@@ -1214,9 +1259,9 @@ pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
                 stats.dropped
             ))
         );
-        return Ok(false);
+        return false;
     }
-    Ok(true)
+    true
 }
 
 /// Writes to stdout and, when given, to a file as well. `console` writes
@@ -1247,7 +1292,13 @@ impl Sink {
 
 impl Write for Sink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        std::io::stdout().write_all(buf)?;
+        // With `--json` the board's bytes go to stderr: stdout is the
+        // document's.
+        if ui::json() {
+            std::io::stderr().write_all(buf)?;
+        } else {
+            std::io::stdout().write_all(buf)?;
+        }
         if let Some(f) = &mut self.file {
             f.write_all(buf)?;
         }
@@ -1255,7 +1306,11 @@ impl Write for Sink {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        std::io::stdout().flush()?;
+        if ui::json() {
+            std::io::stderr().flush()?;
+        } else {
+            std::io::stdout().flush()?;
+        }
         if let Some(f) = &mut self.file {
             f.flush()?;
         }

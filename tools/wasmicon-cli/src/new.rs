@@ -29,6 +29,15 @@ pub enum Lang {
 }
 
 impl Lang {
+    /// The name in the `--json` document.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::Rust => "rust",
+            Lang::AssemblyScript => "assemblyscript",
+        }
+    }
+
     /// Parses the value of `--lang`.
     pub fn parse(s: &str) -> Result<Self> {
         match s {
@@ -167,7 +176,16 @@ pub fn create(opts: &Options) -> Result<Created> {
 /// # Errors
 /// When `create` fails.
 pub fn run(opts: &Options) -> Result<bool> {
+    ui::record("dir", &opts.dir.to_string_lossy());
+    ui::record("lang", opts.lang.name());
+    ui::record("board", &opts.board);
     let made = create(opts)?;
+    ui::record("path", &made.dir.to_string_lossy());
+    ui::record("name", &made.name);
+    let files: Vec<_> = made.files.iter().map(|f| f.to_string_lossy()).collect();
+    ui::record("files", &files);
+    ui::record("hal", &made.hal.as_ref().map(|h| h.to_string_lossy()));
+    ui::record("inside_workspace", &made.inside_workspace);
 
     // Shown as the path that was passed (`made.dir` is canonicalized and
     // absolute, which reads badly in a `cd` hint).

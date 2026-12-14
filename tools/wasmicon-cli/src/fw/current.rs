@@ -159,7 +159,10 @@ pub fn read_build(opts: &Current) -> Result<BoardBuild> {
             cmd.arg(format!("{ESP_IMAGE_AT:#x}"))
                 .arg(ESP_HEAD_LEN.to_string())
                 .arg(&file);
-            let ok = cmd.status().is_ok_and(|s| s.success());
+            let ok = cmd
+                .stdout(crate::ui::child_stdout())
+                .status()
+                .is_ok_and(|s| s.success());
             let head = std::fs::read(&file).ok();
             let _ = std::fs::remove_dir_all(&dir);
             let Some(head) = head.filter(|_| ok) else {

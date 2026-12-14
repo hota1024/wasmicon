@@ -406,6 +406,46 @@ pub fn git_describe(source: &Path) -> String {
         )
 }
 
+/// A build in a `--json` document (`ui::record`), in the same shape for
+/// every `fw` command. Paths are strings, lossily, so a path that is not
+/// UTF-8 does not turn the whole value into `null`.
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct BuildJson {
+    pub id: String,
+    pub version: String,
+    pub board: String,
+    pub variant: String,
+    /// `release`, or `local` for a version with a `+` (a local build or a
+    /// build by hand), as `fw list` prints it.
+    pub kind: &'static str,
+    /// Where the file is.
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+impl BuildJson {
+    /// The build `e` describes, its file at `path`.
+    #[must_use]
+    pub fn of(e: &manifest::Entry, path: &Path) -> BuildJson {
+        let version = e.id.split('/').next().unwrap_or_default().to_string();
+        BuildJson {
+            kind: if version.contains('+') {
+                "local"
+            } else {
+                "release"
+            },
+            id: e.id.clone(),
+            version,
+            board: e.profile.clone(),
+            variant: e.variant.clone(),
+            path: path.to_string_lossy().into_owned(),
+            size: e.size,
+            sha256: e.sha256.clone(),
+        }
+    }
+}
+
 /// The hex SHA-256 of a file.
 ///
 /// # Errors
@@ -428,6 +468,27 @@ pub struct ReleaseBuild {
     pub out: PathBuf,
 }
 
+/// One build `fw release-build` wrote, in its `--json` document.
+#[derive(serde::Serialize)]
+struct ReleaseOutput {
+    #[serde(flatten)]
+    build: BuildJson,
+    /// The manifest fragment that `fw manifest` gathers.
+    entry: String,
+    /// The ESP flash set made from the ELF; empty on the other boards.
+    flash: Vec<FlashJson>,
+}
+
+/// One file of an ESP flash set (`espset::FlashFile`), with its path.
+#[derive(serde::Serialize)]
+struct FlashJson {
+    what: String,
+    offset: u32,
+    path: String,
+    size: u64,
+    sha256: String,
+}
+
 /// Builds the release files of one profile, or of every profile: four
 /// variants each, with the release version as the build name, each checked
 /// against the app slot and described by a fragment that `fw manifest`
@@ -441,9 +502,14 @@ pub fn release_build(opts: &ReleaseBuild) -> Result<bool> {
         Some(name) => vec![crate::pack::resolve_board(name)?],
         None => firmware_profiles().collect(),
     };
+    ui::record("version", &opts.version);
+    ui::record("source", &opts.source.to_string_lossy());
+    ui::record("out", &opts.out.to_string_lossy());
     std::fs::create_dir_all(&opts.out)
         .with_context(|| format!("cannot create `{}`", opts.out.display()))?;
     let git = git_describe(&opts.source);
+    // Recorded again after each build, so a failure keeps the ones before.
+    let mut outputs: Vec<ReleaseOutput> = Vec::new();
     for p in profiles {
         let have = port_version(&opts.source, p)?;
         if have != opts.version {
@@ -486,6 +552,22 @@ pub fn release_build(opts: &ReleaseBuild) -> Result<bool> {
             let frag = opts.out.join(format!("{name}.toml"));
             std::fs::write(&frag, toml::to_string(&entry)?)
                 .with_context(|| format!("cannot write `{}`", frag.display()))?;
+            outputs.push(ReleaseOutput {
+                flash: entry
+                    .flash
+                    .iter()
+                    .map(|f| FlashJson {
+                        what: f.what.clone(),
+                        offset: f.offset,
+                        path: opts.out.join(&f.file).to_string_lossy().into_owned(),
+                        size: f.size,
+                        sha256: f.sha256.clone(),
+                    })
+                    .collect(),
+                build: BuildJson::of(&entry, &dest),
+                entry: frag.to_string_lossy().into_owned(),
+            });
+            ui::record("builds", &outputs);
         }
     }
     Ok(true)
@@ -527,6 +609,7 @@ pub fn run_build(
         .current_dir(&dir)
         .env_remove("RUSTUP_TOOLCHAIN")
         .env("WASMICON_BUILD", name)
+        .stdout(ui::child_stdout())
         .status()
         .with_context(|| format!("cannot start {cmd}"))?
         .success();
@@ -663,11 +746,14 @@ pub fn installed_elf(id: &str) -> Result<PathBuf> {
 /// When the build is not installed or does not match, does not fit, or the
 /// flasher cannot be started. A flasher that runs and fails is `Ok(false)`.
 pub fn flash(opts: &Flash) -> Result<bool> {
+    ui::record("id", &opts.id);
     let Installed {
         profile: p,
         path: elf,
         file: name,
     } = installed_build(&opts.id)?;
+    ui::record("board", p.name);
+    ui::record("path", &elf.to_string_lossy());
     let Some(slot) = p.slot else {
         bail!("{} has no firmware", p.name);
     };
@@ -698,6 +784,7 @@ pub fn flash(opts: &Flash) -> Result<bool> {
             ("picotool", args)
         }
     };
+    ui::record("flasher", cmd);
     ui::outln!(
         "{} flashing {} {}",
         ui::step("->"),
@@ -716,9 +803,11 @@ pub fn flash(opts: &Flash) -> Result<bool> {
     }
     let ok = Command::new(cmd)
         .args(&args)
+        .stdout(ui::child_stdout())
         .status()
         .with_context(|| format!("cannot start {cmd} (run `wasmicon doctor`)"))?
         .success();
+    ui::record("flashed", &ok);
     if ok {
         ui::outln!("{} {} runs {}", ui::good("->"), p.name, opts.id);
     }

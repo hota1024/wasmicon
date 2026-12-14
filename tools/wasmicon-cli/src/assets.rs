@@ -78,6 +78,26 @@ pub fn fits(p: &Profile, image_len: usize) -> Result<Slot> {
     }
 }
 
+/// An asset in the `--json` document.
+#[derive(serde::Serialize)]
+struct EntryJson<'a> {
+    name: &'a str,
+    len: usize,
+}
+
+/// Records what `pack` and `write` share: the entries and the image size.
+fn record_image(entries: &[(String, Vec<u8>)], image: &[u8]) {
+    let list: Vec<EntryJson<'_>> = entries
+        .iter()
+        .map(|(name, body)| EntryJson {
+            name,
+            len: body.len(),
+        })
+        .collect();
+    ui::record("entries", &list);
+    ui::record("image_len", &image.len());
+}
+
 /// `name 27 B, other 4100 B`.
 fn describe(entries: &[(String, Vec<u8>)]) -> String {
     let parts: Vec<String> = entries
@@ -97,8 +117,13 @@ pub fn pack(opts: &PackOptions) -> Result<bool> {
         None => None,
         Some(name) => Some(pack::resolve_board(name)?),
     };
+    if let Some(p) = board {
+        ui::record("board", p.name);
+        ui::record("slot", &p.assets.map(pack::SlotJson::from));
+    }
     let entries = load(&opts.manifest)?;
     let image = image(&entries)?;
+    record_image(&entries, &image);
     let slot = match board {
         Some(p) => Some(fits(p, image.len())?),
         None => None,
@@ -108,6 +133,7 @@ pub fn pack(opts: &PackOptions) -> Result<bool> {
         .out
         .clone()
         .unwrap_or_else(|| opts.manifest.dir.join("assets.bin"));
+    ui::record("output", &out.to_string_lossy());
     std::fs::write(&out, &image).with_context(|| format!("cannot write `{}`", out.display()))?;
     ui::outln!(
         "{}  {} B {}",
@@ -136,17 +162,24 @@ pub fn pack(opts: &PackOptions) -> Result<bool> {
 /// When no board is named, a file cannot be read or written, the image
 /// does not fit, or the flasher cannot be started.
 pub fn write(opts: &WriteOptions) -> Result<bool> {
+    // Set to `true` once the flasher succeeds, so the document of a write
+    // that stopped anywhere says it did not complete.
+    ui::record("flashed", &false);
     let Some(name) = &opts.board else {
         bail!("no target board: pass --board or set [defaults] board in wasmicon.toml");
     };
     let p = pack::resolve_board(name)?;
+    ui::record("board", p.name);
+    ui::record("slot", &p.assets.map(pack::SlotJson::from));
     let entries = load(&opts.manifest)?;
     let image = image(&entries)?;
+    record_image(&entries, &image);
     let sl = fits(p, image.len())?;
     deploy::check_flash_baud(opts.flash_baud, sl.flasher)?;
     deploy::check_ser(opts.ser.as_deref(), sl.flasher)?;
 
     let out = opts.manifest.dir.join("assets.bin");
+    ui::record("output", &out.to_string_lossy());
     std::fs::write(&out, &image).with_context(|| format!("cannot write `{}`", out.display()))?;
     ui::outln!(
         "{} -> {} assets slot (+{:#x})  {} B {}",
@@ -171,6 +204,7 @@ pub fn write(opts: &WriteOptions) -> Result<bool> {
     )? {
         return Ok(false);
     }
+    ui::record("flashed", &true);
     // The app slot is not touched, so the board comes back in whatever app
     // it held: espflash resets it, and `picotool load -f -x` runs it.
     ui::outln!(

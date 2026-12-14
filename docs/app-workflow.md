@@ -825,6 +825,16 @@ redraws itself, only when stderr is a terminal; a wait of espflash, picotool or 
 shows their own. `tools/wasmicon-cli/src/ui.rs` holds the rule;
 `tests/color.rs` and the crate's `clippy.toml` (no `std` print macros) check it.
 
+`--json`, on every command, is for a program: stdout then holds one JSON document
+written when the command ends, and nothing else. The document has `command` (as typed:
+`check`, `trace diff`, `fw install`), `ok` (the exit status), `error` when the command
+stopped on one, and the command's own fields with raw values (bytes as integers, board
+names, paths). Everything a person reads goes to stderr instead, the status lines, the
+board's bytes `monitor` relays, and the stdout of a tool wasmicon runs (espflash,
+picotool, cargo); a trace `run` writes is in the document. The document is never
+styled. A usage error (status 2) prints no document: the command did not run.
+`tests/json.rs` checks it.
+
 ### 4.2 Commands
 
 **How far each is implemented is owned by docs/TODO.md §5** (not written here;

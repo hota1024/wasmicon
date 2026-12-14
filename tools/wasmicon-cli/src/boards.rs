@@ -223,6 +223,54 @@ fn hint_line(hint: &str) -> String {
         .collect()
 }
 
+/// A device in the `--json` document: the facts of a `Row`, with the kind as
+/// a word a program can match on.
+#[derive(serde::Serialize)]
+struct Device<'a> {
+    path: &'a str,
+    /// `wasmicon`, `esp_usb`, `adapter` or `unknown`.
+    kind: &'static str,
+    /// The board a wasmicon firmware names in its product string.
+    board: Option<&'a str>,
+    /// `console` or `control`, for a wasmicon firmware's port; `null` where
+    /// the OS does not report the interface number that tells them apart.
+    role: Option<&'static str>,
+    /// An adapter's product string.
+    product: Option<&'a str>,
+    vid: Option<u16>,
+    pid: Option<u16>,
+    serial: Option<&'a str>,
+}
+
+impl<'a> Device<'a> {
+    fn of(r: &'a Row) -> Self {
+        let (kind, board, role, product) = match &r.kind {
+            Kind::Wasmicon { board, role } => (
+                "wasmicon",
+                Some(board.as_str()),
+                role.map(|r| match r {
+                    Own::Console => "console",
+                    Own::Control => "control",
+                }),
+                None,
+            ),
+            Kind::EspUsb => ("esp_usb", None, None, None),
+            Kind::Adapter { product } => ("adapter", None, None, product.as_deref()),
+            Kind::Unknown => ("unknown", None, None, None),
+        };
+        Self {
+            path: &r.path,
+            kind,
+            board,
+            role,
+            product,
+            vid: r.id.map(|(v, _)| v),
+            pid: r.id.map(|(_, p)| p),
+            serial: r.serial.as_deref(),
+        }
+    }
+}
+
 /// Lists the serial devices and what each one is. Finding none is not a
 /// failure: it is the answer.
 ///
@@ -230,6 +278,7 @@ fn hint_line(hint: &str) -> String {
 /// None today; the `Result` matches the other commands for `dispatch`.
 pub fn run() -> Result<bool> {
     let found = rows(&monitor::ports());
+    ui::record("devices", &found.iter().map(Device::of).collect::<Vec<_>>());
     if found.is_empty() {
         ui::outln!("{NONE_FOUND}");
     } else {
