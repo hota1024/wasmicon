@@ -9,7 +9,9 @@
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+use crate::ui;
 
 use super::manifest::{Build, Manifest};
 
@@ -46,8 +48,9 @@ pub fn check_version(v: &str) -> Result<()> {
 }
 
 /// Fetches `name` of release `version` into `dest`: from a local directory
-/// when `WASMICON_FW_SOURCE` names one, else over HTTPS with `curl`.
-fn fetch(version: &str, name: &str, dest: &Path) -> Result<()> {
+/// when `WASMICON_FW_SOURCE` names one, else over HTTPS with `curl`. `size`
+/// (from the manifest) is the length of the progress bar on a terminal.
+fn fetch(version: &str, name: &str, dest: &Path, size: Option<u64>) -> Result<()> {
     let source = std::env::var("WASMICON_FW_SOURCE").ok();
     if let Some(dir) = source.as_deref().filter(|s| !s.contains("://")) {
         std::fs::copy(Path::new(dir).join(name), dest)
@@ -56,15 +59,38 @@ fn fetch(version: &str, name: &str, dest: &Path) -> Result<()> {
     }
     let base = source.as_deref().unwrap_or(RELEASES);
     let url = format!("{base}/v{version}/{name}");
-    let ok = Command::new("curl")
+    let progress = ui::progress(&format!("downloading {name}"), size);
+    // curl's own message is taken, not passed through: on a terminal it
+    // would be written into the progress line.
+    let mut child = Command::new("curl")
         .args(["-fsSL", "--retry", "2", "-o"])
         .arg(dest)
         .arg(&url)
-        .status()
-        .context("cannot start curl (run `wasmicon doctor`)")?
-        .success();
-    if !ok {
-        bail!("cannot download `{url}`");
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("cannot start curl (run `wasmicon doctor`)")?;
+    let status = loop {
+        if let Some(status) = child.try_wait().context("cannot wait for curl")? {
+            break status;
+        }
+        if progress.is_drawn() {
+            progress.set(std::fs::metadata(dest).map_or(0, |m| m.len()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let mut said = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        // What curl said is only for the error below.
+        let _ = std::io::Read::read_to_string(&mut e, &mut said);
+    }
+    drop(progress);
+    if !status.success() {
+        let said = said.trim();
+        if said.is_empty() {
+            bail!("cannot download `{url}`");
+        }
+        bail!("cannot download `{url}`: {said}");
     }
     Ok(())
 }
@@ -117,7 +143,7 @@ pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build
     // A release's manifest is replaced whole, not changed, so it needs no
     // lock; the `.part` names are this process's own.
     let tmp = part(&dir, "manifest.toml");
-    fetch(version, "manifest.toml", &tmp)?;
+    fetch(version, "manifest.toml", &tmp, None)?;
     let text = std::fs::read_to_string(&tmp)?;
     let m = Manifest::parse(&text)?;
     if m.version != version {
@@ -133,7 +159,7 @@ pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build
             continue;
         }
         let part = part(&dir, &b.entry.file);
-        fetch(version, &b.entry.file, &part)?;
+        fetch(version, &b.entry.file, &part, Some(b.entry.size))?;
         let got = super::sha256_file(&part)?;
         if got != b.entry.sha256 {
             let _ = std::fs::remove_file(&part);

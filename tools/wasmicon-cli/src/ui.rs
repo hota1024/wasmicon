@@ -20,6 +20,14 @@
 //! `anstream::println!` either: it expands to `std::println!` under
 //! `cfg(test)`, which the lint would flag at every call.)
 //!
+//! Progress: a wait of wasmicon's own (a firmware download, a source fetch,
+//! the console wait) gets a line on stderr that redraws itself (`waiting`,
+//! `progress`). It is drawn only on a terminal, whatever `--color` says: a
+//! pipe or a log file gets no carriage returns, and the bytes it got before.
+//! The line is cleared before anything else is printed, so it never shares a
+//! line with a status line. A wait of another tool (espflash, picotool,
+//! cargo) draws its own and gets none.
+//!
 //! The library is also Wasmicon Studio's (`tools/studio-pack`), which shows
 //! the strings `check::report` and `deploy` build. Painting is off until
 //! `init` turns it on, and only the `wasmicon` binary calls `init`, so every
@@ -34,6 +42,9 @@ use anstyle::{AnsiColor, Effects, Style};
 /// Whether `Painted` writes escapes. Off for library callers (see the module
 /// docs).
 static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether progress lines are drawn: stderr is a terminal and `init` ran.
+static PROGRESS: AtomicBool = AtomicBool::new(false);
 
 /// The `--color` option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +77,124 @@ pub fn init(choice: Choice) {
         Choice::Never => anstream::ColorChoice::Never,
     });
     ENABLED.store(choice != Choice::Never, Ordering::Relaxed);
+    PROGRESS.store(
+        std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        Ordering::Relaxed,
+    );
+}
+
+/// A progress line on stderr, cleared when dropped (also on an early return
+/// with `?`, so an error never lands on it). Without a terminal it is
+/// nothing.
+pub struct Progress {
+    #[cfg(feature = "host")]
+    bar: Option<indicatif::ProgressBar>,
+}
+
+impl Progress {
+    fn hidden() -> Self {
+        Self {
+            #[cfg(feature = "host")]
+            bar: None,
+        }
+    }
+
+    /// Whether the line is drawn.
+    #[must_use]
+    pub fn is_drawn(&self) -> bool {
+        #[cfg(feature = "host")]
+        {
+            self.bar.is_some()
+        }
+        #[cfg(not(feature = "host"))]
+        {
+            false
+        }
+    }
+
+    /// How far a byte count has got (`progress`). Set, not added: a retried
+    /// download starts the file again.
+    pub fn set(&self, _done: u64) {
+        #[cfg(feature = "host")]
+        if let Some(b) = &self.bar {
+            b.set_position(_done);
+        }
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        #[cfg(feature = "host")]
+        if let Some(b) = &self.bar {
+            b.finish_and_clear();
+        }
+    }
+}
+
+/// `template` with `{{style}}` and `{{/}}` turned into `style`'s escapes, or
+/// into nothing when status lines are not styled.
+#[cfg(feature = "host")]
+fn template(t: &str, style: Style) -> String {
+    let painted = ENABLED.load(Ordering::Relaxed)
+        && anstream::AutoStream::choice(&std::io::stderr()) != anstream::ColorChoice::Never;
+    let (on, off) = if painted {
+        (style.render().to_string(), style.render_reset().to_string())
+    } else {
+        (String::new(), String::new())
+    };
+    t.replace("{{style}}", &on).replace("{{/}}", &off)
+}
+
+/// A line of `len` that draws `msg` with template `t` on stderr. Styled
+/// before it is shown, so that indicatif's default style never flashes up.
+#[cfg(feature = "host")]
+fn draw(len: Option<u64>, msg: &str, t: &str) -> indicatif::ProgressBar {
+    let style = indicatif::ProgressStyle::with_template(&template(t, STEP))
+        .expect("the templates here are valid")
+        .tick_chars("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ ")
+        // Whole cells, as `wasmicon slots` draws them: a partly filled
+        // block leaves a hole in its cell.
+        .progress_chars("█░");
+    let bar =
+        indicatif::ProgressBar::with_draw_target(len, indicatif::ProgressDrawTarget::hidden())
+            .with_style(style)
+            .with_message(msg.to_string());
+    bar.set_draw_target(indicatif::ProgressDrawTarget::stderr());
+    bar.enable_steady_tick(std::time::Duration::from_millis(100));
+    bar
+}
+
+/// A wait with no measure: `msg` and the time it has taken. Without a
+/// terminal, `msg` is printed once as a status line instead, so a pipe gets
+/// what it always got.
+#[must_use]
+pub fn waiting(msg: &str) -> Progress {
+    #[cfg(feature = "host")]
+    if PROGRESS.load(Ordering::Relaxed) {
+        return Progress {
+            bar: Some(draw(None, msg, "{{style}}{spinner}{{/}} {msg} {elapsed}")),
+        };
+    }
+    errln!("{msg}");
+    Progress::hidden()
+}
+
+/// A transfer of `total` bytes (a spinner and the count when the total is not
+/// known). Without a terminal, nothing.
+#[must_use]
+pub fn progress(_msg: &str, _total: Option<u64>) -> Progress {
+    #[cfg(feature = "host")]
+    if PROGRESS.load(Ordering::Relaxed) {
+        let t = if _total.is_some() {
+            "{{style}}{spinner}{{/}} {msg}  {bar:24}  {bytes} of {total_bytes}  {eta}"
+        } else {
+            "{{style}}{spinner}{{/}} {msg}  {bytes}"
+        };
+        return Progress {
+            bar: Some(draw(_total, _msg, t)),
+        };
+    }
+    Progress::hidden()
 }
 
 /// Removes every `--color <when>` / `--color=<when>` from `args` and returns

@@ -19,7 +19,10 @@ helpers live beside them.
   stripped (docs/app-workflow.md §4.1). `clippy.toml` refuses the `std` print
   macros; `tests/color.rs` checks that a pipe gets no escapes, a trace is the
   same bytes with `--color always`, and trace text keeps its escapes. Do not pad a `String` that
-  holds a styled value; pad the `Painted` value itself.
+  holds a styled value; pad the `Painted` value itself. A wait of the CLI's own
+  gets `ui::waiting` / `ui::progress`, drawn on a terminal only and cleared
+  when dropped; print nothing while one is alive. `tests/fw.rs` checks that a
+  download into a pipe gets no carriage return.
 - The `wasmicon` command line is clap derive types in `src/main.rs`, turned
   into the library's `Options`; clap stays out of the library (`host` feature).
   An option rule clap cannot state goes in the conversion and fails with

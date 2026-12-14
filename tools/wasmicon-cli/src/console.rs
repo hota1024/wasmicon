@@ -150,6 +150,9 @@ pub fn run(opts: &Options) -> Result<bool> {
     let mut bytes = 0usize;
     let mut lines = 0usize;
     let mut waiting_said = false;
+    // On a terminal, the wait is a line that counts the time; cleared before
+    // the next line is printed.
+    let mut wait: Option<ui::Progress> = None;
     if let Some(idle) = opts.idle {
         ui::errln!(
             "{}",
@@ -180,7 +183,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                 break p;
             }
             if !waiting_said {
-                ui::errln!("waiting for the board's USB console");
+                wait = Some(ui::waiting("waiting for the board's USB console"));
                 waiting_said = true;
             }
             std::thread::sleep(POLL);
@@ -202,6 +205,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         let mut dev = unsafe { TTYPort::from_raw_fd(fd) };
         dev.set_timeout(READ_WAIT)
             .with_context(|| format!("cannot set a read timeout on `{}`", port.path.display()))?;
+        drop(wait.take());
         ui::errln!("opened {}", ui::em(port.describe()));
         // Typed while the console was away: the app that reads it may not
         // have started yet, and the firmware drops what came before it
@@ -284,6 +288,7 @@ pub fn run(opts: &Options) -> Result<bool> {
             ui::warn("console gone (the board reset?); waiting for it to come back")
         );
     };
+    drop(wait.take());
     sink.finish()?;
 
     let reason = match stopped {

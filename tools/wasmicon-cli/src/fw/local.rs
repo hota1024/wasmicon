@@ -209,16 +209,28 @@ pub fn fetch_source(version: &str) -> Result<PathBuf> {
     let part = store::part(&src, &tag);
     let _ = std::fs::remove_dir_all(&part);
     ui::errln!("{} fetching {} from {repo}", ui::step("->"), ui::em(&tag));
-    let ok = Command::new("git")
-        .args(["clone", "--quiet", "--depth", "1", "--branch", &tag])
-        .arg(&repo)
-        .arg(&part)
-        .status()
-        .context("cannot start git")?
-        .success();
-    if !ok {
+    let out = {
+        let _progress = ui::progress(&format!("cloning {tag}"), None);
+        // git's message is taken, not passed through, so that it is not
+        // written into the progress line; and git may not ask for a
+        // password, which would be hidden under it.
+        Command::new("git")
+            .args(["clone", "--quiet", "--depth", "1", "--branch", &tag])
+            .arg(&repo)
+            .arg(&part)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .context("cannot start git")?
+    };
+    if !out.status.success() {
         let _ = std::fs::remove_dir_all(&part);
-        bail!("cannot fetch the tag `{tag}` of `{repo}`");
+        let said = String::from_utf8_lossy(&out.stderr);
+        let said = said.trim();
+        if said.is_empty() {
+            bail!("cannot fetch the tag `{tag}` of `{repo}`");
+        }
+        bail!("cannot fetch the tag `{tag}` of `{repo}`: {said}");
     }
     if let Err(e) = std::fs::rename(&part, &dir) {
         let _ = std::fs::remove_dir_all(&part);

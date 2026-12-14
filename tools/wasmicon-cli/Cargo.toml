@@ -19,7 +19,7 @@ required-features = ["host"]
 # descriptors, is left out.
 [features]
 default = ["host"]
-host = ["dep:clap"]
+host = ["dep:clap", "dep:indicatif"]
 
 [dependencies]
 # The check runs the real runtime (docs/app-workflow.md §4.3). An external
@@ -52,3 +52,7 @@ anstyle = "1.0.15"
 # command and usage errors that name the command. Only the binary parses
 # arguments, so the library Studio builds does without it.
 clap = { version = "4.6.10", features = ["derive", "wrap_help"], optional = true }
+# Progress lines for the waits wasmicon itself has (a firmware download, a
+# source fetch, the console wait), on a terminal only (src/ui.rs). Nothing is
+# drawn over a flasher's or cargo's own output.
+indicatif = { version = "0.18.6", optional = true }
