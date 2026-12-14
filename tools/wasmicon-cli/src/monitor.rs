@@ -25,6 +25,7 @@
 //! (docs/app-workflow.md §3.8); `trace diff` warns when two logs disagree
 //! on it.
 
+use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -472,8 +473,9 @@ pub fn stream_with<R: Read + Send + 'static>(
                         // Plain `monitor` reads on, for the log on UART0;
                         // an app that logs without a pause never lets it
                         // end on silence, so the fix is said now.
-                        eprintln!("{}", trace_off_hint(line, source, false));
-                        eprintln!("  (reading on: UART0 carries the log too)");
+                        // Quotes the board's line, so raw (`ui::data_err`).
+                        ui::data_err(format_args!("{}\n", trace_off_hint(line, source, false)));
+                        ui::errln!("{}", ui::dim("  (reading on: UART0 carries the log too)"));
                         said_trace_off = true;
                     }
                 }
@@ -595,9 +597,9 @@ fn count_trace_lines(chunk: &[u8], partial: &mut Vec<u8>) -> usize {
 pub fn run(opts: &Options) -> Result<bool> {
     let port = choose(&ports(), opts.port.as_deref())?;
     let session = open(&port, opts.baud)?;
-    eprintln!(
+    ui::errln!(
         "opened {} at {} baud; reset the board to start the output",
-        session.port().display(),
+        ui::em(session.port().display()),
         opts.baud
     );
     capture(session, opts)
@@ -620,7 +622,13 @@ pub fn capture(session: Session, opts: &Options) -> Result<bool> {
 /// When writing fails.
 pub fn capture_stats(session: Session, opts: &Options) -> Result<Stats> {
     if let Some(idle) = opts.idle {
-        eprintln!("(stops after {} s of silence)", idle.as_secs());
+        ui::errln!(
+            "{}",
+            ui::dim(format_args!(
+                "(stops after {} s of silence)",
+                idle.as_secs()
+            ))
+        );
     }
 
     let mut sink = Sink::new(opts.out.as_deref())?;
@@ -656,7 +664,13 @@ pub fn capture_cmd(cmd: &str, args: &[&str], opts: &Options) -> Result<bool> {
 /// As `capture_cmd`.
 pub fn capture_cmd_stats(cmd: &str, args: &[&str], opts: &Options) -> Result<Stats> {
     if let Some(idle) = opts.idle {
-        eprintln!("(stops after {} s of silence)", idle.as_secs());
+        ui::errln!(
+            "{}",
+            ui::dim(format_args!(
+                "(stops after {} s of silence)",
+                idle.as_secs()
+            ))
+        );
     }
 
     // Before the tool starts: a capture file that cannot be written must not
@@ -1020,7 +1034,7 @@ fn board_elf(
     });
     let found = match (read, elf) {
         (Ok(id), elf) => {
-            eprintln!("the board runs `{id}`");
+            ui::errln!("the board runs `{}`", ui::em(&id));
             check_board_build(&id, board, jit).and_then(|()| match elf {
                 Some(e) => Ok(e.to_path_buf()),
                 None if is_hand_build(&id) => bail!("{}", hand_build_hint(&id, board, jit)),
@@ -1028,10 +1042,13 @@ fn board_elf(
             })
         }
         (Err(e), Some(elf)) => {
-            eprintln!(
-                "  cannot read the board's build ID ({e:#});\n  \
-                 going on with `{}` unchecked",
-                elf.display()
+            ui::errln!(
+                "{}",
+                ui::warn(format_args!(
+                    "  cannot read the board's build ID ({e:#});\n  \
+                     going on with `{}` unchecked",
+                    elf.display()
+                ))
             );
             return Ok(elf.to_path_buf());
         }
@@ -1046,8 +1063,11 @@ fn board_elf(
         // stayed in its bootloader (docs/verification-report.md §78).
         if let Some(chip) = rtt_chip(board) {
             if !espflash_reset(chip, port) {
-                eprintln!(
-                    "  the board may be left in its bootloader by the read; press RST to run it"
+                ui::errln!(
+                    "{}",
+                    ui::warn(
+                        "  the board may be left in its bootloader by the read; press RST to run it"
+                    )
                 );
             }
         }
@@ -1058,9 +1078,9 @@ fn board_elf(
         // release file can still have been replaced in the store by hand,
         // so the file used is said, and `report` suspects it when nothing
         // comes.
-        eprintln!(
+        ui::errln!(
             "reading RTT with {}; pass --elf for a build of your own",
-            found.display()
+            ui::em(found.display())
         );
     }
     Ok(found)
@@ -1083,7 +1103,7 @@ pub fn run_rtt(target: &RttTarget, opts: &Options) -> Result<Stats> {
     if !status.success() {
         bail!("espflash reset failed (see the output above)");
     }
-    eprintln!("reset; attaching probe-rs to the {}", target.chip);
+    ui::errln!("reset; attaching probe-rs to the {}", target.chip);
     let args = probe_rs_attach_args(target.chip, &target.elf, Some(&target.probe));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     capture_cmd_stats("probe-rs", &args, opts)
@@ -1137,7 +1157,7 @@ impl Source {
 /// # Errors
 /// None today; `Result` keeps the callers' shape.
 pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
-    eprintln!(
+    ui::errln!(
         "{}: {} B / {} trace lines",
         stats.stopped.reason(),
         stats.bytes,
@@ -1148,7 +1168,8 @@ pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
         if let Some(line) = &stats.trace_off {
             // Plain `monitor` gave it when the line came too, maybe far
             // above a long log; said again here, where the capture ends.
-            eprintln!("{}", trace_off_hint(line, source, jit));
+            // Quotes the board's line, so raw (`ui::data_err`).
+            ui::data_err(format_args!("{}\n", trace_off_hint(line, source, jit)));
             return Ok(false);
         }
         // "Nothing captured" is never a silent success
@@ -1156,30 +1177,42 @@ pub fn report(stats: &Stats, source: Source, jit: bool) -> Result<bool> {
         let uart = "  no trace line at all. Suspect one of: wrong baud rate (everything is noise),\n  \
                     wrong port, board not reset, or firmware flashed with the trace feature off.";
         match source {
-            Source::Uart => eprintln!(
-                "{uart}\n  \
-                 An ESP32 firmware sends its trace over RTT unless built with `trace-uart`:\n  \
-                 wasmicon monitor --board <board>"
+            Source::Uart => ui::errln!(
+                "{}",
+                ui::warn(format_args!(
+                    "{uart}\n  \
+                     An ESP32 firmware sends its trace over RTT unless built with `trace-uart`:\n  \
+                     wasmicon monitor --board <board>"
+                ))
             ),
-            Source::UartPico => eprintln!("{uart}"),
-            Source::UartEsp => eprintln!(
-                "{uart}\n  \
-                 An ESP32 firmware traces on UART0 only when built with `trace-uart`;\n  \
-                 one built with `trace` alone traces over RTT (drop --uart)"
+            Source::UartPico => ui::errln!("{}", ui::warn(uart)),
+            Source::UartEsp => ui::errln!(
+                "{}",
+                ui::warn(format_args!(
+                    "{uart}\n  \
+                     An ESP32 firmware traces on UART0 only when built with `trace-uart`;\n  \
+                     one built with `trace` alone traces over RTT (drop --uart)"
+                ))
             ),
-            Source::Rtt => eprintln!(
-                "  no trace line at all. Suspect one of: an ELF that is not the flashed firmware,\n  \
-                 a firmware built without `trace` or with `trace-uart` (read with --uart),\n  \
-                 or a board that did not boot"
+            Source::Rtt => ui::errln!(
+                "{}",
+                ui::warn(
+                    "  no trace line at all. Suspect one of: an ELF that is not the flashed firmware,\n  \
+                     a firmware built without `trace` or with `trace-uart` (read with --uart),\n  \
+                     or a board that did not boot"
+                )
             ),
         }
         return Ok(false);
     }
     if stats.dropped > 0 {
-        eprintln!(
-            "  incomplete: the port dropped lines {} time(s) (`! dropped`, docs/abi-spec.md §9);\n  \
-             the reader came late or fell behind, so `trace diff` will refuse this capture",
-            stats.dropped
+        ui::errln!(
+            "{}",
+            ui::warn(format_args!(
+                "  incomplete: the port dropped lines {} time(s) (`! dropped`, docs/abi-spec.md §9);\n  \
+                 the reader came late or fell behind, so `trace diff` will refuse this capture",
+                stats.dropped
+            ))
         );
         return Ok(false);
     }

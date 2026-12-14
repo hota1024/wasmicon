@@ -16,6 +16,7 @@
 //! The verdict and the image preparation (`prepare`) are separate from the
 //! flasher call (`run`); the former can be called from tests.
 
+use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -402,7 +403,7 @@ pub fn run(opts: &Options) -> Result<bool> {
 
     print_summary(&plan, opts);
     for line in detail_lines(&plan) {
-        println!("{line}");
+        ui::outln!("{line}");
     }
 
     let mode = Mode::of(opts, plan.slot.flasher);
@@ -467,26 +468,31 @@ pub fn run(opts: &Options) -> Result<bool> {
                     (halt, monitor::rtt_chip(plan.board), port.as_deref())
                     && !monitor::espflash_reset(chip, p)
                 {
-                    eprintln!("  the board may be left in its bootloader by the read; press RST");
+                    ui::errln!(
+                        "{}",
+                        ui::warn(
+                            "  the board may be left in its bootloader by the read; press RST"
+                        )
+                    );
                 }
                 bail!("{why}");
             }
             (Gate::Go(note), Gate::Go(drivers)) => {
                 if let crate::fw::current::BoardBuild::Build(id) = &board {
-                    println!("  board runs: {id}");
+                    ui::outln!("  board runs: {}", ui::em(id));
                 }
                 if let Some(n) = drivers {
-                    println!("{n}");
+                    ui::outln!("{n}");
                 }
                 if let Some(n) = note {
-                    println!("{n}");
-                    println!(
+                    ui::outln!("{n}");
+                    ui::outln!(
                         "       a firmware built without it runs the app interpreted; build one: {}",
-                        if opts.monitor && !opts.no_run {
+                        ui::cmd(if opts.monitor && !opts.no_run {
                             jit_trace_build_command(plan.board, opts.uart)
                         } else {
                             jit_build_command(plan.board)
-                        }
+                        })
                     );
                 }
             }
@@ -500,7 +506,7 @@ pub fn run(opts: &Options) -> Result<bool> {
     let session = if opts.monitor && !opts.no_run && !mode.shared_port {
         let port = monitor::choose(&monitor::ports(), opts.port.as_deref())?;
         let s = monitor::open(&port, monitor::DEFAULT_BAUD)?;
-        eprintln!("opened {} (before flashing)", s.port().display());
+        ui::errln!("opened {} (before flashing)", ui::em(s.port().display()));
         Some(s)
     } else {
         None
@@ -520,12 +526,15 @@ pub fn run(opts: &Options) -> Result<bool> {
     }
 
     if opts.no_run {
-        println!("-> written; the app runs on the next reset");
+        ui::outln!("{} written; the app runs on the next reset", ui::good("->"));
         return Ok(true);
     }
 
     if let Some(target) = &rtt {
-        println!("-> resetting and capturing the trace over RTT:");
+        ui::outln!(
+            "{} resetting and capturing the trace over RTT:",
+            ui::step("->")
+        );
         let taken = monitor::run_rtt(
             target,
             &monitor::Options {
@@ -538,9 +547,12 @@ pub fn run(opts: &Options) -> Result<bool> {
             },
         );
         if taken.is_err() {
-            eprintln!(
-                "  the board may be parked in the bootloader (flashed with --after no-reset).\n  \
+            ui::errln!(
+                "{}",
+                ui::warn(
+                    "  the board may be parked in the bootloader (flashed with --after no-reset).\n  \
                  press RST or run deploy again"
+                )
             );
         }
         // The firmware's own lines go to RTT too, so the boot log's JIT line
@@ -553,7 +565,10 @@ pub fn run(opts: &Options) -> Result<bool> {
         // `espflash monitor` resets through DTR/RTS and then reads. The port
         // is not opened here (an open port makes espflash fail with
         // `Resource busy`).
-        println!("-> handing reset and capture to espflash monitor:");
+        ui::outln!(
+            "{} handing reset and capture to espflash monitor:",
+            ui::step("->")
+        );
         let args = espflash_monitor_args(chip, port.as_deref());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let taken = monitor::capture_cmd_stats(
@@ -573,9 +588,12 @@ pub fn run(opts: &Options) -> Result<bool> {
             // parked in the bootloader. Exiting silently looks like "powered
             // but nothing comes out" (`espflash reset` does not help: it
             // never exits; docs/verification-report.md §10).
-            eprintln!(
-                "  the board is parked in the bootloader (flashed with --after no-reset).\n  \
+            ui::errln!(
+                "{}",
+                ui::warn(
+                    "  the board is parked in the bootloader (flashed with --after no-reset).\n  \
                  press EN or run deploy again"
+                )
             );
         }
         return judge_capture(&plan, &taken?, monitor::Source::UartEsp);
@@ -584,20 +602,31 @@ pub fn run(opts: &Options) -> Result<bool> {
     // Both flashers have started the app by now (`write-bin` resets,
     // `picotool reboot` runs it).
     let Some(session) = session else {
-        println!("-> running. To capture the trace:");
+        ui::outln!("{} running. To capture the trace:", ui::good("->"));
         if mode.shared_port {
             // An ESP32 board traces over RTT (docs/decisions.md A-16).
-            println!(
-                "    wasmicon monitor --board {} -o app.log   # resets the board",
-                plan.board.name
+            ui::outln!(
+                "    {}   {}",
+                ui::cmd(format_args!(
+                    "wasmicon monitor --board {} -o app.log",
+                    plan.board.name
+                )),
+                ui::dim("# resets the board")
             );
         } else {
-            println!("    wasmicon monitor -o app.log   # then reset the board");
+            ui::outln!(
+                "    {}   {}",
+                ui::cmd("wasmicon monitor -o app.log"),
+                ui::dim("# then reset the board")
+            );
         }
-        println!("  next time, deploy --monitor does both in one step");
+        ui::outln!(
+            "{}",
+            ui::dim("  next time, deploy --monitor does both in one step")
+        );
         // The default build has no trace (docs/decisions.md A-20); the app
         // runs on it all the same, so this is only said.
-        println!(
+        ui::outln!(
             "  both need a firmware built with the trace (`wasmicon fw install` with `--variant {}`)",
             crate::fw::Variant {
                 trace: true,
@@ -608,7 +637,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         return Ok(true);
     };
 
-    println!("-> running; capturing the trace:");
+    ui::outln!("{} running; capturing the trace:", ui::step("->"));
     let stats = monitor::capture_stats(
         session,
         &monitor::Options {
@@ -852,11 +881,17 @@ pub fn driver_gate(
 pub fn judge_capture(plan: &Plan, stats: &monitor::Stats, source: monitor::Source) -> Result<bool> {
     let usable = monitor::report(stats, source, plan.jit)?;
     if plan.jit && stats.no_jit {
-        eprintln!(
-            "  the app asks for the JIT, but the firmware on {} has none, so it ran interpreted.\n  \
-             Build and flash a firmware with the tier, then deploy again:\n    {}",
-            plan.board.name,
-            jit_trace_build_command(plan.board, source != monitor::Source::Rtt)
+        ui::errln!(
+            "{}\n    {}",
+            ui::warn(format_args!(
+                "  the app asks for the JIT, but the firmware on {} has none, so it ran interpreted.\n  \
+                 Build and flash a firmware with the tier, then deploy again:",
+                plan.board.name
+            )),
+            ui::cmd(jit_trace_build_command(
+                plan.board,
+                source != monitor::Source::Rtt
+            ))
         );
         return Ok(false);
     }
@@ -892,21 +927,22 @@ pub fn jit_trace_build_command(board: &Profile, uart: bool) -> String {
 /// Offsets are flash offsets. The absolute address picotool works with
 /// means nothing on the ESP32 boards, which flash by offset.
 fn print_summary(plan: &Plan, opts: &Options) {
-    println!("{}", head_line(plan, &opts.path.display().to_string()));
+    ui::outln!("{}", head_line(plan, &opts.path.display().to_string()));
     let how = match (plan.slot.flasher, plan.writes.len()) {
         (Flasher::Picotool, _) => "one picotool load".to_string(),
         (Flasher::Espflash { .. }, 1) => "one espflash write-bin call".to_string(),
         (Flasher::Espflash { .. }, n) => format!("{n} espflash write-bin calls"),
     };
-    println!("  writes {} B to flash in {how}:", plan.flash_len());
+    ui::outln!("  writes {} B to flash in {how}:", plan.flash_len());
     for r in &plan.regions {
-        println!("{}", region_line(r));
+        ui::outln!("{}", region_line(r));
     }
     let gap = plan.flash_len() - plan.regions.iter().map(|r| r.bytes.len()).sum::<usize>();
     if gap > 0 {
-        println!(
+        ui::outln!(
             "    {:<11} {:>9}  {gap:>6} B of 0xff, so both go in one call",
-            "gap", ""
+            "gap",
+            ""
         );
     }
     let files: Vec<String> = plan
@@ -914,7 +950,7 @@ fn print_summary(plan: &Plan, opts: &Options) {
         .iter()
         .map(|w| w.path.display().to_string())
         .collect();
-    println!("  files: {}", files.join(", "));
+    ui::outln!("  files: {}", files.join(", "));
 }
 
 /// The first line of the summary: the app, the board, the wasm size and the
@@ -1014,9 +1050,12 @@ fn write_slot(
             let reboot: Vec<&str> = reboot.iter().map(String::as_str).collect();
             let ok = spawn("picotool", &reboot)?;
             if !ok {
-                eprintln!(
-                    "  the app is written but the board is still in BOOTSEL; \
+                ui::errln!(
+                    "{}",
+                    ui::warn(
+                        "  the app is written but the board is still in BOOTSEL; \
                      run `picotool reboot` or deploy again"
+                    )
                 );
             }
             Ok(ok)
@@ -1040,17 +1079,23 @@ fn write_slot(
                         // Partway through the app, the slot fails its CRC and
                         // the firmware parks; before it, the old app and its
                         // table are intact.
-                        eprintln!(
-                            "  nothing past the app was written; the board may be parked in \
+                        ui::errln!(
+                            "{}",
+                            ui::warn(
+                                "  nothing past the app was written; the board may be parked in \
                              its loader. deploy again"
+                            )
                         );
                     } else if i > 0 {
                         // The new app with the previous table: on a reset it
                         // would drive the pins of another app's wiring.
-                        eprintln!(
-                            "  the app is written but its config slot is not. do not reset \
+                        ui::errln!(
+                            "{}",
+                            ui::warn(
+                                "  the app is written but its config slot is not. do not reset \
                              the board (the new app would run with the previous wiring \
                              table); it is parked in its loader. deploy again"
+                            )
                         );
                     }
                     return Ok(false);
@@ -1246,11 +1291,17 @@ fn espflash(args: &[String], flash_baud: Option<u32>) -> Result<bool> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let ok = spawn("espflash", &args)?;
     if !ok {
-        eprintln!("  if several serial ports exist, pick one with --port");
+        ui::errln!(
+            "{}",
+            ui::warn("  if several serial ports exist, pick one with --port")
+        );
         if let Some(b) = flash_baud {
-            eprintln!(
-                "  if it failed partway, the USB-serial bridge may not hold {b} baud; \
+            ui::errln!(
+                "{}",
+                ui::warn(format_args!(
+                    "  if it failed partway, the USB-serial bridge may not hold {b} baud; \
                  try a lower --flash-baud"
+                ))
             );
         }
     }
@@ -1262,11 +1313,14 @@ fn picotool(args: &[String]) -> Result<bool> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let ok = spawn("picotool", &args)?;
     if !ok {
-        eprintln!(
-            "  picotool reaches a board in BOOTSEL, or one running wasmicon firmware\n  \
+        ui::errln!(
+            "{}",
+            ui::warn(
+                "  picotool reaches a board in BOOTSEL, or one running wasmicon firmware\n  \
              with the reset interface. Other firmware: hold BOOTSEL while plugging in\n  \
              USB, then run again. With several Picos connected, pick one with --ser\n  \
              (its USB serial number, which `picotool info -a` lists)"
+            )
         );
     }
     Ok(ok)

@@ -19,6 +19,7 @@
 //!   and formats, not from the source built, so only a source of the CLI's
 //!   own version is stored; another version is built by its own CLI.
 
+use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -207,7 +208,7 @@ pub fn fetch_source(version: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(&src).with_context(|| format!("cannot create `{}`", src.display()))?;
     let part = store::part(&src, &tag);
     let _ = std::fs::remove_dir_all(&part);
-    eprintln!("-> fetching {tag} from {repo}");
+    ui::errln!("{} fetching {} from {repo}", ui::step("->"), ui::em(&tag));
     let ok = Command::new("git")
         .args(["clone", "--quiet", "--depth", "1", "--branch", &tag])
         .arg(&repo)

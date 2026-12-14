@@ -15,6 +15,7 @@
 //! `wasmicon check` on all four boards. Matching `apps/` byte for byte is not
 //! enough: a scaffold can match and still not work.
 
+use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::{Component, Path, PathBuf};
 
@@ -171,36 +172,57 @@ pub fn run(opts: &Options) -> Result<bool> {
     // Shown as the path that was passed (`made.dir` is canonicalized and
     // absolute, which reads badly in a `cd` hint).
     let shown = opts.dir.display();
-    println!("{shown}/");
+    ui::outln!("{}", ui::em(format_args!("{shown}/")));
     for f in &made.files {
-        println!("  {}", f.display());
+        ui::outln!("  {}", f.display());
     }
 
     if made.hal.is_none() {
         // This must not stay silent. A version requirement cannot be
         // resolved yet, so a plain `cargo build` stops with "not found".
-        println!();
-        println!("note: no bindings found, so the dependency is written with a version");
-        println!("  They are not published to crates.io / npm yet, so run again with");
-        println!("  `--hal <wasmicon's bindings directory>`");
-        println!("  (`--hal bindings` from inside the repository)");
+        ui::outln!();
+        ui::outln!(
+            "{} no bindings found, so the dependency is written with a version",
+            ui::warn("note:")
+        );
+        ui::outln!("  They are not published to crates.io / npm yet, so run again with");
+        ui::outln!("  `{}`", ui::cmd("--hal <wasmicon's bindings directory>"));
+        ui::outln!(
+            "  (`{}` from inside the repository)",
+            ui::cmd("--hal bindings")
+        );
     }
     if made.inside_workspace {
         // cargo concatenates the rustflags of nested .cargo/config.toml
         // files. The same values just apply twice, which is harmless, but
         // say so to avoid surprise.
-        println!();
-        println!("note: created inside an existing cargo workspace");
-        println!("  rustflags are concatenated, so the same values apply twice (harmless)");
+        ui::outln!();
+        ui::outln!(
+            "{} created inside an existing cargo workspace",
+            ui::warn("note:")
+        );
+        ui::outln!(
+            "{}",
+            ui::dim("  rustflags are concatenated, so the same values apply twice (harmless)")
+        );
     }
 
-    println!();
-    println!("Next:");
+    ui::outln!();
+    ui::outln!("{}", ui::step("Next:"));
     match opts.lang {
-        Lang::Rust => println!("    cd {shown} && cargo build --release"),
-        Lang::AssemblyScript => println!("    cd {shown} && npm install && npm run build"),
+        Lang::Rust => ui::outln!(
+            "    {}",
+            ui::cmd(format_args!("cd {shown} && cargo build --release"))
+        ),
+        Lang::AssemblyScript => ui::outln!(
+            "    {}",
+            ui::cmd(format_args!("cd {shown} && npm install && npm run build"))
+        ),
     }
-    println!("    wasmicon check <the .wasm that was built> --board <board>");
+    ui::outln!(
+        "    {}",
+        ui::cmd("wasmicon check <the .wasm that was built> --board <board>")
+    );
     Ok(true)
 }
 

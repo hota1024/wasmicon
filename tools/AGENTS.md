@@ -12,6 +12,14 @@ helpers live beside them.
 - `wasmicon-cli` error strings are lowercase, without a trailing period, with
   values in backticks. Integration tests assert on substrings of these messages
   and on the `match: N lines` line of `verify/diff-traces.sh`; change both sides.
+- `wasmicon-cli` prints status with `ui::outln!` / `ui::errln!` and styles it
+  with `ui::good` / `bad` / `warn` / `step` / `cmd` / `em` / `dim`; data (a
+  trace, relayed board bytes, a replay file, a line quoting them) goes through
+  `ui::data` / `ui::data_err` or a plain `Write`, never styled and never
+  stripped (docs/app-workflow.md §4.1). `clippy.toml` refuses the `std` print
+  macros; `tests/color.rs` checks that a pipe gets no escapes, a trace is the
+  same bytes with `--color always`, and trace text keeps its escapes. Do not pad a `String` that
+  holds a styled value; pad the `Painted` value itself.
 - `src/flags.rs` is the source of truth for guest build flags. `apps/.cargo/config.toml`
   and every `asconfig.json` are byte-exact copies checked by `tests/flags.rs`.
 - `src/new.rs` scaffolds must stay English and pass `tools/check-english.sh`

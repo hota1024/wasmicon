@@ -39,6 +39,7 @@
 //! but that is "nothing was compared", not "identical". This verdict is used
 //! as a completion criterion, so a silent success is the worst way to break.
 
+use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use wasmicon_host::hal::UartReply;
@@ -181,18 +182,22 @@ pub fn diff(opts: &Options) -> Result<bool> {
     let mut incomplete = false;
     for (path, t) in [(&opts.a, &a), (&opts.b, &b)] {
         for &(k, n) in &t.dropped {
-            eprintln!(
-                "incomplete: {} is missing {n} lines before trace line {k} \
+            ui::errln!(
+                "{} {} is missing {n} lines before trace line {k} \
                  (`! dropped`, docs/abi-spec.md §9)",
+                ui::bad("incomplete:"),
                 path.display()
             );
             incomplete = true;
         }
     }
     if incomplete {
-        eprintln!(
-            "  the port dropped them while no reader kept up (RTT with no debugger attached);\n  \
-             capture again from the reset: wasmicon monitor --board <board> (or deploy --monitor)"
+        ui::errln!(
+            "{}",
+            ui::warn(
+                "  the port dropped them while no reader kept up (RTT with no debugger attached);\n  \
+                 capture again from the reset: wasmicon monitor --board <board> (or deploy --monitor)"
+            )
         );
         return Ok(false);
     }
@@ -206,7 +211,7 @@ pub fn diff(opts: &Options) -> Result<bool> {
         at_a = drop_calls(&mut a, &opts.ignore);
         at_b = drop_calls(&mut b, &opts.ignore);
         let (da, db) = (na - a.lines.len(), nb - b.lines.len());
-        eprintln!(
+        ui::errln!(
             "ignored: {da} lines of {}, {db} lines of {}",
             opts.a.display(),
             opts.b.display()
@@ -217,8 +222,9 @@ pub fn diff(opts: &Options) -> Result<bool> {
         // One side made calls the other did not. What is left may still
         // line up, so this is checked on its own.
         if da != db {
-            eprintln!(
-                "mismatch: --ignore dropped {da} lines from the first log and {db} from the second"
+            ui::errln!(
+                "{} --ignore dropped {da} lines from the first log and {db} from the second",
+                ui::bad("mismatch:")
             );
             return Ok(false);
         }
@@ -226,8 +232,9 @@ pub fn diff(opts: &Options) -> Result<bool> {
 
     match first_divergence(&a, &b) {
         None => {
-            println!(
-                "match: {} lines ({} and {})",
+            ui::outln!(
+                "{} {} lines ({} and {})",
+                ui::good("match:"),
                 a.lines.len(),
                 opts.a.display(),
                 opts.b.display()
@@ -235,8 +242,9 @@ pub fn diff(opts: &Options) -> Result<bool> {
             Ok(true)
         }
         Some(i) => {
-            eprintln!(
-                "mismatch: {} has {} lines, {} has {} lines",
+            ui::errln!(
+                "{} {} has {} lines, {} has {} lines",
+                ui::bad("mismatch:"),
                 opts.a.display(),
                 a.lines.len(),
                 opts.b.display(),
@@ -253,12 +261,16 @@ pub fn diff(opts: &Options) -> Result<bool> {
             };
             let (la, lb) = (line(&at_a), line(&at_b));
             if la == lb {
-                eprintln!("  first divergence: line {la}");
+                ui::errln!("  {} line {la}", ui::warn("first divergence:"));
             } else {
-                eprintln!("  first divergence: line {la} of the first, line {lb} of the second");
+                ui::errln!(
+                    "  {} line {la} of the first, line {lb} of the second",
+                    ui::warn("first divergence:")
+                );
             }
-            eprintln!("    {}  {}", short(&opts.a), at(&a, i));
-            eprintln!("    {}  {}", short(&opts.b), at(&b, i));
+            // Trace text, so raw: never styled, never stripped.
+            ui::data_err(format_args!("    {}  {}\n", short(&opts.a), at(&a, i)));
+            ui::data_err(format_args!("    {}  {}\n", short(&opts.b), at(&b, i)));
             Ok(false)
         }
     }
@@ -333,12 +345,14 @@ fn warn_on_firmware_mismatch(opts: &Options) -> Result<()> {
     if let (Some(x), Some(y)) = (&ida, &idb)
         && x != y
     {
-        eprintln!(
-            "warning: the two logs come from different firmware (a possible cause of trace \
-             differences)"
+        ui::errln!(
+            "{} the two logs come from different firmware (a possible cause of trace \
+             differences)",
+            ui::warn("warning:")
         );
-        eprintln!("    {}  {x}", short(&opts.a));
-        eprintln!("    {}  {y}", short(&opts.b));
+        // The id lines as the boards sent them (`ui::data_err`).
+        ui::data_err(format_args!("    {}  {x}\n", short(&opts.a)));
+        ui::data_err(format_args!("    {}  {y}\n", short(&opts.b)));
     }
     Ok(())
 }
@@ -695,9 +709,10 @@ fn write_replay(out: Option<&Path>, text: &str, reads: usize) -> Result<bool> {
     match out {
         Some(p) => {
             std::fs::write(p, text).with_context(|| format!("cannot write `{}`", p.display()))?;
-            eprintln!("wrote {reads} reads to {}", p.display());
+            ui::errln!("wrote {reads} reads to {}", ui::em(p.display()));
         }
-        None => print!("{text}"),
+        // Data: a replay file a person or a tool reads back.
+        None => ui::data(format_args!("{text}")),
     }
     Ok(true)
 }

@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use serialport::{SerialPort, TTYPort};
 
 use crate::monitor::{self, Own, PortInfo, Sink};
+use crate::ui;
 
 pub struct Options {
     /// `--port`. `None` picks the console by USB identity.
@@ -150,14 +151,23 @@ pub fn run(opts: &Options) -> Result<bool> {
     let mut lines = 0usize;
     let mut waiting_said = false;
     if let Some(idle) = opts.idle {
-        eprintln!("(stops after {} s of silence)", idle.as_secs());
+        ui::errln!(
+            "{}",
+            ui::dim(format_args!(
+                "(stops after {} s of silence)",
+                idle.as_secs()
+            ))
+        );
     }
     // Typed bytes wait here while the console is away, and go out once it
     // is back.
     let typed = opts.input.then(stdin_lines);
     let mut pending: Vec<u8> = Vec::new();
     if opts.input {
-        eprintln!("(what you type goes to the app; Ctrl-C ends)");
+        ui::errln!(
+            "{}",
+            ui::dim("(what you type goes to the app; Ctrl-C ends)")
+        );
     }
 
     let stopped = 'capture: loop {
@@ -170,7 +180,7 @@ pub fn run(opts: &Options) -> Result<bool> {
                 break p;
             }
             if !waiting_said {
-                eprintln!("waiting for the board's USB console");
+                ui::errln!("waiting for the board's USB console");
                 waiting_said = true;
             }
             std::thread::sleep(POLL);
@@ -192,7 +202,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         let mut dev = unsafe { TTYPort::from_raw_fd(fd) };
         dev.set_timeout(READ_WAIT)
             .with_context(|| format!("cannot set a read timeout on `{}`", port.path.display()))?;
-        eprintln!("opened {}", port.describe());
+        ui::errln!("opened {}", ui::em(port.describe()));
         // Typed while the console was away: the app that reads it may not
         // have started yet, and the firmware drops what came before it
         // (wit/console.wit), so say it is dropped rather than send it late.
@@ -200,9 +210,12 @@ pub fn run(opts: &Options) -> Result<bool> {
             pending.extend(rx.try_iter().flatten());
         }
         if !pending.is_empty() {
-            eprintln!(
-                "(dropped {} bytes typed while the console was away)",
-                pending.len()
+            ui::errln!(
+                "{}",
+                ui::warn(format_args!(
+                    "(dropped {} bytes typed while the console was away)",
+                    pending.len()
+                ))
             );
             pending.clear();
         }
@@ -266,7 +279,10 @@ pub fn run(opts: &Options) -> Result<bool> {
                 Err(_) => break,
             }
         }
-        eprintln!("console gone (the board reset?); waiting for it to come back");
+        ui::errln!(
+            "{}",
+            ui::warn("console gone (the board reset?); waiting for it to come back")
+        );
     };
     sink.finish()?;
 
@@ -274,12 +290,15 @@ pub fn run(opts: &Options) -> Result<bool> {
         Stopped::Idle => "went silent",
         Stopped::Timeout => "hit the time limit",
     };
-    eprintln!("{reason}: {bytes} B / {lines} lines");
+    ui::errln!("{reason}: {bytes} B / {lines} lines");
     if lines == 0 {
-        eprintln!(
-            "  no line at all. Suspect one of: firmware without the USB console\n  \
+        ui::errln!(
+            "{}",
+            ui::warn(
+                "  no line at all. Suspect one of: firmware without the USB console\n  \
              (ports/rp2350 and the ESP ports have it; ports/rp2040 does not),\n  \
              or a board that is not running"
+            )
         );
         return Ok(false);
     }

@@ -18,3 +18,4 @@ pub mod pack;
 pub mod png;
 pub mod run;
 pub mod trace;
+pub mod ui;

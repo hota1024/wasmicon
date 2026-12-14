@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use wasmicon_cli::{
     assets, check, console, deploy, doctor, manifest, monitor, new as new_cmd, pack,
-    run as run_cmd, trace,
+    run as run_cmd, trace, ui,
 };
 use wasmicon_port::profile::Profile;
 
@@ -161,6 +161,9 @@ Options for run:
 Common:
     -h, --help               this help
     -V, --version            print the version
+    --color <when>           style the output: auto (default; only on a terminal), always
+                             or never. NO_COLOR and CLICOLOR_FORCE are honored with auto.
+                             Traces and other data are never styled
 
 `wasmicon.toml` is read when present (searched upward from the current directory).
 `[requirements] pin-roles` is cross-checked against `[board.<name>.roles]`, and
@@ -178,7 +181,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("wasmicon: {e:#}");
+            ui::errln!("{} {e:#}", ui::bad("wasmicon:"));
             ExitCode::FAILURE
         }
     }
@@ -186,19 +189,21 @@ fn main() -> ExitCode {
 
 /// `Ok(true)` when the command passes. A usage error is `Err`.
 fn dispatch() -> Result<bool> {
-    let mut args = std::env::args().skip(1);
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    ui::init(ui::take_color(&mut args)?);
+    let mut args = args.into_iter();
     let Some(cmd) = args.next() else {
-        print!("{USAGE}");
+        ui::out!("{USAGE}");
         return Ok(true);
     };
 
     match cmd.as_str() {
         "-h" | "--help" => {
-            print!("{USAGE}");
+            ui::out!("{USAGE}");
             Ok(true)
         }
         "-V" | "--version" => {
-            println!("wasmicon {}", env!("CARGO_PKG_VERSION"));
+            ui::outln!("wasmicon {}", env!("CARGO_PKG_VERSION"));
             Ok(true)
         }
         "new" => new_cmd::run(&parse_new(args)?),
@@ -945,7 +950,11 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 .collect();
             let got = wasmicon_cli::fw::store::install(&version, |b| ids.contains(&b.entry.id))?;
             for b in got {
-                println!("installed {}  ({} B)", b.entry.id, b.entry.size);
+                ui::outln!(
+                    "installed {}  {}",
+                    ui::em(&b.entry.id),
+                    ui::dim(format_args!("({} B)", b.entry.size))
+                );
             }
             // With `all`, the one `fw install` would take alone.
             let first = if variants.len() == 1 {
@@ -953,9 +962,12 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             } else {
                 default
             };
-            println!(
-                "  flash with: wasmicon fw flash {}",
-                wasmicon_cli::fw::build_id(&version, p, first)
+            ui::outln!(
+                "  flash with: {}",
+                ui::cmd(format_args!(
+                    "wasmicon fw flash {}",
+                    wasmicon_cli::fw::build_id(&version, p, first)
+                ))
             );
             if !first.trace {
                 // The default variant runs faster and sends no trace
@@ -965,13 +977,13 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                     jit: first.jit,
                 };
                 if variants.contains(&traced) {
-                    println!(
+                    ui::outln!(
                         "  {} sends no trace; for deploy --monitor and trace diff flash\n  {}",
                         first.name(),
                         wasmicon_cli::fw::build_id(&version, p, traced)
                     );
                 } else {
-                    println!(
+                    ui::outln!(
                         "  {} sends no trace; for deploy --monitor and trace diff install\n  \
                          --variant {} as well",
                         first.name(),
@@ -1058,8 +1070,12 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 replace,
             })? {
                 local::Outcome::Stored { id, file, size } => {
-                    println!("built {id}  ({size} B)");
-                    println!(
+                    ui::outln!(
+                        "built {}  {}",
+                        ui::em(&id),
+                        ui::dim(format_args!("({size} B)"))
+                    );
+                    ui::outln!(
                         "  display drivers: {}",
                         if backends.is_empty() {
                             "none".to_string()
@@ -1067,17 +1083,26 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                             backends.join(", ")
                         }
                     );
-                    println!("  stored as {}", file.display());
-                    println!("  flash with: wasmicon fw flash {id}");
+                    ui::outln!("  stored as {}", file.display());
+                    ui::outln!(
+                        "  flash with: {}",
+                        ui::cmd(format_args!("wasmicon fw flash {id}"))
+                    );
                 }
                 local::Outcome::Dirty { id, elf } => {
-                    println!("built {id} from a tree with uncommitted changes");
-                    println!(
-                        "  it gets no build ID of its own and is not stored \
-                         (docs/firmware-manager.md §8)"
+                    ui::outln!("built {} from a tree with uncommitted changes", ui::em(&id));
+                    ui::outln!(
+                        "{}",
+                        ui::warn(
+                            "  it gets no build ID of its own and is not stored \
+                             (docs/firmware-manager.md §8)"
+                        )
                     );
-                    println!("  ELF: {}", elf.display());
-                    println!("  commit the changes to build one `fw flash` takes");
+                    ui::outln!("  ELF: {}", elf.display());
+                    ui::outln!(
+                        "{}",
+                        ui::warn("  commit the changes to build one `fw flash` takes")
+                    );
                 }
             }
             Ok(true)
@@ -1113,7 +1138,7 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             let (version, ..) = wasmicon_cli::fw::parse_id(&id)?;
             let installed =
                 wasmicon_cli::fw::store::manifest(&version)?.is_some_and(|m| m.find(&id).is_some());
-            println!(
+            ui::outln!(
                 "{id}{}",
                 if installed {
                     ""
@@ -1129,7 +1154,10 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
             }
             let builds = wasmicon_cli::fw::store::list()?;
             if builds.is_empty() {
-                println!("no firmware installed (wasmicon fw install <version> --board <name>)");
+                ui::outln!(
+                    "no firmware installed ({})",
+                    ui::cmd("wasmicon fw install <version> --board <name>")
+                );
             }
             // A local build's ID is longer than a release's.
             let width = builds
@@ -1138,7 +1166,7 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 .max()
                 .unwrap_or(0);
             for (version, b, path) in builds {
-                println!(
+                ui::outln!(
                     "{:<width$} {:<7} sha256 {}  {}",
                     b.entry.id,
                     if version.contains('+') {
@@ -1223,7 +1251,7 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
                 bail!("unexpected argument `{extra}`");
             }
             let m = wasmicon_cli::fw::manifest::write(&dir, &version)?;
-            println!(
+            ui::outln!(
                 "{}  {} builds of {}",
                 dir.join("manifest.toml").display(),
                 m.builds.len(),
@@ -1238,7 +1266,7 @@ fn fw_cmd(mut args: impl Iterator<Item = String>) -> Result<bool> {
 }
 
 fn help() -> ! {
-    print!("{USAGE}");
+    ui::out!("{USAGE}");
     std::process::exit(0)
 }
 

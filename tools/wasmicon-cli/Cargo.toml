@@ -43,3 +43,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serialport = { version = "4.10.1", default-features = false, features = ["usbportinfo-interface"] }
 # Checks firmware files against their manifest (docs/firmware-manager.md §9).
 sha2 = "0.10"
+# Styles for status lines (src/ui.rs): anstream drops them when the stream is
+# not a terminal and honors NO_COLOR / CLICOLOR_FORCE, so a pipe or a log file
+# gets the same bytes as before the styles. The same family as clap's output.
+anstream = "1.0.1"
+anstyle = "1.0.15"

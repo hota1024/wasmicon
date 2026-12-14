@@ -35,6 +35,7 @@ use std::path::PathBuf;
 
 use crate::manifest::Manifest;
 use crate::pack;
+use crate::ui;
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
@@ -328,7 +329,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         opts.manifest.as_ref(),
         &asset_checks(opts.manifest.as_ref()),
         crate::fw::store::manifest,
-        &mut |text| print!("{text}"),
+        &mut |text| ui::out!("{text}"),
     )
 }
 
@@ -828,7 +829,7 @@ fn module_report(
     declared: Option<&[String]>,
     assets: &[AssetCheck],
 ) -> usize {
-    let _ = writeln!(out, "{name}  {} B", thousands(wasm.len()));
+    let _ = writeln!(out, "{}  {} B", ui::em(name), thousands(wasm.len()));
     out.push('\n');
 
     row(
@@ -876,7 +877,11 @@ fn module_report(
                 }
                 ImportState::Ok | ImportState::AsAbort => continue,
             };
-            let _ = writeln!(out, "         - {}/{}  {what}", i.module, i.name);
+            let _ = writeln!(
+                out,
+                "         - {}  {what}",
+                ui::bad(format_args!("{}/{}", i.module, i.name))
+            );
         }
     }
 
@@ -950,7 +955,7 @@ fn module_report(
             let _ = writeln!(
                 out,
                 "         - {}  not found at {}",
-                a.name,
+                ui::bad(&a.name),
                 a.path.display()
             );
         }
@@ -961,7 +966,11 @@ fn module_report(
     // ones are board-specific.
     let common = f.failures() + missing.len();
     if common > 0 {
-        let _ = writeln!(out, "-> fails on every board ({common} failures)");
+        let _ = writeln!(
+            out,
+            "{}",
+            ui::bad(format_args!("-> fails on every board ({common} failures)"))
+        );
     }
     missing.len()
 }
@@ -978,7 +987,7 @@ fn verdict_report(
     declared: Option<&[String]>,
     assets: &[AssetCheck],
 ) -> usize {
-    let _ = writeln!(out, "[{}]", v.board);
+    let _ = writeln!(out, "{}", ui::step(format_args!("[{}]", v.board)));
 
     match (&v.validate, f.mem_pages) {
         // A module without a memory definition is not "0 pages fit" (the
@@ -1130,12 +1139,25 @@ fn verdict_report(
     }
 
     let _ = match (v.fails() + fit_fails, common) {
-        (0, 0) => writeln!(out, "-> pass"),
-        (0, n) => writeln!(out, "-> fail ({n} common to every board; reported above)"),
-        (m, 0) => writeln!(out, "-> fail ({m} on this board)"),
+        (0, 0) => writeln!(out, "{}", ui::good("-> pass")),
+        (0, n) => writeln!(
+            out,
+            "{}",
+            ui::bad(format_args!(
+                "-> fail ({n} common to every board; reported above)"
+            ))
+        ),
+        (m, 0) => writeln!(
+            out,
+            "{}",
+            ui::bad(format_args!("-> fail ({m} on this board)"))
+        ),
         (m, n) => writeln!(
             out,
-            "-> fail ({m} on this board + {n} common to every board)"
+            "{}",
+            ui::bad(format_args!(
+                "-> fail ({m} on this board + {n} common to every board)"
+            ))
         ),
     };
     fit_fails
@@ -1144,12 +1166,24 @@ fn verdict_report(
 /// Aligns the columns. `{:<n}` counts characters, not terminal columns;
 /// `display_width` keeps the alignment correct if a wide character ever
 /// appears in a cell.
+///
+/// The note is the last column, so it is the only one styled here: an `ok`
+/// and a `<- fails ...` marker, the two a reader scans the report for.
+/// Styling a padded cell would let the escapes count as columns.
 fn row(out: &mut String, label: &str, value: &str, note: &str) {
     if note.is_empty() {
         let _ = writeln!(out, "{}{value}", pad(label, 9));
-    } else {
-        let _ = writeln!(out, "{}{}{note}", pad(label, 9), pad(value, 44));
+        return;
     }
+    let _ = write!(out, "{}{}", pad(label, 9), pad(value, 44));
+    let _ = if note == "ok" {
+        writeln!(out, "{}", ui::good(note))
+    } else if let Some(at) = note.find("<- fails") {
+        let (before, marker) = note.split_at(at);
+        writeln!(out, "{before}{}", ui::bad(marker))
+    } else {
+        writeln!(out, "{note}")
+    };
 }
 
 /// Pads with spaces to width `w`, always leaving at least one space (a value

@@ -16,6 +16,7 @@ pub mod local;
 pub mod manifest;
 pub mod store;
 
+use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -512,7 +513,12 @@ pub fn run_build(
     } else {
         source.join("ports").join(port_of(p).0)
     };
-    eprintln!("-> {id}: {cmd} {}", args.join(" "));
+    ui::errln!(
+        "{} {}: {cmd} {}",
+        ui::step("->"),
+        ui::em(id),
+        args.join(" ")
+    );
     // `cargo run` hands its toolchain down in RUSTUP_TOOLCHAIN, which
     // would override the port's own rust-toolchain.toml (as
     // verify/differential/tests/agree.rs notes for the guests).
@@ -692,12 +698,20 @@ pub fn flash(opts: &Flash) -> Result<bool> {
             ("picotool", args)
         }
     };
-    println!("-> flashing {} ({name})", opts.id);
+    ui::outln!(
+        "{} flashing {} {}",
+        ui::step("->"),
+        ui::em(&opts.id),
+        ui::dim(format_args!("({name})"))
+    );
     if matches!(slot.flasher, Flasher::Picotool) {
         // docs/TODO.md §8, stage (2).
-        println!(
-            "  note: whether `picotool load` of a firmware keeps the app, config and assets\n  \
-             slots of a Pico has not been checked on a board yet"
+        ui::outln!(
+            "{}",
+            ui::warn(
+                "  note: whether `picotool load` of a firmware keeps the app, config and assets\n  \
+                 slots of a Pico has not been checked on a board yet"
+            )
         );
     }
     let ok = Command::new(cmd)
@@ -706,7 +720,7 @@ pub fn flash(opts: &Flash) -> Result<bool> {
         .with_context(|| format!("cannot start {cmd} (run `wasmicon doctor`)"))?
         .success();
     if ok {
-        println!("-> {} runs {}", p.name, opts.id);
+        ui::outln!("{} {} runs {}", ui::good("->"), p.name, opts.id);
     }
     Ok(ok)
 }

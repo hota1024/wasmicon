@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
 use crate::manifest::Manifest;
+use crate::ui;
 use crate::{deploy, pack};
 use wasmicon_port::profile::{Profile, Slot};
 
@@ -108,17 +109,23 @@ pub fn pack(opts: &PackOptions) -> Result<bool> {
         .clone()
         .unwrap_or_else(|| opts.manifest.dir.join("assets.bin"));
     std::fs::write(&out, &image).with_context(|| format!("cannot write `{}`", out.display()))?;
-    println!(
-        "{}  {} B ({} assets: {})",
-        out.display(),
+    ui::outln!(
+        "{}  {} B {}",
+        ui::em(out.display()),
         image.len(),
-        entries.len(),
-        describe(&entries)
+        ui::dim(format_args!(
+            "({} assets: {})",
+            entries.len(),
+            describe(&entries)
+        ))
     );
 
     if let Some(sl) = slot {
         pack::flash_hint(sl, &out);
-        println!("  `wasmicon assets write` does this in one command");
+        ui::outln!(
+            "{}",
+            ui::dim("  `wasmicon assets write` does this in one command")
+        );
     }
     Ok(true)
 }
@@ -141,14 +148,17 @@ pub fn write(opts: &WriteOptions) -> Result<bool> {
 
     let out = opts.manifest.dir.join("assets.bin");
     std::fs::write(&out, &image).with_context(|| format!("cannot write `{}`", out.display()))?;
-    println!(
-        "{} -> {} assets slot (+{:#x})  {} B ({} assets: {})",
-        out.display(),
-        p.name,
+    ui::outln!(
+        "{} -> {} assets slot (+{:#x})  {} B {}",
+        ui::em(out.display()),
+        ui::em(p.name),
         sl.offset,
         image.len(),
-        entries.len(),
-        describe(&entries)
+        ui::dim(format_args!(
+            "({} assets: {})",
+            entries.len(),
+            describe(&entries)
+        ))
     );
     if !deploy::write_at(
         sl.flasher,
@@ -163,6 +173,9 @@ pub fn write(opts: &WriteOptions) -> Result<bool> {
     }
     // The app slot is not touched, so the board comes back in whatever app
     // it held: espflash resets it, and `picotool load -f -x` runs it.
-    println!("-> written; the board runs its app with the new assets");
+    ui::outln!(
+        "{} written; the board runs its app with the new assets",
+        ui::good("->")
+    );
     Ok(true)
 }

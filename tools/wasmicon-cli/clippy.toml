@@ -1,0 +1,9 @@
+# Status lines go through anstream, which drops the styles when the stream is
+# not a terminal; data goes through `ui::data` (src/ui.rs). A plain `println!`
+# would write escapes into a pipe, so the std macros are refused here.
+disallowed-macros = [
+    { path = "std::print", reason = "use anstream::print! for status or ui::data for data (src/ui.rs)" },
+    { path = "std::println", reason = "use anstream::println! for status or ui::data for data (src/ui.rs)" },
+    { path = "std::eprint", reason = "use anstream::eprint! (src/ui.rs)" },
+    { path = "std::eprintln", reason = "use anstream::eprintln! (src/ui.rs)" },
+]

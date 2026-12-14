@@ -8,6 +8,7 @@
 //! hardware verdict comes from `wasmicon check --board <board>`
 //! (docs/app-workflow.md §4.3).
 
+use crate::ui;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use wasmicon_host::Usage;
@@ -130,37 +131,50 @@ pub fn run(opts: &Options) -> Result<bool> {
     // there).
     let (out, result) = wasmicon_host::run_wasm_capture(&wasm, host_opts);
     if opts.trace {
-        print!("{}", out.trace);
+        ui::data(format_args!("{}", out.trace));
     }
     if let (Some(path), Some(frame)) = (&opts.display_out, &out.frame) {
         std::fs::write(path, crate::png::encode(frame))
             .with_context(|| format!("cannot write `{}`", path.display()))?;
-        eprintln!(
+        ui::errln!(
             "display: {}x{} -> {}",
             frame.width,
             frame.height,
-            path.display()
+            ui::em(path.display())
         );
     }
     // stderr, so stdout stays the trace that `trace diff` compares.
     if let Some(u) = &out.usage {
         for line in usage_report(u, profile::PROFILES) {
-            eprintln!("{line}");
+            ui::errln!("{line}");
         }
         if let Err(wasmicon_core::Error::Exhausted("call stack exhausted")) = &result {
             // The run stopped at the host's own limit, so the depth it would
             // have needed is not known.
-            eprintln!("  max_call_depth is the host's limit: the run needed more");
+            ui::errln!(
+                "{}",
+                ui::warn("  max_call_depth is the host's limit: the run needed more")
+            );
         }
     }
     match result {
         Ok(()) => Ok(true),
         Err(e) => {
             // docs/decisions.md A-04: after a trap, log the reason and halt.
-            eprintln!("wasmicon: {} [{}]", e.reason(), e.kind().name());
+            ui::errln!(
+                "{} {} [{}]",
+                ui::bad("wasmicon:"),
+                e.reason(),
+                e.kind().name()
+            );
             if opts.trace {
                 let n = out.trace.lines().count();
-                eprintln!("  the {n} trace lines up to this point went to stdout");
+                ui::errln!(
+                    "{}",
+                    ui::dim(format_args!(
+                        "  the {n} trace lines up to this point went to stdout"
+                    ))
+                );
             }
             Ok(false)
         }

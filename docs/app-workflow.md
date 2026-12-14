@@ -808,6 +808,15 @@ allowed (precedent: anyhow / wit-parser in `wasmicon-gen`). **"Zero dependencies
 follows `wasmicon-gen`: hand-written plus a `USAGE` constant. The flashers (picotool /
 espflash / probe-rs) are **invoked, never reimplemented**.
 
+Output is status or data. Status lines (the plan, `-> ...` steps, reports, hints,
+errors) are styled through `anstream`: only on a terminal by default, with
+`--color auto|always|never` on every command and `NO_COLOR` / `CLICOLOR_FORCE` honored.
+Data (a trace on stdout, the bytes relayed from a board, a replay file) is written
+raw and never styled, whatever `--color` says, because other tools and the
+trace-equality checks read it (docs/abi-spec.md §9). With no terminal the bytes are
+the same as with no styles at all. `tools/wasmicon-cli/src/ui.rs` holds the rule;
+`tests/color.rs` and the crate's `clippy.toml` (no `std` print macros) check it.
+
 ### 4.2 Commands
 
 **How far each is implemented is owned by docs/TODO.md §5** (not written here;
