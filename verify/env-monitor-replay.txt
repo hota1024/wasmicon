@@ -1,0 +1,16 @@
+# I2C responses for apps/env-monitor-rs on the host (`run --i2c-replay`).
+# One line = the bytes returned by one I2C read (hex, space-separated), in the
+# order the app reads: per round, the SHT40 (6 bytes: T MSB, T LSB, CRC8,
+# RH MSB, RH LSB, CRC8), then the VEML7700 ALS count (2 bytes, LSB first).
+#
+# The SHT40 lines are the response recorded from a real SHT40 in
+# verify/sht4x-replay.txt (T=25.63C / RH=74.49%). The VEML7700 lines are
+# synthetic: 3000, 3100 and 2950 counts (201.60, 208.32 and 198.24 lx).
+# After the third round every read is nack, and the app ends after three
+# rounds with no sensor answering.
+67 54 c0 a4 d8 40
+b8 0b
+67 54 c0 a4 d8 40
+1c 0c
+67 54 c0 a4 d8 40
+86 0b

@@ -1,0 +1,12 @@
+[package]
+name = "env-monitor-rs"
+description = "SHT40 and VEML7700 on one I2C bus, shown through wasmicon:device/display"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasmicon-hal.workspace = true
