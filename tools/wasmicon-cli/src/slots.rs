@@ -1,0 +1,306 @@
+//! `wasmicon slots`: how much of each board's app slot (flash) and arena
+//! (RAM) an app takes, drawn as bars.
+//!
+//! `check --board` gives the verdict; this shows the room around it, for the
+//! boards side by side, so that "fits, but only just" is visible before the
+//! app grows past it. Nothing here touches a board: the capacities are the
+//! board profiles' (`ports/common/src/profile.rs`), and the arena is measured
+//! by running `check`'s own decode / validate / `Exec` / instantiate sequence
+//! in a buffer of the board's size (`check::arena_use`).
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use wasmicon_port::profile::{self, Profile, SlotRead};
+use wasmicon_port::slot;
+
+use crate::check::{self, ArenaUse};
+use crate::ui;
+
+pub struct Options {
+    pub path: PathBuf,
+    /// The boards to show; every board with an app slot when empty.
+    pub boards: Vec<&'static Profile>,
+    /// Whether the firmware compiles the app with the JIT tier (`[runtime]
+    /// jit`), whose code shares the arena.
+    pub jit: bool,
+    /// `wasmicon.toml`, for its `[firmware]` pin: the pinned build's arena
+    /// and limits are measured, as `check` judges with them.
+    pub manifest: Option<crate::manifest::Manifest>,
+}
+
+/// Width of a bar in characters.
+const BAR: usize = 24;
+
+/// Use above which a bar turns yellow, and red at `FULL`. Only a hint for the
+/// eye: `check` decides what fits.
+const TIGHT: f64 = 0.75;
+const FULL: f64 = 0.9;
+
+/// `true` when the app fits every board shown.
+///
+/// # Errors
+/// When the file cannot be read, or a `[firmware]` pin cannot be judged.
+pub fn run(opts: &Options) -> Result<bool> {
+    let wasm = std::fs::read(&opts.path)
+        .with_context(|| format!("cannot read `{}`", opts.path.display()))?;
+    let boards: Vec<&Profile> = if opts.boards.is_empty() {
+        profile::PROFILES
+            .iter()
+            .copied()
+            .filter(|p| p.slot.is_some())
+            .collect()
+    } else {
+        opts.boards.clone()
+    };
+
+    let name = opts.path.file_name().unwrap_or(opts.path.as_os_str());
+    ui::outln!(
+        "{}  {}",
+        ui::em(name.to_string_lossy()),
+        ui::dim(format_args!(
+            "wasm {} B, slot image {} B{}",
+            check::thousands(wasm.len()),
+            check::thousands(slot::image_len(wasm.len())),
+            if opts.jit { ", JIT tier" } else { "" }
+        ))
+    );
+
+    let mut fits = true;
+    for board in boards {
+        // The same profile `check` judges with (docs/firmware-manager.md §7).
+        let (p, _, note) = crate::fw::judged_profile_from(
+            opts.manifest.as_ref(),
+            board,
+            crate::fw::store::manifest,
+        )?;
+        ui::outln!();
+        ui::outln!("{}", ui::step(board.name));
+        if let Some(n) = note {
+            ui::outln!("{}", ui::dim(n));
+        }
+        fits &= slot_line(&wasm, p);
+        fits &= arena_lines(&wasm, p, opts.jit);
+    }
+    ui::outln!();
+    ui::outln!(
+        "{}",
+        ui::dim(format_args!(
+            "  the verdict is `wasmicon check {} --board <board>`",
+            opts.path.display()
+        ))
+    );
+    Ok(fits)
+}
+
+/// The app slot line. `false` when the image does not fit.
+fn slot_line(wasm: &[u8], p: &Profile) -> bool {
+    let Some(sl) = p.slot else {
+        ui::outln!(
+            "  {:<9} {}",
+            "app slot",
+            ui::dim("none (the host reads the file)")
+        );
+        return true;
+    };
+    let image = slot::image_len(wasm.len());
+    let cap = sl.len as usize;
+    ui::outln!(
+        "  {:<9} {}  {}",
+        "app slot",
+        bar(image, cap),
+        amount(image, cap)
+    );
+    if image > cap {
+        ui::outln!(
+            "  {:<9} {}",
+            "",
+            ui::bad(format_args!(
+                "<- does not fit: {} B over",
+                check::thousands(image - cap)
+            ))
+        );
+        return false;
+    }
+    true
+}
+
+/// The arena line and its breakdown. `false` when the app does not start.
+fn arena_lines(wasm: &[u8], p: &Profile, jit: bool) -> bool {
+    match check::arena_use(wasm, p, jit) {
+        Ok(u) => {
+            ui::outln!(
+                "  {:<9} {}  {}",
+                "arena",
+                bar(u.used(), u.capacity),
+                amount(u.used(), u.capacity)
+            );
+            ui::outln!("  {:<9} {}", "", ui::dim(breakdown(&u, p)));
+            true
+        }
+        Err((stage, why)) => {
+            ui::outln!(
+                "  {:<9} {}",
+                "arena",
+                ui::bad(format_args!("<- does not start: {} ({why})", stage.label()))
+            );
+            false
+        }
+    }
+}
+
+/// What the arena holds, so a full bar says where to cut.
+fn breakdown(u: &ArenaUse, p: &Profile) -> String {
+    let pages = u.memory / wasmicon_core::instance::PAGE_SIZE;
+    let mut parts = Vec::new();
+    match p.slot.map(|sl| sl.read) {
+        Some(SlotRead::Copy) => parts.push(format!("app copy {}", size(u.app_copy))),
+        Some(SlotRead::Xip) => parts.push("app read from flash".to_string()),
+        None => {}
+    }
+    parts.push(format!("runtime {}", size(u.runtime)));
+    if let Some(code) = u.compiled {
+        parts.push(format!("of which JIT code {}", size(code)));
+    }
+    parts.push(format!(
+        "memory {pages} page{} ({})",
+        if pages == 1 { "" } else { "s" },
+        size(u.memory)
+    ));
+    let page = wasmicon_core::instance::PAGE_SIZE;
+    parts.push(format!(
+        "memory.grow can add {} page{} ({})",
+        u.grow_pages,
+        if u.grow_pages == 1 { "" } else { "s" },
+        size(u.grow_pages as usize * page)
+    ));
+    parts.join(", ")
+}
+
+/// `used of cap  pct`, right-aligned so the percentages line up.
+fn amount(used: usize, cap: usize) -> String {
+    format!(
+        "{:>10} of {:<8} {:>6}",
+        size(used),
+        size(cap),
+        format!("{:.1}%", ratio(used, cap) * 100.0)
+    )
+}
+
+fn ratio(used: usize, cap: usize) -> f64 {
+    if cap == 0 {
+        return 1.0;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "sizes are far below 2^52")]
+    let r = used as f64 / cap as f64;
+    r
+}
+
+/// A bar of `BAR` characters in eighths: the part in use colored by how full
+/// it is, the rest dimmed. Never padded (see `ui::Painted`).
+fn bar(used: usize, cap: usize) -> String {
+    let r = ratio(used, cap);
+    let text = bar_text(r);
+    let split = text.find('░').unwrap_or(text.len());
+    let (filled, empty) = text.split_at(split);
+    let filled = if r >= FULL {
+        ui::bad(filled)
+    } else if r >= TIGHT {
+        ui::warn(filled)
+    } else {
+        ui::good(filled)
+    };
+    format!("{filled}{}", ui::dim(empty))
+}
+
+fn bar_text(r: f64) -> String {
+    const EIGHTHS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "r is clamped to 0..=1, so the product is 0..=BAR * 8"
+    )]
+    let eighths = (r.clamp(0.0, 1.0) * (BAR * 8) as f64).round() as usize;
+    // Anything in use shows at least a sliver: an empty bar would read as
+    // "nothing there".
+    let eighths = if eighths == 0 && r > 0.0 { 1 } else { eighths };
+    let (full, part) = (eighths / 8, eighths % 8);
+    let mut s = "█".repeat(full);
+    if part > 0 {
+        s.push(EIGHTHS[part]);
+    }
+    let shown = full + usize::from(part > 0);
+    s.push_str(&"░".repeat(BAR - shown));
+    s
+}
+
+/// A size as people say it: bytes below 10 KiB, else KiB or MiB.
+fn size(n: usize) -> String {
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * 1024;
+    #[allow(clippy::cast_precision_loss, reason = "sizes are far below 2^52")]
+    let unit = |d: usize, u: &str| {
+        let v = n as f64 / d as f64;
+        // `74.0 KiB` reads as a measurement more exact than it is.
+        let text = format!("{v:.1}");
+        format!("{} {u}", text.strip_suffix(".0").unwrap_or(&text))
+    };
+    if n >= MIB {
+        unit(MIB, "MiB")
+    } else if n >= 10 * KIB {
+        unit(KIB, "KiB")
+    } else {
+        format!("{} B", check::thousands(n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bars_have_a_fixed_width_and_show_any_use() {
+        for r in [0.0, 0.0001, 0.3, 0.5, 0.999, 1.0, 1.7] {
+            assert_eq!(bar_text(r).chars().count(), BAR, "{r}");
+        }
+        assert_eq!(bar_text(0.0), "░".repeat(BAR));
+        assert!(bar_text(0.0001).starts_with('▏'));
+        assert_eq!(bar_text(0.5), "█".repeat(BAR / 2) + &"░".repeat(BAR / 2));
+        assert_eq!(bar_text(1.7), "█".repeat(BAR));
+    }
+
+    #[test]
+    fn sizes_read_like_people_say_them() {
+        assert_eq!(size(1413), "1,413 B");
+        assert_eq!(size(64 * 1024), "64 KiB");
+        assert_eq!(size(130 * 1024 + 512), "130.5 KiB");
+        assert_eq!(size(1 << 20), "1 MiB");
+        assert_eq!(size(8 << 20), "8 MiB");
+    }
+
+    #[test]
+    fn a_copying_board_counts_the_app_in_its_arena() {
+        // The hand-built module of `tests/run.rs`: one page of memory.
+        let wasm: &[u8] = &[
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // header
+            0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type: () -> ()
+            0x03, 0x02, 0x01, 0x00, // one function
+            0x05, 0x03, 0x01, 0x00, 0x01, // memory 1
+            0x07, 0x10, 0x02, 0x03, b'r', b'u', b'n', 0x00, 0x00, // export "run"
+            0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00, // export "memory"
+            0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, // code: empty
+        ];
+        let copy = check::arena_use(wasm, &profile::ESP32S3, false)
+            .map_err(|(_, e)| e)
+            .unwrap();
+        assert_eq!(copy.app_copy, wasm.len());
+        assert_eq!(copy.memory, wasmicon_core::instance::PAGE_SIZE);
+        assert!(copy.runtime > 0 && copy.used() < copy.capacity);
+        let xip = check::arena_use(wasm, &profile::RP2350, false)
+            .map_err(|(_, e)| e)
+            .unwrap();
+        assert_eq!(xip.app_copy, 0);
+        assert!(breakdown(&xip, &profile::RP2350).starts_with("app read from flash"));
+    }
+}

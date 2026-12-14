@@ -4,6 +4,7 @@
 //! call them (the same layout as `wasmicon-gen`).
 
 pub mod assets;
+pub mod boards;
 pub mod check;
 #[cfg(feature = "host")]
 pub mod console;
@@ -17,5 +18,6 @@ pub mod new;
 pub mod pack;
 pub mod png;
 pub mod run;
+pub mod slots;
 pub mod trace;
 pub mod ui;

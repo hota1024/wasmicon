@@ -155,7 +155,7 @@ pub enum Own {
 const OWN_VID: u16 = 0x2E8A;
 
 /// The start of the firmware's product string (`wasmicon rp2350`).
-const OWN_PRODUCT: &str = "wasmicon ";
+pub(crate) const OWN_PRODUCT: &str = "wasmicon ";
 
 /// The ESP chips' USB-Serial-JTAG: Espressif's fixed identity, which the
 /// firmware cannot change. Its CDC pair is the board's console on the ESP

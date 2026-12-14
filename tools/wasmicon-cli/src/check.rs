@@ -615,6 +615,53 @@ pub fn instantiate_tier(
     p: &Profile,
     jit: bool,
 ) -> std::result::Result<Option<usize>, (Stage, String)> {
+    arena_use(wasm, p, jit).map(|u| u.compiled)
+}
+
+/// How much of a board's arena an app takes when it starts, measured by
+/// `instantiate_tier`'s own sequence (`wasmicon slots` draws it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArenaUse {
+    /// The board's arena (`Profile::arena`).
+    pub capacity: usize,
+    /// The copy of the app on a board that reads its slot into RAM
+    /// (`SlotRead::Copy`), else 0.
+    pub app_copy: usize,
+    /// Everything else taken before linear memory: the decoded module, the
+    /// validate tables, `Exec`'s stacks, the JIT code.
+    pub runtime: usize,
+    /// Linear memory's initial pages, in bytes.
+    pub memory: usize,
+    /// How many pages `memory.grow` can still add: tried on the instantiated
+    /// memory itself, so the rest of the arena, the board's
+    /// `max_memory_pages` and the module's own maximum all count. 0 without
+    /// a memory.
+    pub grow_pages: u32,
+    /// The JIT code's size when `jit` was set (part of `runtime`).
+    pub compiled: Option<usize>,
+}
+
+impl ArenaUse {
+    /// Bytes in use once the app has started.
+    #[must_use]
+    pub fn used(&self) -> usize {
+        self.app_copy + self.runtime + self.memory
+    }
+}
+
+/// `instantiate_tier`, also returning what the arena holds at the start.
+/// Linear memory takes the rest of the arena, so the arena is measured
+/// before `instantiate`; the table and the globals `instantiate` allocates
+/// first (a few bytes per element) are not counted in `runtime`, but they
+/// are in `grow_pages`.
+///
+/// # Errors
+/// As `instantiate_with`.
+pub fn arena_use(
+    wasm: &[u8],
+    p: &Profile,
+    jit: bool,
+) -> std::result::Result<ArenaUse, (Stage, String)> {
     let mut buf = vec![0u8; p.arena];
     let mut scratch_buf = vec![0u8; p.scratch];
     let mut arena = Arena::new(&mut buf);
@@ -626,11 +673,14 @@ pub fn instantiate_tier(
     // is reproduced here. Without this the headroom is overestimated by the
     // app's size, producing exactly the "`check` passes but instantiate fails
     // on hardware" that this function exists to prevent.
-    if p.slot.is_some_and(|sl| sl.read == SlotRead::Copy) {
+    let app_copy = if p.slot.is_some_and(|sl| sl.read == SlotRead::Copy) {
         arena
             .alloc_bytes(wasm.len())
             .map_err(|e| (Stage::Instantiate, reason(e)))?;
-    }
+        wasm.len()
+    } else {
+        0
+    };
 
     let m = decode::decode(wasm, &mut arena).map_err(|e| (Stage::Decode, reason(e)))?;
     let v = validate::validate(&m, &p.config, &mut arena, &mut scratch)
@@ -650,11 +700,35 @@ pub fn instantiate_tier(
     // `unimplemented` row: on the board it is a link error
     // (docs/device-layer.md §6), and one row says so instead of two.
     let mut hal = Hal::new(LinkBoard, false).with_roles(wasmicon_host::hal::host_roles());
+    let runtime = arena.used() - app_copy;
+    let memory = m
+        .mems
+        .first()
+        // Saturating: on wasm32 (Studio) a 65536-page module would overflow.
+        .map_or(0, |l| {
+            (l.min as usize).saturating_mul(wasmicon_core::instance::PAGE_SIZE)
+        });
     // Linear memory is taken from the rest of the arena here. If it does not
     // fit, this fails the same way hardware does (which is the point).
-    let _inst = instantiate(m, v, &p.config, &mut arena, &mut hal)
+    let mut inst = instantiate(m, v, &p.config, &mut arena, &mut hal)
         .map_err(|e| (Stage::Instantiate, reason(e)))?;
-    Ok(compiled)
+    // The runtime's own `memory.grow`, a page at a time, decides how far the
+    // app can grow; nothing here restates its limits.
+    let grow_pages = inst.memory.as_mut().map_or(0, |mem| {
+        let mut n = 0;
+        while mem.grow(1).is_some() {
+            n += 1;
+        }
+        n
+    });
+    Ok(ArenaUse {
+        capacity: p.arena,
+        app_copy,
+        runtime,
+        memory,
+        grow_pages,
+        compiled,
+    })
 }
 
 /// The board `instantiate_tier` links against. `instantiate` resolves the
@@ -1219,7 +1293,7 @@ fn is_wide(c: char) -> bool {
         | 0xFFE0..=0xFFE6)
 }
 
-fn thousands(n: usize) -> String {
+pub(crate) fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {

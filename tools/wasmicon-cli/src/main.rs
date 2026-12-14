@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use wasmicon_cli::{
-    assets, check, console, deploy, doctor, manifest, monitor, new as new_cmd, pack,
-    run as run_cmd, trace, ui,
+    assets, boards, check, console, deploy, doctor, manifest, monitor, new as new_cmd, pack,
+    run as run_cmd, slots, trace, ui,
 };
 use wasmicon_port::profile::Profile;
 
@@ -34,6 +34,8 @@ Commands:
     trace diff <a> <b>       compare the traces in two serial captures
     trace replay <log>       extract the I2C responses (or the touch / UART reads) from a hardware trace
     doctor                   report which tools are installed
+    boards                   list the serial devices connected and what each one is
+    slots <app.wasm>         how much of each board's app slot (flash) and arena (RAM) the app takes
     fw install [<ver>]       download a release's firmware for a board (default: [firmware])
     fw build [<ver>]         build a firmware on this machine, with chosen display drivers
     fw list                  the firmware builds on this machine (releases and local builds)
@@ -55,6 +57,10 @@ Options for check:
                              esp32p4-psram / host
                              default: [defaults] board in wasmicon.toml,
                              otherwise every board
+
+Options for slots:
+    --board <name>           a board to show (repeatable; default: every board with an app slot)
+    --jit / --no-jit         count the JIT code in the arena (default: [runtime] jit)
 
 Options for pack:
     -o <file>                output path (default: <input>.bin)
@@ -229,6 +235,12 @@ fn dispatch() -> Result<bool> {
             AssetsCmd::Write(o) => assets::write(&o),
         },
         "doctor" => doctor::run(),
+        "boards" => match args.next().as_deref() {
+            None => boards::run(),
+            Some("-h" | "--help") => help(),
+            Some(other) => bail!("`boards` takes no argument: `{other}`\n\n{USAGE}"),
+        },
+        "slots" => slots::run(&parse_slots(args)?),
         "fw" => fw_cmd(args),
         other if other.starts_with('-') => {
             bail!("unknown option `{other}`\n\n{USAGE}")
@@ -268,6 +280,44 @@ fn parse_new(args: impl Iterator<Item = String>) -> Result<new_cmd::Options> {
         lang,
         board,
         hal,
+    })
+}
+
+fn parse_slots(args: impl Iterator<Item = String>) -> Result<slots::Options> {
+    let mut path: Option<PathBuf> = None;
+    let mut boards = Vec::new();
+    let mut jit: Option<bool> = None;
+
+    let mut args = args.peekable();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--board" => {
+                let name = args.next().context("--board needs a value")?;
+                boards.push(pack::resolve_board(&name)?);
+            }
+            "--jit" => jit = Some(true),
+            "--no-jit" => jit = Some(false),
+            "-h" | "--help" => help(),
+            other if other.starts_with('-') => bail!("unknown option `{other}`\n\n{USAGE}"),
+            other => {
+                if path.is_some() {
+                    bail!("only one .wasm at a time: `{other}`");
+                }
+                path = Some(PathBuf::from(other));
+            }
+        }
+    }
+
+    let path = path.context("pass the .wasm to measure\n\n".to_string() + USAGE)?;
+    // The tier the firmware runs the app with: `[runtime] jit` unless the
+    // command line says otherwise, as for `run` and `pack`.
+    let manifest = find_manifest()?;
+    let jit = jit.unwrap_or_else(|| manifest.as_ref().is_some_and(|m| m.jit));
+    Ok(slots::Options {
+        path,
+        boards,
+        jit,
+        manifest,
     })
 }
 
