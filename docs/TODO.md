@@ -246,6 +246,19 @@ not marked with a 2026-10 date were measured there and live on only in these not
   MOSI=G18 / MISO=G19 / CS=G48 / DC=G47 / RST=G45; (4) an SHT40 on PORT.A
 - [ ] **(3) SPI: lcd-demo-rs draws on the ILI9341** and the trace matches the host
 - [ ] **(4) I2C: sensor-display-rs / -as read the SHT40 on PORT.A** and the trace matches the host
+- [ ] **`apps/env-monitor-rs` on hardware** (apps/env-monitor-rs/README.md): an SHT40 and a
+  VEML7700 on one I2C bus, shown through the display. The first app to use I2C and the `tab5`
+  display together (the backend's internal I2C is I2C1 on GPIO31/32, the guest's bus I2C0, so
+  they do not share a peripheral).
+  - [x] **Tab5** (2026-12-14, firmware 0.1.0+local.2ddc3e94 notrace, v0.1.0-2-g9381269): both
+    sensors answered over one Grove / STEMMA QT chain (Adafruit 4885 SHT40, 4162 VEML7700)
+    with PORT.A's pins swapped (the question below), and the log showed
+    `T=21.07C RH=66.06% LUX=51.74`. No trace was taken. The lux value was not compared with
+    another meter, so the 0.0672 lx per count the driver derives from the datasheet is
+    unchecked
+  - [ ] ESP32-S3 and Pico 2 W with an ILI9341
+  - [ ] A board trace to replace the synthetic VEML7700 lines of
+    `verify/env-monitor-replay.txt` (`wasmicon trace replay`)
 - [x] **(5) The Tab5's own display** (2026-10-28): `display-demo-rs` through the `tab5` backend,
   the trace identical to the host mock at 720x1280 (§6, stage 4; docs/verification-report.md
   §28, §29). It uses PSRAM (the frame buffer) and enables no interrupt
@@ -375,7 +388,11 @@ not marked with a 2026-10 date were measured there and live on only in these not
 - **Owner questions:**
   - Which of GPIO53/54 is SDA on PORT.A. The Tab5 pin map gives only the colors (yellow = G53,
     white = G54); the port follows the usual M5Stack order (white = SDA), but a second-hand
-    source says the opposite. Settle it on hardware
+    source says the opposite. **Settled on hardware 2026-12-14: SDA = GPIO53, SCL = GPIO54**,
+    the opposite of the firmware's default. `apps/env-monitor-rs` read an SHT40 and a VEML7700
+    on PORT.A only with `[board.esp32p4.i2c.0] sda = 53 / scl = 54`; with the default both
+    answered `nack`. Left to the owner: whether to swap the default in
+    `ports/common/src/profile.rs` (`ESP32P4`), which every Tab5 I2C app would then get
   - The Tab5 wires many pins to its own parts (GPIO8..=15 the ESP32-C6, 31/32 the internal I2C
     that also controls power, 39..=44 the SD card, 22 the backlight, among others). They are
     not reserved, so a wrong wiring table can fight them. Reserve them in a Tab5 profile, or
@@ -916,7 +933,7 @@ This does not push §1 aside. **Stage 0 shortens the SHT40 work in §1.3** (capt
 cross-check move into the CLI). **The Phase 4 / 5 / 6 completion criteria in §1.3 do not
 change.**
 
-### Open questions (owner decisions; the text cites them as §5-1 ... §5-12)
+### Open questions (owner decisions; the text cites them as §5-1 ... §5-13)
 
 - [ ] **§5-1 Settle the behavior after a trap as "stay halted, but accept the next app"?**
       Today it is "log and halt, no restart" (docs/decisions.md A-04), and `main` enters
@@ -1240,6 +1257,31 @@ change.**
       the Pico 2 W (stages 0 and 5 of docs/console-proposal.md §9; docs/verification-report.md
       §81). -> **Yes, every recommendation of docs/console-proposal.md §8** (owner decision,
       2026-12-07; docs/decisions.md A-21)
+- [ ] **§5-13 One `wasmicon.toml` for two circuit boards with the same firmware?** (raised
+      2026-12-14 by the owner; not started). `[board.<name>.*]` is keyed by the firmware
+      profile's `wiring` (`ports/common/src/profile.rs`), not by the board on the desk. So
+      `esp32p4` stands for both the M5Stack Tab5 and a plain ESP32-P4 dev board, and an app
+      cannot carry both setups: `apps/env-monitor-rs` swaps PORT.A's pins in
+      `[board.esp32p4.i2c.0]` for the Tab5 (§1.3.2), which a dev board would get too. The only
+      precedent, `esp32s3-lcd2`, is a profile with a firmware feature of its own, but what
+      differs between the Tab5 and a dev board (the display driver, the bus pins, the roles)
+      already travels in the config slot, so the firmware need not differ. A profile mixes
+      two things: what the firmware and chip fix (GPIO count, reserved pins, slots, limits)
+      and what the setup on the desk chooses (the config slot's contents). Options:
+      - **A (recommended).** Setups named by the app: `[board.tab5] profile = "esp32p4"`,
+        picked with `deploy --board tab5`; a name equal to a profile needs no `profile`, so
+        every existing manifest keeps working. CLI only: the firmware and the config slot
+        format do not change. Revises docs/app-workflow.md §4.7 and the wording of
+        docs/decisions.md A-13
+      - B. A built-in profile per board (`esp32p4-tab5`), as `esp32s3-lcd2`. Grows the CLI's
+        list with every board, and an app author cannot add one
+      - C. One manifest per setup (`--manifest tab5.toml`). Small, but the copies drift
+      Points to settle under A: the key (`[board.<name>]` with `profile =`, or a new
+      `[setup.<name>]`); that `deploy` checks the board's identity line against the profile,
+      not the setup name; whether `[defaults] board` and `check` with no `--board` take setup
+      names; whether `esp32s3-lcd2` moves to a setup (its reserved pins and SPI pins differ
+      in the firmware, so it may stay a profile). Then split `apps/env-monitor-rs` into a
+      Tab5 setup and a plain `esp32p4` one
 
 ### Implementation (stages: docs/app-workflow.md §5)
 
