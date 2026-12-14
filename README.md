@@ -80,6 +80,8 @@ apps/                 Guests (separate workspace). Rust and AS versions of blink
                       life-rs keeps drawing Conway's Life on the ILI9341 (with an FPS readout)
                       display-demo-rs draws a demo screen through wasmicon:device/display (host mock or an ILI9341)
                       env-monitor-rs shows an SHT40 and a VEML7700 on one I2C bus through the display
+                      pentafall-rs and orbit-defense-rs are games on an Adafruit Mini I2C Gamepad
+                      (a pentomino puzzle in a wrapping well, a shooter guarding a base), made for the Tab5
                       touch-demo-rs draws where wasmicon:device/touch is touched (host mock, Tab5, XPT2046)
                       bench-rs measures interpreter and host-call speed (same .wasm on host and hardware)
                       rgb-led-rs drives the on-board RGB LED (esp32c5 GPIO27, esp32s3 GPIO48)

@@ -1,0 +1,12 @@
+[package]
+name = "orbit-defense-rs"
+description = "Top-down shooter defending a base from all four sides, on an Adafruit Mini I2C Gamepad"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasmicon-hal.workspace = true

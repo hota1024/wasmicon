@@ -66,6 +66,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbit-defense-rs"
+version = "0.1.0"
+dependencies = [
+ "wasmicon-hal",
+]
+
+[[package]]
+name = "pentafall-rs"
+version = "0.1.0"
+dependencies = [
+ "wasmicon-hal",
+]
+
+[[package]]
 name = "rgb-led-rs"
 version = "0.1.0"
 dependencies = [

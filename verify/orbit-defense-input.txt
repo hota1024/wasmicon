@@ -1,0 +1,30 @@
+# Pad input for apps/orbit-defense-rs on the host (verify/gamepad-replay.py).
+# Title, Start, then every control: flying at partial and full push, each
+# fire button, two at once, every weapon and a pause. The replay then runs
+# out and the app ends with PAD LOST.
+15 -
+1 START
+5 -
+20 - -300 0
+20 A
+20 B 0 -511
+20 X
+20 Y 400 400
+1 SELECT
+20 A+X
+1 -
+1 SELECT
+30 B+Y -200 0
+3 -
+1 START
+15 -
+1 START
+5 -
+40 X+A 0 300
+1 SELECT
+40 Y+B 511 -511
+40 A
+20 B
+20 X 0 0
+20 Y
+10 -
