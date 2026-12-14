@@ -28,26 +28,6 @@ pub enum Kind {
     Unknown,
 }
 
-impl Kind {
-    /// The text of the kind column.
-    #[must_use]
-    pub fn label(&self) -> String {
-        match self {
-            Self::Wasmicon { board, role } => {
-                let role = match role {
-                    Own::Console => "console",
-                    Own::Control => "control",
-                };
-                format!("wasmicon {board} {role}")
-            }
-            Self::EspUsb => "ESP board's own USB (USB-Serial-JTAG)".to_string(),
-            Self::Adapter { product: Some(p) } => format!("USB-serial adapter: {p}"),
-            Self::Adapter { product: None } => "USB-serial adapter".to_string(),
-            Self::Unknown => String::new(),
-        }
-    }
-}
-
 /// One line of the listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -55,6 +35,10 @@ pub struct Row {
     pub kind: Kind,
     /// The USB VID and PID, when the port has a USB identity.
     pub id: Option<(u16, u16)>,
+    /// The USB serial number: the chip id on the wasmicon firmware and on an
+    /// ESP chip's USB-Serial-JTAG, which tells two boards of a kind apart
+    /// (`--ser`).
+    pub serial: Option<String>,
 }
 
 /// Classifies each port, in the order given (`monitor::ports` sorts them by
@@ -71,6 +55,7 @@ fn row(port: &PortInfo) -> Row {
             path,
             kind: Kind::Unknown,
             id: None,
+            serial: None,
         };
     };
     // The USB-Serial-JTAG first: `own` also calls its console `Console`, but
@@ -99,29 +84,94 @@ fn row(port: &PortInfo) -> Row {
         path,
         kind,
         id: Some((usb.vid, usb.pid)),
+        serial: usb.serial.clone(),
     }
 }
 
-/// The table, one line per row. The columns are padded from the data, and
-/// only the kind is styled (`ui::em` pads its visible text, so the columns
-/// stay aligned with color on). The paths and ids stay plain for scripts.
+/// The groups of the listing, in the order printed: what a reader looks for
+/// first (a board running wasmicon) comes first.
+const GROUPS: [&str; 4] = [
+    "wasmicon firmware",
+    "ESP boards (their own USB; the S3, C5 and P4 look the same)",
+    "USB-serial adapters",
+    "other serial ports",
+];
+
+fn group(kind: &Kind) -> usize {
+    match kind {
+        Kind::Wasmicon { .. } => 0,
+        Kind::EspUsb => 1,
+        Kind::Adapter { .. } => 2,
+        Kind::Unknown => 3,
+    }
+}
+
+/// What a row says after its path: the main fact, then the detail (dimmed).
+fn columns(r: &Row) -> (String, String) {
+    let serial = r
+        .serial
+        .as_deref()
+        .map(|s| format!("serial {s}"))
+        .unwrap_or_default();
+    match &r.kind {
+        Kind::Wasmicon { board, role } => {
+            let role = match role {
+                Own::Console => "console",
+                Own::Control => "control",
+            };
+            (format!("{board} {role}"), serial)
+        }
+        Kind::EspUsb => (String::new(), serial),
+        Kind::Adapter { product } => (
+            product
+                .clone()
+                .unwrap_or_else(|| "(no product name)".into()),
+            r.id.map(|(vid, pid)| format!("{vid:04x}:{pid:04x}"))
+                .unwrap_or_default(),
+        ),
+        Kind::Unknown => (String::new(), String::new()),
+    }
+}
+
+/// The listing: a heading per kind of device, then one line per port. The
+/// paths line up across the groups, and so do the facts within a group.
+/// Only the headings, the facts and the details are styled (`Painted`
+/// values pad their visible text), so the columns stay aligned with color
+/// on.
 #[must_use]
 pub fn lines(rows: &[Row]) -> Vec<String> {
-    let labels: Vec<String> = rows.iter().map(|r| r.kind.label()).collect();
     let path_w = rows.iter().map(|r| r.path.len()).max().unwrap_or(0);
-    let kind_w = labels.iter().map(String::len).max().unwrap_or(0);
-    rows.iter()
-        .zip(&labels)
-        .map(|(r, label)| match r.id {
-            Some((vid, pid)) => format!(
-                "{:<path_w$}  {:<kind_w$}  ({vid:04x}:{pid:04x})",
-                r.path,
-                ui::em(label)
-            ),
-            // No USB identity: the path is all there is to say.
-            None => r.path.clone(),
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (g, heading) in GROUPS.iter().enumerate() {
+        let members: Vec<(&Row, (String, String))> = rows
+            .iter()
+            .filter(|r| group(&r.kind) == g)
+            .map(|r| (r, columns(r)))
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.push(ui::step(heading).to_string());
+        let what_w = members.iter().map(|(_, (w, _))| w.len()).max().unwrap_or(0);
+        for (r, (what, detail)) in members {
+            let line = match (what.is_empty(), detail.is_empty()) {
+                (true, true) => format!("  {}", r.path),
+                (true, false) => format!("  {:<path_w$}  {}", r.path, ui::dim(&detail)),
+                (false, true) => format!("  {:<path_w$}  {}", r.path, ui::em(&what)),
+                (false, false) => format!(
+                    "  {:<path_w$}  {:<what_w$}  {}",
+                    r.path,
+                    ui::em(&what),
+                    ui::dim(&detail)
+                ),
+            };
+            out.push(line);
+        }
+    }
+    out
 }
 
 /// The line printed when no serial device is found.
@@ -149,6 +199,7 @@ pub fn run() -> Result<bool> {
         }
     }
     // Indented like every other hint the CLI prints under its result.
+    ui::outln!();
     for hint in HINTS {
         ui::outln!("{}", ui::dim(format_args!("  {hint}")));
     }
@@ -197,13 +248,17 @@ mod tests {
                 Some("wasmicon rp2350"),
                 Some(3),
             ),
-            usb(
-                "/dev/cu.usbmodem2101",
-                0x303A,
-                0x1001,
-                Some("USB JTAG/serial debug unit"),
-                Some(0),
-            ),
+            {
+                let mut p = usb(
+                    "/dev/cu.usbmodem2101",
+                    0x303A,
+                    0x1001,
+                    Some("USB JTAG/serial debug unit"),
+                    Some(0),
+                );
+                p.usb.as_mut().unwrap().serial = Some("30:ED:A0:E2:9D:0A".into());
+                p
+            },
             usb(
                 "/dev/cu.usbserial-10",
                 0x1A86,
@@ -244,15 +299,22 @@ mod tests {
     }
 
     #[test]
-    fn the_table_is_aligned_and_plain() {
+    fn the_listing_is_grouped_aligned_and_plain() {
         let got = lines(&rows(&sample()));
         let want = [
-            "/dev/cu.usbmodem1101  wasmicon rp2350 console                (2e8a:0009)",
-            "/dev/cu.usbmodem1103  wasmicon rp2350 control                (2e8a:0009)",
-            "/dev/cu.usbmodem2101  ESP board's own USB (USB-Serial-JTAG)  (303a:1001)",
-            "/dev/cu.usbserial-10  USB-serial adapter: USB Single Serial  (1a86:55d3)",
-            "/dev/ttyUSB0          USB-serial adapter                     (10c4:ea60)",
-            "/dev/ttyACM9",
+            "wasmicon firmware",
+            "  /dev/cu.usbmodem1101  rp2350 console",
+            "  /dev/cu.usbmodem1103  rp2350 control",
+            "",
+            "ESP boards (their own USB; the S3, C5 and P4 look the same)",
+            "  /dev/cu.usbmodem2101  serial 30:ED:A0:E2:9D:0A",
+            "",
+            "USB-serial adapters",
+            "  /dev/cu.usbserial-10  USB Single Serial  1a86:55d3",
+            "  /dev/ttyUSB0          (no product name)  10c4:ea60",
+            "",
+            "other serial ports",
+            "  /dev/ttyACM9",
         ];
         assert_eq!(got, want);
     }

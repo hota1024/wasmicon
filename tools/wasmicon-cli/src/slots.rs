@@ -196,8 +196,9 @@ fn ratio(used: usize, cap: usize) -> f64 {
     r
 }
 
-/// A bar of `BAR` characters in eighths: the part in use colored by how full
-/// it is, the rest dimmed. Never padded (see `ui::Painted`).
+/// A bar of `BAR` whole cells: full blocks for the part in use, colored by
+/// how full it is, and shaded ones for the rest, dimmed. The two read apart
+/// without color too. Never padded (see `ui::Painted`).
 fn bar(used: usize, cap: usize) -> String {
     let r = ratio(used, cap);
     let text = bar_text(r);
@@ -213,26 +214,21 @@ fn bar(used: usize, cap: usize) -> String {
     format!("{filled}{}", ui::dim(empty))
 }
 
+/// Whole cells only: a partly filled block (`▏` ... `▉`) leaves the rest of
+/// its cell empty, which terminal fonts draw as a hole in the bar. The
+/// percentage beside the bar gives what a cell cannot.
 fn bar_text(r: f64) -> String {
-    const EIGHTHS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss,
-        reason = "r is clamped to 0..=1, so the product is 0..=BAR * 8"
+        reason = "r is clamped to 0..=1, so the product is 0..=BAR"
     )]
-    let eighths = (r.clamp(0.0, 1.0) * (BAR * 8) as f64).round() as usize;
-    // Anything in use shows at least a sliver: an empty bar would read as
+    let cells = (r.clamp(0.0, 1.0) * BAR as f64).round() as usize;
+    // Anything in use shows at least one cell: an empty bar would read as
     // "nothing there".
-    let eighths = if eighths == 0 && r > 0.0 { 1 } else { eighths };
-    let (full, part) = (eighths / 8, eighths % 8);
-    let mut s = "█".repeat(full);
-    if part > 0 {
-        s.push(EIGHTHS[part]);
-    }
-    let shown = full + usize::from(part > 0);
-    s.push_str(&"░".repeat(BAR - shown));
-    s
+    let cells = if cells == 0 && r > 0.0 { 1 } else { cells };
+    "█".repeat(cells) + &"░".repeat(BAR - cells)
 }
 
 /// A size as people say it: bytes below 10 KiB, else KiB or MiB.
@@ -265,7 +261,7 @@ mod tests {
             assert_eq!(bar_text(r).chars().count(), BAR, "{r}");
         }
         assert_eq!(bar_text(0.0), "░".repeat(BAR));
-        assert!(bar_text(0.0001).starts_with('▏'));
+        assert!(bar_text(0.0001).starts_with("█░"));
         assert_eq!(bar_text(0.5), "█".repeat(BAR / 2) + &"░".repeat(BAR / 2));
         assert_eq!(bar_text(1.7), "█".repeat(BAR));
     }
