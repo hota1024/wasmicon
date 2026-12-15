@@ -1,0 +1,19 @@
+[package]
+name = "crates-rs"
+description = "Crates from crates.io in a guest: libm, heapless and a heap through embedded-alloc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+# cdylib exports the memory as "memory" (docs/abi-spec.md §3.3).
+crate-type = ["cdylib"]
+
+[dependencies]
+wasmicon-hal.workspace = true
+libm = "0.2"
+heapless = "0.8"
+embedded-alloc = "0.6"
+# embedded-alloc locks its heap through critical-section, and wasm32 has no
+# implementation of it: the app provides one (src/lib.rs).
+critical-section = { version = "1", features = ["restore-state-none"] }

@@ -94,6 +94,8 @@ apps/                 Guests (separate workspace). Rust and AS versions of blink
                       hello-rs writes hello, world to the board's own USB console (wasmicon:hal/console):
                       deploy it and read it with wasmicon monitor --console; no adapter, no wiring
                       hello-as and hello-c are its AssemblyScript and C versions (same trace)
+                      crates-rs uses crates from crates.io (libm, heapless, a heap through embedded-alloc)
+                      and writes one line per crate to the console
                       console-echo-rs reads lines from the board's own USB console (wasmicon:hal/console)
                       and writes each back; talk to it with wasmicon monitor --console
 verify/               Verification tools: differential test against wasmtime, trace diff

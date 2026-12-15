@@ -1077,6 +1077,51 @@ fn hello_c_says_hello_on_the_console() {
     assert_says_hello(&wasm, "hello-c");
 }
 
+/// `crates-rs` uses crates from crates.io (libm, heapless, embedded-alloc) and
+/// writes one line per crate to the console, the same through the interpreter
+/// and the JIT.
+#[test]
+fn crates_rs_uses_crates_from_crates_io() {
+    let wasm = build_rust_app("crates-rs");
+    // `core::fmt` comes from the precompiled sysroot, built with
+    // reference-types, so its call_indirects carry a padded table index that
+    // only a reference-types validator accepts (docs/abi-spec.md §6.1). The
+    // runtime reads it as LEB128; running the app below is the real check.
+    let tmp = std::env::temp_dir().join("wasmicon-crates-rs.wasm");
+    std::fs::write(&tmp, &wasm).unwrap();
+    let ok = Command::new("wasm-tools")
+        .args([
+            "validate",
+            "--features=mvp,sign-extension,saturating-float-to-int,bulk-memory,multi-value,mutable-global,reference-types",
+        ])
+        .arg(&tmp)
+        .status()
+        .expect("cannot run wasm-tools");
+    assert!(ok.success(), "crates-rs does not validate");
+    for jit in [false, true] {
+        let opts = wasmicon_host::Options {
+            jit,
+            console_echo: wasmicon_host::hal::ConsoleEcho::Quiet,
+            ..Default::default()
+        };
+        let out = match wasmicon_host::run_wasm_opts(&wasm, opts) {
+            Ok(out) => out,
+            Err(e) => panic!(
+                "crates-rs (jit={jit}) failed: {} [{}]",
+                e.reason(),
+                e.kind().name()
+            ),
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&out.console),
+            "libm: sqrt(2)=1.4142 sin(1)=0.8415\r\n\
+             heapless: sorted=[1, 3, 5, 8]\r\n\
+             alloc: evens=[2, 4, 6, 8, 10] sum=30\r\n",
+            "crates-rs (jit={jit})"
+        );
+    }
+}
+
 /// Runs `wasm` and checks that its only host call wrote `hello, world` and
 /// a line end to the console.
 fn assert_says_hello(wasm: &[u8], name: &str) {
