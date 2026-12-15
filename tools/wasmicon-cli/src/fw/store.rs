@@ -70,6 +70,16 @@ fn fetch(version: &str, name: &str, dest: &Path, size: Option<u64>) -> Result<()
         .stderr(Stdio::piped())
         .spawn()
         .context("cannot start curl (run `wasmicon doctor`)")?;
+    // What curl said is only for the error below. Read while it runs: a
+    // pipe holds only so much, and curl writing more would wait on it
+    // forever while this waits on curl.
+    let said = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut said = String::new();
+            let _ = std::io::Read::read_to_string(&mut e, &mut said);
+            said
+        })
+    });
     let status = loop {
         if let Some(status) = child.try_wait().context("cannot wait for curl")? {
             break status;
@@ -79,11 +89,7 @@ fn fetch(version: &str, name: &str, dest: &Path, size: Option<u64>) -> Result<()
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
-    let mut said = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        // What curl said is only for the error below.
-        let _ = std::io::Read::read_to_string(&mut e, &mut said);
-    }
+    let said = said.and_then(|t| t.join().ok()).unwrap_or_default();
     drop(progress);
     if !status.success() {
         let said = said.trim();

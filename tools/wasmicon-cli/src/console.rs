@@ -69,6 +69,18 @@ const READ_WAIT: Duration = Duration::from_millis(100);
 /// How often the port list is checked while the console is away.
 const POLL: Duration = Duration::from_millis(100);
 
+/// How long a port may stay listed and still fail to open before the error
+/// is given. A reset re-enumerates within a second or two; longer than this
+/// is a port that cannot be opened at all (busy in another program, say).
+const OPEN_GIVE_UP: Duration = Duration::from_secs(5);
+
+/// Whether opening failed for lack of permission, which waiting never fixes.
+fn denied(e: &anyhow::Error) -> bool {
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<std::io::Error>())
+        .any(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 /// Picks the console to read among `candidates`.
 ///
 /// `Ok(None)` means "not there now": the caller waits. With `explicit`, that
@@ -150,6 +162,8 @@ pub fn run(opts: &Options) -> Result<bool> {
     let mut bytes = 0usize;
     let mut lines = 0usize;
     let mut waiting_said = false;
+    // Since when the listed port has failed to open, without a success.
+    let mut open_failing: Option<Instant> = None;
     // On a terminal, the wait is a line that counts the time; cleared before
     // the next line is printed.
     let mut wait: Option<ui::Progress> = None;
@@ -194,9 +208,24 @@ pub fn run(opts: &Options) -> Result<bool> {
         std::thread::sleep(SETTLE);
         // Raw mode without a flush (item 3). The baud rate means nothing to
         // the CDC device.
-        let Ok(session) = monitor::open_for(&port.path, monitor::DEFAULT_BAUD, opts.input) else {
-            // Gone again between the list and the open: wait for it.
-            continue;
+        let session = match monitor::open_for(&port.path, monitor::DEFAULT_BAUD, opts.input) {
+            Ok(s) => {
+                open_failing = None;
+                s
+            }
+            // A port that is listed but refuses this user is not going away:
+            // waiting on it would be silent forever.
+            Err(e) if denied(&e) => return Err(e),
+            Err(e) => {
+                // Gone again between the list and the open (a reset): wait
+                // for it. A port that stays listed and still cannot be
+                // opened is not a reset, so the error is given.
+                let since = *open_failing.get_or_insert_with(Instant::now);
+                if since.elapsed() >= OPEN_GIVE_UP {
+                    return Err(e);
+                }
+                continue;
+            }
         };
         let fd = session.into_file().into_raw_fd();
         // SAFETY: `fd` was just taken out of an open `File` with
@@ -343,6 +372,18 @@ mod tests {
                 serial,
             ),
         ]
+    }
+
+    #[test]
+    fn only_a_refused_open_is_given_up_at_once() {
+        let open = |kind| {
+            Err::<(), _>(std::io::Error::from(kind))
+                .context("cannot open `/dev/x`")
+                .unwrap_err()
+        };
+        assert!(denied(&open(std::io::ErrorKind::PermissionDenied)));
+        // Gone between the list and the open (a reset): waited for.
+        assert!(!denied(&open(std::io::ErrorKind::NotFound)));
     }
 
     #[test]

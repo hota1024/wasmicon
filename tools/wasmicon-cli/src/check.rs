@@ -615,7 +615,9 @@ pub fn instantiate_tier(
     p: &Profile,
     jit: bool,
 ) -> std::result::Result<Option<usize>, (Stage, String)> {
-    arena_use(wasm, p, jit).map(|u| u.compiled)
+    // Without the `memory.grow` probe: `check`, `deploy` and Studio call
+    // this for every board and only want the verdict.
+    measure(wasm, p, jit, false).map(|u| u.compiled)
 }
 
 /// How much of a board's arena an app takes when it starts, measured by
@@ -661,6 +663,17 @@ pub fn arena_use(
     wasm: &[u8],
     p: &Profile,
     jit: bool,
+) -> std::result::Result<ArenaUse, (Stage, String)> {
+    measure(wasm, p, jit, true)
+}
+
+/// `arena_use`; `grow_pages` is only probed with `grow` (else 0), since the
+/// probe grows memory a page at a time to the end of the arena.
+fn measure(
+    wasm: &[u8],
+    p: &Profile,
+    jit: bool,
+    grow: bool,
 ) -> std::result::Result<ArenaUse, (Stage, String)> {
     let mut buf = vec![0u8; p.arena];
     let mut scratch_buf = vec![0u8; p.scratch];
@@ -714,7 +727,7 @@ pub fn arena_use(
         .map_err(|e| (Stage::Instantiate, reason(e)))?;
     // The runtime's own `memory.grow`, a page at a time, decides how far the
     // app can grow; nothing here restates its limits.
-    let grow_pages = inst.memory.as_mut().map_or(0, |mem| {
+    let grow_pages = inst.memory.as_mut().filter(|_| grow).map_or(0, |mem| {
         let mut n = 0;
         while mem.grow(1).is_some() {
             n += 1;

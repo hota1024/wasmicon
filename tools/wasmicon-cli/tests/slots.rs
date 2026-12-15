@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 /// A module that only defines 3 pages of memory: more than rp2040 allows
-/// (2 pages), within rp2350.
-fn three_pages() -> PathBuf {
+/// (2 pages), within rp2350. A file of its own per test (they run in
+/// parallel, and one test writing the file another is reading fails it).
+fn three_pages(name: &str) -> PathBuf {
     let wasm: &[u8] = &[
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // header
         0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type: () -> ()
@@ -15,7 +16,8 @@ fn three_pages() -> PathBuf {
         0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00, // export "memory"
         0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, // code: empty
     ];
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("slots-three-pages.wasm");
+    let path =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("slots-three-pages-{name}.wasm"));
     std::fs::write(&path, wasm).expect("cannot write the app");
     path
 }
@@ -30,7 +32,7 @@ fn wasmicon(args: &[&str]) -> Output {
 
 #[test]
 fn slots_shows_room_per_board_and_fails_where_the_app_does_not_start() {
-    let app = three_pages();
+    let app = three_pages("slots_shows_room_per_board_and_fails_where_the_app_does_not_start");
     let out = wasmicon(&[
         "slots",
         app.to_str().unwrap(),
@@ -57,7 +59,7 @@ fn slots_shows_room_per_board_and_fails_where_the_app_does_not_start() {
 
 #[test]
 fn slots_passes_when_the_app_fits() {
-    let app = three_pages();
+    let app = three_pages("slots_passes_when_the_app_fits");
     let out = wasmicon(&["slots", app.to_str().unwrap(), "--board", "esp32s3"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{text}");
@@ -67,7 +69,7 @@ fn slots_passes_when_the_app_fits() {
 
 #[test]
 fn slots_refuses_an_unknown_board() {
-    let app = three_pages();
+    let app = three_pages("slots_refuses_an_unknown_board");
     let out = wasmicon(&["slots", app.to_str().unwrap(), "--board", "nope"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown board `nope`"));

@@ -152,7 +152,7 @@ pub enum Own {
 
 /// Raspberry Pi's VID, which the firmware uses for now (docs/decisions.md
 /// A-12). The PID is temporary, so the product string decides.
-const OWN_VID: u16 = 0x2E8A;
+pub const OWN_VID: u16 = 0x2E8A;
 
 /// The start of the firmware's product string (`wasmicon rp2350`).
 pub(crate) const OWN_PRODUCT: &str = "wasmicon ";

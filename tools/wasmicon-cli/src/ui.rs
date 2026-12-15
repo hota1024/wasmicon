@@ -35,6 +35,7 @@
 //! `init` turns it on, and only the `wasmicon` binary calls `init`, so every
 //! string the library builds for Studio and for unit tests is plain.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -181,6 +182,19 @@ pub fn waiting(msg: &str) -> Progress {
     Progress::hidden()
 }
 
+/// Work whose amount is not counted (a `git clone`): a spinner and the time
+/// taken. Without a terminal, nothing; the caller has said what it does.
+#[must_use]
+pub fn busy(_msg: &str) -> Progress {
+    #[cfg(feature = "host")]
+    if PROGRESS.load(Ordering::Relaxed) {
+        return Progress {
+            bar: Some(draw(None, _msg, "{{style}}{spinner}{{/}} {msg} {elapsed}")),
+        };
+    }
+    Progress::hidden()
+}
+
 /// A transfer of `total` bytes (a spinner and the count when the total is not
 /// known). Without a terminal, nothing.
 #[must_use]
@@ -203,19 +217,37 @@ pub fn progress(_msg: &str, _total: Option<u64>) -> Progress {
 /// the last one given (`Auto` when there is none). Taken out before the
 /// subcommand parsers see the arguments, so the option is accepted in any
 /// position and no parser has to know it.
-pub fn take_color(args: &mut Vec<String>) -> anyhow::Result<Choice> {
+///
+/// What is not an option is left alone: everything after `--`, and the value
+/// of an option that takes any text, even text starting with `-` (`--ignore
+/// --color` ignores the text `--color`). `swallows` says which options those
+/// are. An argument that is not UTF-8 is never `--color`; it is left for the
+/// parser, which names it.
+pub fn take_color(
+    args: &mut Vec<OsString>,
+    swallows: impl Fn(&str) -> bool,
+) -> anyhow::Result<Choice> {
     let mut choice = Choice::Auto;
     let mut i = 0;
     while i < args.len() {
-        if let Some(v) = args[i].strip_prefix("--color=") {
+        let Some(arg) = args[i].to_str() else {
+            i += 1;
+            continue;
+        };
+        if arg == "--" {
+            break;
+        }
+        if let Some(v) = arg.strip_prefix("--color=") {
             choice = Choice::parse(v)?;
             args.remove(i);
-        } else if args[i] == "--color" {
+        } else if arg == "--color" {
             let Some(v) = args.get(i + 1) else {
                 anyhow::bail!("`--color` needs a value: `auto`, `always` or `never`");
             };
-            choice = Choice::parse(v)?;
+            choice = Choice::parse(&v.to_string_lossy())?;
             args.drain(i..i + 2);
+        } else if swallows(arg) {
+            i += 2;
         } else {
             i += 1;
         }
@@ -382,26 +414,52 @@ pub fn data_err(args: fmt::Arguments<'_>) {
 mod tests {
     use super::*;
 
-    fn args(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
+    fn args(v: &[&str]) -> Vec<OsString> {
+        v.iter().map(OsString::from).collect()
+    }
+
+    fn none(_: &str) -> bool {
+        false
     }
 
     #[test]
     fn color_is_taken_out_in_any_position() {
         let mut a = args(&["check", "--color", "never", "app.wasm", "--color=always"]);
-        assert_eq!(take_color(&mut a).unwrap(), Choice::Always);
+        assert_eq!(take_color(&mut a, none).unwrap(), Choice::Always);
         assert_eq!(a, args(&["check", "app.wasm"]));
 
         let mut a = args(&["run", "app.wasm"]);
-        assert_eq!(take_color(&mut a).unwrap(), Choice::Auto);
+        assert_eq!(take_color(&mut a, none).unwrap(), Choice::Auto);
         assert_eq!(a, args(&["run", "app.wasm"]));
     }
 
     #[test]
+    fn an_option_value_or_an_operand_is_not_taken() {
+        let ignore = |a: &str| a == "--ignore";
+        let mut a = args(&["trace", "diff", "--ignore", "--color", "a", "b"]);
+        assert_eq!(take_color(&mut a, ignore).unwrap(), Choice::Auto);
+        assert_eq!(a.len(), 6);
+
+        let mut a = args(&["check", "--color", "never", "--", "--color", "always"]);
+        assert_eq!(take_color(&mut a, none).unwrap(), Choice::Never);
+        assert_eq!(a, args(&["check", "--", "--color", "always"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_argument_that_is_not_utf8_is_left_for_the_parser() {
+        use std::os::unix::ffi::OsStringExt;
+        let odd = OsString::from_vec(vec![b'a', 0xff, b'.', b'w']);
+        let mut a = vec![OsString::from("check"), odd.clone(), "--color=never".into()];
+        assert_eq!(take_color(&mut a, none).unwrap(), Choice::Never);
+        assert_eq!(a, [OsString::from("check"), odd]);
+    }
+
+    #[test]
     fn bad_color_values_are_refused() {
-        let e = take_color(&mut args(&["--color=red"])).unwrap_err();
+        let e = take_color(&mut args(&["--color=red"]), none).unwrap_err();
         assert!(e.to_string().contains("not `red`"), "{e}");
-        let e = take_color(&mut args(&["check", "--color"])).unwrap_err();
+        let e = take_color(&mut args(&["check", "--color"]), none).unwrap_err();
         assert!(e.to_string().contains("needs a value"), "{e}");
     }
 

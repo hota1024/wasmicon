@@ -579,10 +579,30 @@ fn usage(path: &[&str], msg: impl std::fmt::Display) -> anyhow::Error {
     sub.error(ErrorKind::ArgumentConflict, msg).into()
 }
 
+/// The options, in any command, whose value may start with `-`
+/// (`--ignore -x`): what follows them is their value, never `--color`.
+fn hyphen_value_options(cmd: &clap::Command) -> Vec<String> {
+    let mut found = Vec::new();
+    for arg in cmd.get_arguments() {
+        if arg.is_allow_hyphen_values_set() && arg.get_action().takes_values() {
+            found.extend(arg.get_long().map(|l| format!("--{l}")));
+            found.extend(arg.get_short().map(|c| format!("-{c}")));
+        }
+    }
+    for sub in cmd.get_subcommands() {
+        found.extend(hyphen_value_options(sub));
+    }
+    found
+}
+
 /// `Ok(true)` when the command passes. A usage error is a `clap::Error`.
 fn dispatch() -> Result<bool> {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let choice = ui::take_color(&mut args).map_err(|e| usage(&[], e))?;
+    // `args_os`: a path that is not UTF-8 reaches clap, which accepts it as
+    // a path or names it in a usage error, instead of a panic here.
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let swallows = hyphen_value_options(&command());
+    let choice = ui::take_color(&mut args, |a| swallows.iter().any(|s| s == a))
+        .map_err(|e| usage(&[], e))?;
     ui::init(choice);
     COLOR
         .set(match choice {
@@ -592,8 +612,7 @@ fn dispatch() -> Result<bool> {
         })
         .expect("`dispatch` runs once");
 
-    let matches =
-        command().try_get_matches_from(std::iter::once("wasmicon".to_string()).chain(args))?;
+    let matches = command().try_get_matches_from(std::iter::once("wasmicon".into()).chain(args))?;
     let cli = Cli::from_arg_matches(&matches)?;
     let Some(cmd) = cli.command else {
         // Through `ui`, so a closed pipe ends it quietly as any other output.
@@ -781,8 +800,14 @@ fn slots_options(a: SlotsArgs) -> Result<slots::Options> {
         .collect::<Result<_>>()?;
     // The tier the firmware runs the app with: `[runtime] jit` unless the
     // command line says otherwise, as for `run` and `pack`.
-    let manifest = find_manifest()?;
+    let mut manifest = find_manifest()?;
     let jit = tier(a.jit, a.no_jit).unwrap_or_else(|| manifest.as_ref().is_some_and(|m| m.jit));
+    // A `[firmware]` pin names the `+jit` build by `[runtime] jit`
+    // (`Manifest::pinned_build`); the tier asked for here picks the build
+    // measured, or `--no-jit` would show the arena of a JIT build.
+    if let Some(m) = &mut manifest {
+        m.jit = jit;
+    }
     Ok(slots::Options {
         path: a.path,
         boards,
@@ -1363,6 +1388,15 @@ mod tests {
             .try_get_matches_from(std::iter::once(&"wasmicon").chain(args))
             .unwrap();
         Cli::from_arg_matches(&m).unwrap().command.unwrap()
+    }
+
+    #[test]
+    fn only_options_that_take_any_text_hide_color() {
+        // `--ignore --color` ignores the text `--color` (trace diff); an
+        // option such as `--board` refuses `--color` as its value anyway.
+        let found = hyphen_value_options(&command());
+        assert!(found.iter().any(|o| o == "--ignore"), "{found:?}");
+        assert!(!found.iter().any(|o| o == "--board"), "{found:?}");
     }
 
     #[test]

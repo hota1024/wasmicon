@@ -15,8 +15,10 @@ use crate::ui;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// A port of the wasmicon firmware's own USB device, with the board
-    /// named in its product string (`wasmicon rp2350` -> `rp2350`).
-    Wasmicon { board: String, role: Own },
+    /// named in its product string (`wasmicon rp2350` -> `rp2350`). The
+    /// role is `None` where the OS does not report the interface number,
+    /// which tells the console from the control port.
+    Wasmicon { board: String, role: Option<Own> },
     /// An ESP chip's USB-Serial-JTAG, the board's console on the ESP ports.
     /// Espressif's identity is the same on every chip, so the S3, C5 and P4
     /// cannot be told apart here.
@@ -71,10 +73,12 @@ fn row(port: &PortInfo) -> Row {
             .product
             .as_deref()
             .and_then(|p| p.strip_prefix(crate::monitor::OWN_PRODUCT));
-        match (port.own(), board) {
-            (Some(role), Some(board)) => Kind::Wasmicon {
+        // The product string alone says it is the firmware; only which of
+        // its ports this is needs the interface number.
+        match board {
+            Some(board) if usb.vid == crate::monitor::OWN_VID => Kind::Wasmicon {
                 board: board.to_string(),
-                role,
+                role: port.own(),
             },
             _ => Kind::Adapter {
                 product: usb.product.clone(),
@@ -122,11 +126,12 @@ fn columns(r: &Row) -> (String, String) {
         .unwrap_or_default();
     match &r.kind {
         Kind::Wasmicon { board, role } => {
-            let role = match role {
-                Own::Console => "console",
-                Own::Control => "control",
+            let what = match role {
+                Some(Own::Console) => format!("{board} console"),
+                Some(Own::Control) => format!("{board} control"),
+                None => board.clone(),
             };
-            (format!("{board} {role}"), serial)
+            (what, serial)
         }
         Kind::EspUsb => (String::new(), serial),
         Kind::Adapter { product } => (
@@ -147,7 +152,11 @@ fn columns(r: &Row) -> (String, String) {
 /// on.
 #[must_use]
 pub fn lines(rows: &[Row]) -> Vec<String> {
-    let path_w = rows.iter().map(|r| r.path.len()).max().unwrap_or(0);
+    let path_w = rows
+        .iter()
+        .map(|r| r.path.chars().count())
+        .max()
+        .unwrap_or(0);
     let mut out = Vec::new();
     for (g, &(heading, color)) in GROUPS.iter().enumerate() {
         let members: Vec<(&Row, (String, String))> = rows
@@ -162,7 +171,11 @@ pub fn lines(rows: &[Row]) -> Vec<String> {
             out.push(String::new());
         }
         out.push(ui::styled(color.bold(), heading).to_string());
-        let what_w = members.iter().map(|(_, (w, _))| w.len()).max().unwrap_or(0);
+        let what_w = members
+            .iter()
+            .map(|(_, (w, _))| w.chars().count())
+            .max()
+            .unwrap_or(0);
         for (r, (what, detail)) in members {
             let line = match (what.is_empty(), detail.is_empty()) {
                 (true, true) => format!("  {}", r.path),
@@ -308,11 +321,11 @@ mod tests {
             vec![
                 Kind::Wasmicon {
                     board: "rp2350".into(),
-                    role: Own::Console
+                    role: Some(Own::Console)
                 },
                 Kind::Wasmicon {
                     board: "rp2350".into(),
-                    role: Own::Control
+                    role: Some(Own::Control)
                 },
                 Kind::EspUsb,
                 Kind::Adapter {
@@ -375,6 +388,40 @@ mod tests {
                 product: Some("Debugprobe on Pico (CMSIS-DAP)".into())
             }
         );
+    }
+
+    #[test]
+    fn the_firmware_without_an_interface_number_is_still_wasmicon() {
+        // Some OSes report no interface number: the port is still the
+        // firmware's, only not which of its two.
+        let p = usb(
+            "/dev/ttyACM0",
+            0x2E8A,
+            0x0009,
+            Some("wasmicon rp2350"),
+            None,
+        );
+        let r = rows(&[p]);
+        assert_eq!(
+            r[0].kind,
+            Kind::Wasmicon {
+                board: "rp2350".into(),
+                role: None
+            }
+        );
+        assert_eq!(columns(&r[0]).0, "rp2350");
+    }
+
+    #[test]
+    fn widths_count_characters_not_bytes() {
+        let rows = rows(&[
+            usb("/dev/a", 0x1A86, 0x55D3, Some("Périphérique"), Some(0)),
+            usb("/dev/b", 0x1A86, 0x55D3, Some("serial"), Some(0)),
+        ]);
+        let got = lines(&rows);
+        // The detail column starts at the same character in both rows.
+        let at = |l: &str| l.chars().position(|c| c == '1').unwrap();
+        assert_eq!(at(&got[1]), at(&got[2]), "{got:?}");
     }
 
     #[test]

@@ -210,7 +210,8 @@ pub fn fetch_source(version: &str) -> Result<PathBuf> {
     let _ = std::fs::remove_dir_all(&part);
     ui::errln!("{} fetching {} from {repo}", ui::step("->"), ui::em(&tag));
     let out = {
-        let _progress = ui::progress(&format!("cloning {tag}"), None);
+        // Nothing counts bytes here, so the time taken, not a byte count.
+        let _progress = ui::busy(&format!("cloning {tag}"));
         // git's message is taken, not passed through, so that it is not
         // written into the progress line; and git may not ask for a
         // password, which would be hidden under it.
