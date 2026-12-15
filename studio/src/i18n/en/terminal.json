@@ -8,7 +8,7 @@
   "status": {
     "connected": "Connected",
     "disconnected": "Not connected",
-    "lent": "In use for flashing; reconnects afterwards"
+    "lent": "In use for writing to the board; reconnects afterwards"
   },
   "hint": {
     "console": "The board's USB console",
@@ -28,8 +28,10 @@
     "write": "Could not send: {{detail}}",
     "unplugged": "The device was disconnected.",
     "lost": "The connection was lost: {{detail}}",
-    "reopen": "Could not reconnect after flashing: {{detail}}. Press Connect.",
-    "noneChosen": "No port was chosen. The list shows only the USB console of {{detail}}; select the board you have connected, or use the UART tab for another device."
+    "reopen": "Could not reconnect after writing to the board: {{detail}}. Press Connect.",
+    "noneChosen": "No port was chosen. The list shows only the USB console of {{detail}}; select the board you have connected, or use the UART tab for another device.",
+    "attachNone": "The app was deployed, but no granted port is the board's USB console, and the browser asks for a port only right after a click. Press Connect.",
+    "attachUnknown": "The app was deployed. Studio does not know the USB console of {{detail}}; press Connect and pick its port."
   },
   "command": {
     "connectConsole": "Connect Console",

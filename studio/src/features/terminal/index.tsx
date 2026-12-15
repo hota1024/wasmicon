@@ -27,7 +27,7 @@ import {
 } from "./lines";
 import s from "./terminal.module.css";
 
-export { borrowConsolePort, lines as serialLines, returnConsolePort, useSerial } from "./lines";
+export { attachConsole, borrowConsolePort, lines as serialLines, returnConsolePort, useSerial } from "./lines";
 export type { LineId, LineState } from "./lines";
 export { type WebSerialPort, webSerial } from "./serial";
 

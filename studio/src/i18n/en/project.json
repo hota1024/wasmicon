@@ -9,7 +9,7 @@
     "ok": "OK"
   },
   "welcome": {
-    "subtitle": "Write, build and flash Wasmicon apps from the browser.",
+    "subtitle": "Write, build and deploy Wasmicon apps from the browser.",
     "start": "Start",
     "newProject": "New Project",
     "openFolder": "Open Folder",

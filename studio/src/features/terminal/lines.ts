@@ -245,6 +245,60 @@ export async function returnConsolePort(port: WebSerialPort): Promise<void> {
   }
 }
 
+/** How long Run waits for the board's console to come back after the reset. */
+export const ATTACH_MS = 6000;
+
+/**
+ * Opens the Console after Run wrote the board, without the browser's chooser:
+ * by then the click is long over, and `requestPort` needs it. Only a port
+ * already granted with the selected board's USB IDs is opened, one seen
+ * sending first (console-port.ts). The board has just reset, so its USB
+ * device may be gone for a moment; the granted ports are looked at again
+ * until `waitMs` has passed. True when the Console is connected; otherwise
+ * the Console says to press Connect.
+ */
+export async function attachConsole(waitMs = ATTACH_MS): Promise<boolean> {
+  const st = useSerial.getState();
+  if (st.lines.console.connected) return true;
+  if (!hasWebSerial() || st.lines.console.busy) return false;
+  const usb = boardConsole();
+  if (!usb) {
+    st.patch("console", { error: { key: "error.attachUnknown", detail: useWorkbench.getState().board } });
+    return false;
+  }
+  st.patch("console", { busy: true, error: null });
+  const deadline = Date.now() + waitMs;
+  let last: unknown = null;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 0) await sleep(400);
+      try {
+        const candidates = (await webSerial().getPorts()).filter(
+          (p) => p !== lines.uart.currentPort && matches(p.getInfo(), usb),
+        );
+        const port = candidates.find(isKnownConsole) ?? candidates[0];
+        if (port) {
+          await lines.console.adopt(port, useSerial.getState().lines.console.baud);
+          watchConsole();
+          return true;
+        }
+      } catch (err) {
+        last = err;
+      }
+      if (Date.now() >= deadline) break;
+    }
+    useSerial.getState().patch("console", {
+      error:
+        last === null
+          ? { key: "error.attachNone" }
+          : { key: "error.open", detail: last instanceof Error ? last.message : String(last) },
+    });
+    return false;
+  } finally {
+    useSerial.getState().patch("console", { busy: false });
+  }
+}
+
 /** Sends one line of text, ending it with CR LF as serial consoles expect. */
 export async function sendLine(id: LineId, text: string): Promise<void> {
   try {

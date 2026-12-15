@@ -60,7 +60,7 @@ describe("flash", () => {
     ready();
     useFirmware.getState().flash(ref);
     useFlash.setState({ status: "failed" });
-    // flashApp resets the state: no firmware.
+    // deployApp resets the state: no firmware.
     useFlash.setState({ status: "flashing", board: "rp2350", firmware: null });
     useFlash.setState({ status: "done" });
     expect(useFirmware.getState().onBoard.rp2350).toBeUndefined();

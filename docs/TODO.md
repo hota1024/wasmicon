@@ -2570,11 +2570,12 @@ A browser development environment: projects, a Monaco editor with Vim mode, a co
 palette, the visual `wasmicon.toml` editor with a GPIO diagram, the AssemblyScript build,
 and the USB console and UART terminals over Web Serial. Chromium-based browsers only
 (Web Serial, WebUSB, File System Access). The build, the deploy check and the slot
-images are real (the CLI's own code, built for wasm32 as tools/studio-pack); app
-flashing and the serial terminals are implemented but not yet run on a board; the
-firmware releases are read from the deployment, but none is published yet.
+images are real (the CLI's own code, built for wasm32 as tools/studio-pack); Deploy
+(`wasmicon deploy`: the app and config slots) and the serial terminals are implemented
+but not yet run on a board; the firmware releases are read from the deployment, but
+none is published yet.
 
-### Open questions (owner decisions; the text cites them as §10-1 ... §10-6)
+### Open questions (owner decisions; the text cites them as §10-1 ... §10-7)
 
 - [ ] **§10-1 Bindings in a Studio project.** Studio writes the scaffold as `new` does
       when it finds no `bindings/` (`import ... from "@wasmicon/hal"`) and serves the
@@ -2604,6 +2605,12 @@ firmware releases are read from the deployment, but none is published yet.
       would know at once. This changes the console behaviour of docs/decisions.md A-11 /
       A-12 and needs a firmware release. **Recommended:** do it with the next firmware
       change to the RP2350's USB
+- [ ] **§10-7 What "Run" means in Studio.** Studio's Run deploys to the board and opens
+      its console (`wasmicon deploy`, then `wasmicon monitor --console`). In the CLI,
+      `wasmicon run` runs the app on the host port with the mock HAL, which is what the
+      Studio simulator ((6) below) would do. The same word then names two actions.
+      **Recommended:** keep Run for the board, as IDEs use it, and call the simulator
+      "Simulate"; or rename the CLI's `run` if the two should match
 
 ### Implementation
 
@@ -2620,13 +2627,21 @@ firmware releases are read from the deployment, but none is published yet.
       warns after 3 s of silence that it may be the control port, and reopens a port
       it saw sending (`features/terminal/console-port.ts`); tested against a fake Web
       Serial only. Telling them apart at once needs §10-6
-- [x] (3) App flashing: esptool-js over Web Serial for the ESP boards, PICOBOOT over
-      WebUSB for the RP2350 (with the picotool reset interface of docs/decisions.md A-11,
-      A-12), writing the app and config slots `deploy::decide` returns. Tested against
-      fakes of the transports only
-- [ ] (3a) Flash from Studio on hardware: ESP32-S3 (the console port hand-off around the
+- [x] (3) Deploy (`wasmicon deploy`): esptool-js over Web Serial for the ESP boards,
+      PICOBOOT over WebUSB for the RP2350 (with the picotool reset interface of
+      docs/decisions.md A-11, A-12), writing the app and config slots `deploy::decide`
+      returns. Tested against fakes of the transports only
+- [ ] (3a) Deploy from Studio on hardware: ESP32-S3 (the console port hand-off around the
       flash) and RP2350 (the reboot into BOOTSEL and the second device chooser on the
       first flash; WinUSB on Windows)
+- [x] (3b) Run: Deploy, then the Console opens on a port already granted with the
+      board's USB IDs (one seen sending first; the click that would allow the chooser is
+      over by then), waiting up to 6 s for the board to come back after its reset.
+      Otherwise the Console asks for Connect. Tested against fakes of the transports and
+      Web Serial only
+- [ ] (3c) Run on hardware: that the ESP32-S3's USB-Serial-JTAG and the RP2350's console
+      come back as a granted port after the reset, within the wait, and that the first
+      lines of the app show
 - [x] (4) `check` and the slot images in the browser: `wasmicon-cli` builds without its
       `host` feature for wasm32, and tools/studio-pack exposes `deploy::decide`
 - [ ] (4a) Use the wasm32 check for the visual editor's findings in place of the
