@@ -2570,9 +2570,10 @@ A browser development environment: projects, a Monaco editor with Vim mode, a co
 palette, the visual `wasmicon.toml` editor with a GPIO diagram, the AssemblyScript build,
 and the USB console and UART terminals over Web Serial. Chromium-based browsers only
 (Web Serial, WebUSB, File System Access). The build, the deploy check and the slot
-images are real (the CLI's own code, built for wasm32 as tools/studio-pack); app
-flashing and the serial terminals are implemented but not yet run on a board; the
-firmware releases are read from the deployment, but none is published yet.
+images are real (the CLI's own code, built for wasm32 as tools/studio-pack); Deploy
+(`wasmicon deploy`: the app and config slots) and the serial terminals are implemented
+but not yet run on a board; the firmware releases are read from the deployment, but
+none is published yet.
 
 ### Open questions (owner decisions; the text cites them as §10-1 ... §10-6)
 
@@ -2620,11 +2621,11 @@ firmware releases are read from the deployment, but none is published yet.
       warns after 3 s of silence that it may be the control port, and reopens a port
       it saw sending (`features/terminal/console-port.ts`); tested against a fake Web
       Serial only. Telling them apart at once needs §10-6
-- [x] (3) App flashing: esptool-js over Web Serial for the ESP boards, PICOBOOT over
+- [x] (3) Deploy (`wasmicon deploy`; the action was called Flash before): esptool-js over Web Serial for the ESP boards, PICOBOOT over
       WebUSB for the RP2350 (with the picotool reset interface of docs/decisions.md A-11,
       A-12), writing the app and config slots `deploy::decide` returns. Tested against
       fakes of the transports only
-- [ ] (3a) Flash from Studio on hardware: ESP32-S3 (the console port hand-off around the
+- [ ] (3a) Deploy from Studio on hardware: ESP32-S3 (the console port hand-off around the
       flash) and RP2350 (the reboot into BOOTSEL and the second device chooser on the
       first flash; WinUSB on Windows)
 - [x] (4) `check` and the slot images in the browser: `wasmicon-cli` builds without its

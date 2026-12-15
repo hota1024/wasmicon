@@ -1,8 +1,9 @@
-// The Flash action: build if needed, plan the deploy as the CLI does, then write the regions with the board's flasher.
+// Writing to the board: Deploy (build if needed, plan the deploy as `wasmicon deploy` does, write the app and
+// config slots and reset) and the firmware flash, both through the board's flasher.
 //
 // The real path picks the flasher from the board profile: esptool-js over
 // Web Serial for an espflash board (./esp), PICOBOOT over WebUSB for a
-// picotool board (./rp2). The simulated path (`device.flashSimulated`) runs
+// picotool board (./rp2). The simulated path (`device.deploySimulated`) runs
 // the same build, check and plan but sends nothing, and says so everywhere.
 //
 // The browser shows its port chooser only during a click, so everything up
@@ -125,10 +126,11 @@ export function isFlashing(): boolean {
 }
 
 /**
- * Builds when needed, checks and packs the app as `wasmicon deploy` does, and
- * flashes it. Call it straight from the click (or key press) handler.
+ * Builds when needed, checks and packs the app as `wasmicon deploy` does,
+ * writes its slots and resets the board. Call it straight from the click (or
+ * key press) handler.
  */
-export function flashApp(mode: FlashMode = "device"): Promise<void> {
+export function deployApp(mode: FlashMode = "device"): Promise<void> {
   if (isFlashing()) return Promise.resolve();
   const { fs } = useProject.getState();
   if (!fs) return Promise.resolve();

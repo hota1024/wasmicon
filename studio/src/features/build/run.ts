@@ -1,7 +1,7 @@
 // Runs a project build: saves buffers, snapshots the sources, compiles in the worker and writes the module back.
 //
-// The build and the flash share one entry point (runBuild / ensureBuilt), so
-// a flash never races a build started from the toolbar or the keyboard.
+// The build and Deploy share one entry point (runBuild / ensureBuilt), so
+// a deploy never races a build started from the toolbar or the keyboard.
 
 import i18n from "i18next";
 import { type BuildResult, type Diagnostic, detectLanguage } from "../../core/build/types";
@@ -178,7 +178,7 @@ function finishWith(result: BuildResult, signature?: string): BuildResult {
 
 /**
  * Returns the module of the last build when the sources have not changed
- * since, and builds otherwise. Used by Flash.
+ * since, and builds otherwise. Used by Deploy.
  */
 export async function ensureBuilt(): Promise<BuildResult> {
   if (inFlight) return inFlight;

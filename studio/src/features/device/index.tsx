@@ -1,8 +1,11 @@
-// Device feature: the Build and Flash actions in the top bar, flash progress, and the device part of the status bar.
+// Device feature: the Build and Deploy actions in the top bar, the progress of a write, and the device part of the status bar.
 //
-// Flash writes the board for real (./flash.ts). The simulated flash is a
-// separate command; only it shows the simulated badge, and every place that
-// reports it says nothing was written.
+// Deploy is `wasmicon deploy`: it writes the app and config slots for real
+// (./flash.ts) and resets the board. Firmware is written by `flashFirmware`
+// (`wasmicon fw flash`), started from the firmware view, and shares the
+// progress shown here. The simulated deploy is a separate command; only it
+// shows the simulated badge, and every place that reports it says nothing
+// was written.
 
 import { Popover } from "@base-ui/react/popover";
 import { Progress } from "@base-ui/react/progress";
@@ -17,7 +20,7 @@ import { useWorkbench } from "../../state/workbench";
 import { Button, IconButton, SimulatedBadge, Tooltip } from "../../ui/primitives";
 import { formatBytes, useBuild } from "../build";
 import { useSerial } from "../terminal";
-import { cancelFlash, flashApp, grantAndRetry, isFlashing, useFlash } from "./flash";
+import { cancelFlash, deployApp, grantAndRetry, isFlashing, useFlash } from "./flash";
 import s from "./device.module.css";
 
 export { flashFirmware, useFlash } from "./flash";
@@ -40,26 +43,28 @@ function FlashDetails() {
   return (
     <div className={s.details}>
       <div className={s.detailsHeader}>
-        <Popover.Title className={s.detailsTitle}>{t("device:flash.title", { board })}</Popover.Title>
+        <Popover.Title className={s.detailsTitle}>
+          {f.firmware !== null ? t("device:deploy.titleFirmware", { board }) : t("device:deploy.title", { board })}
+        </Popover.Title>
         {f.simulated && <SimulatedBadge />}
       </div>
-      {f.simulated && <Popover.Description className={s.notice}>{t("device:flash.simulatedNotice")}</Popover.Description>}
+      {f.simulated && <Popover.Description className={s.notice}>{t("device:deploy.simulatedNotice")}</Popover.Description>}
       {f.status === "building" && (
         <div className={s.line}>
           <LoaderCircle size={13} className={s.spin} />
-          {t("device:flash.building")}
+          {t("device:deploy.building")}
         </div>
       )}
       {f.summary.length > 0 && (
         <div className={s.section}>
-          <span className={s.sectionTitle}>{t("device:flash.summary")}</span>
+          <span className={s.sectionTitle}>{t("device:deploy.summary")}</span>
           <pre className={s.summary}>{f.summary.join("\n")}</pre>
         </div>
       )}
       {!f.simulated && f.unchecked.pin && (
-        <div className={s.notice}>{t("device:flash.pinUnchecked", { pin: f.unchecked.pin })}</div>
+        <div className={s.notice}>{t("device:deploy.pinUnchecked", { pin: f.unchecked.pin })}</div>
       )}
-      {!f.simulated && f.unchecked.jit && <div className={s.notice}>{t("device:flash.jitUnchecked")}</div>}
+      {!f.simulated && f.unchecked.jit && <div className={s.notice}>{t("device:deploy.jitUnchecked")}</div>}
       {f.status === "flashing" && (
         <Progress.Root value={value} className={s.progress}>
           <Progress.Label className={s.progressLabel}>
@@ -75,11 +80,13 @@ function FlashDetails() {
         <div className={s.line} data-tone="success">
           <CircleCheck size={13} />
           {f.simulated
-            ? t("device:flash.doneSimulated", { size: formatBytes(f.size ?? 0), board })
-            : t("device:flash.done", { size: formatBytes(f.size ?? 0), board })}
+            ? t("device:deploy.doneSimulated", { size: formatBytes(f.size ?? 0), board })
+            : f.firmware !== null
+              ? t("device:deploy.doneFirmware", { size: formatBytes(f.size ?? 0), board })
+              : t("device:deploy.done", { size: formatBytes(f.size ?? 0), board })}
         </div>
       )}
-      {f.status === "cancelled" && <div className={s.line}>{t("device:flash.cancelled")}</div>}
+      {f.status === "cancelled" && <div className={s.line}>{t("device:deploy.cancelled")}</div>}
       {f.status === "failed" && (
         <div className={s.line} data-tone="danger">
           <CircleX size={13} />
@@ -98,17 +105,17 @@ function FlashDetails() {
         <div className={s.detailsFooter}>
           <Button variant="primary" onClick={() => void grantAndRetry()}>
             <Usb size={13} />
-            {f.gesture === "bootsel" ? t("device:flash.selectBootsel") : t("device:flash.selectBoard")}
+            {f.gesture === "bootsel" ? t("device:deploy.selectBootsel") : t("device:deploy.selectBoard")}
           </Button>
         </div>
       )}
       {f.status === "flashing" &&
         (f.cancellable ? (
           <div className={s.detailsFooter}>
-            <Button onClick={cancelFlash}>{t("device:flash.cancel")}</Button>
+            <Button onClick={cancelFlash}>{t("device:deploy.cancel")}</Button>
           </div>
         ) : (
-          <div className={s.notice}>{t("device:flash.noCancel")}</div>
+          <div className={s.notice}>{t("device:deploy.noCancel")}</div>
         ))}
     </div>
   );
@@ -120,11 +127,12 @@ export function DeviceToolbar() {
   const buildStatus = useBuild((st) => st.status);
   const flash = useFlash((st) => st.status);
   const simulated = useFlash((st) => st.simulated);
+  const firmware = useFlash((st) => st.firmware !== null);
   const value = useFlash((st) => percent(st.progress));
   const [open, setOpen] = useState(false);
   const busy = flash === "building" || flash === "flashing";
 
-  // Open the progress popover when a flash starts, from the button or the keyboard,
+  // Open the progress popover when a write starts, from the button or the keyboard,
   // and when one fails before it could start (no Web Serial, unknown board).
   useEffect(() => {
     if (busy || flash === "failed") setOpen(true);
@@ -140,16 +148,20 @@ export function DeviceToolbar() {
         </Button>
       </Tooltip>
       <Popover.Root open={open} onOpenChange={setOpen}>
-        <Tooltip label={t("device:toolbar.flashHint")} shortcut={getCommand("device.flash")?.keybinding}>
-          <Button variant="primary" disabled={!hasProject || busy} onClick={() => void runCommand("device.flash")}>
+        <Tooltip label={t("device:toolbar.deployHint")} shortcut={getCommand("device.deploy")?.keybinding}>
+          <Button variant="primary" disabled={!hasProject || busy} onClick={() => void runCommand("device.deploy")}>
             {busy ? <LoaderCircle size={14} className={s.spin} /> : <Zap size={14} />}
-            {flash === "flashing" ? t("device:toolbar.flashing", { percent: value }) : t("device:toolbar.flash")}
+            {flash !== "flashing"
+              ? t("device:toolbar.deploy")
+              : firmware
+                ? t("device:toolbar.flashingFirmware", { percent: value })
+                : t("device:toolbar.deploying", { percent: value })}
           </Button>
         </Tooltip>
         <IconButton
-          label={t("device:toolbar.flashSimulated")}
+          label={t("device:toolbar.deploySimulated")}
           disabled={!hasProject || busy}
-          onClick={() => void runCommand("device.flashSimulated")}
+          onClick={() => void runCommand("device.deploySimulated")}
         >
           <FlaskConical size={14} />
         </IconButton>
@@ -189,6 +201,7 @@ export function DeviceStatus() {
   const showPanel = useWorkbench((st) => st.showPanel);
   const consoleOn = useSerial((st) => st.lines.console.connected);
   const flash = useFlash();
+  const fw = flash.firmware !== null;
   return (
     <>
       <span className={s.statusItem} title={board}>
@@ -203,14 +216,20 @@ export function DeviceStatus() {
         <span className={s.statusItem} data-tone={flash.status === "failed" ? "danger" : undefined} title={flash.error ?? undefined}>
           <Zap size={12} />
           {flash.status === "building" || flash.status === "flashing"
-            ? t("device:status.flashing")
+            ? fw
+              ? t("device:status.flashingFirmware")
+              : t("device:status.deploying")
             : flash.status === "done"
               ? flash.simulated
                 ? t("device:status.doneSimulated", { size: formatBytes(flash.size ?? 0) })
-                : t("device:status.done", { size: formatBytes(flash.size ?? 0) })
+                : fw
+                  ? t("device:status.doneFirmware", { size: formatBytes(flash.size ?? 0) })
+                  : t("device:status.done", { size: formatBytes(flash.size ?? 0) })
               : flash.status === "cancelled"
                 ? t("device:status.cancelled")
-                : t("device:status.failed")}
+                : fw
+                  ? t("device:status.failedFirmware")
+                  : t("device:status.failed")}
         </span>
       )}
     </>
@@ -220,19 +239,19 @@ export function DeviceStatus() {
 export function commands(): Command[] {
   return [
     {
-      id: "device.flash",
-      title: "device:command.flash",
+      id: "device.deploy",
+      title: "device:command.deploy",
       category: "device",
       keybinding: "Mod+Shift+U",
       when: () => useProject.getState().fs !== null && !isFlashing(),
-      run: () => flashApp("device"),
+      run: () => deployApp("device"),
     },
     {
-      id: "device.flashSimulated",
-      title: "device:command.flashSimulated",
+      id: "device.deploySimulated",
+      title: "device:command.deploySimulated",
       category: "device",
       when: () => useProject.getState().fs !== null && !isFlashing(),
-      run: () => flashApp("simulated"),
+      run: () => deployApp("simulated"),
     },
     {
       id: "device.cancelFlash",
