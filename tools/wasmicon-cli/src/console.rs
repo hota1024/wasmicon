@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use serialport::{SerialPort, TTYPort};
 
 use crate::monitor::{self, Own, PortInfo, Sink};
+use crate::ui;
 
 pub struct Options {
     /// `--port`. `None` picks the console by USB identity.
@@ -67,6 +68,18 @@ const READ_WAIT: Duration = Duration::from_millis(100);
 
 /// How often the port list is checked while the console is away.
 const POLL: Duration = Duration::from_millis(100);
+
+/// How long a port may stay listed and still fail to open before the error
+/// is given. A reset re-enumerates within a second or two; longer than this
+/// is a port that cannot be opened at all (busy in another program, say).
+const OPEN_GIVE_UP: Duration = Duration::from_secs(5);
+
+/// Whether opening failed for lack of permission, which waiting never fixes.
+fn denied(e: &anyhow::Error) -> bool {
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<std::io::Error>())
+        .any(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
+}
 
 /// Picks the console to read among `candidates`.
 ///
@@ -128,7 +141,8 @@ fn stdin_lines() -> std::sync::mpsc::Receiver<Vec<u8>> {
 }
 
 /// Why a console capture stopped.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stopped {
     /// Silence while the port was open (the app finished).
     Idle,
@@ -144,20 +158,35 @@ pub enum Stopped {
 pub fn run(opts: &Options) -> Result<bool> {
     let started = Instant::now();
     let left = |now: Instant| opts.timeout.map(|t| t.saturating_sub(now - started));
+    ui::record("capture_file", &opts.out);
     let mut sink = Sink::new(opts.out.as_deref())?;
     let mut follow: Option<String> = None;
     let mut bytes = 0usize;
     let mut lines = 0usize;
     let mut waiting_said = false;
+    // Since when the listed port has failed to open, without a success.
+    let mut open_failing: Option<Instant> = None;
+    // On a terminal, the wait is a line that counts the time; cleared before
+    // the next line is printed.
+    let mut wait: Option<ui::Progress> = None;
     if let Some(idle) = opts.idle {
-        eprintln!("(stops after {} s of silence)", idle.as_secs());
+        ui::errln!(
+            "{}",
+            ui::dim(format_args!(
+                "(stops after {} s of silence)",
+                idle.as_secs()
+            ))
+        );
     }
     // Typed bytes wait here while the console is away, and go out once it
     // is back.
     let typed = opts.input.then(stdin_lines);
     let mut pending: Vec<u8> = Vec::new();
     if opts.input {
-        eprintln!("(what you type goes to the app; Ctrl-C ends)");
+        ui::errln!(
+            "{}",
+            ui::dim("(what you type goes to the app; Ctrl-C ends)")
+        );
     }
 
     let stopped = 'capture: loop {
@@ -170,20 +199,36 @@ pub fn run(opts: &Options) -> Result<bool> {
                 break p;
             }
             if !waiting_said {
-                eprintln!("waiting for the board's USB console");
+                wait = Some(ui::waiting("waiting for the board's USB console"));
                 waiting_said = true;
             }
             std::thread::sleep(POLL);
         };
         if follow.is_none() {
             follow = serial(&port).map(str::to_string);
+            ui::record("port", &port.path);
         }
         std::thread::sleep(SETTLE);
         // Raw mode without a flush (item 3). The baud rate means nothing to
         // the CDC device.
-        let Ok(session) = monitor::open_for(&port.path, monitor::DEFAULT_BAUD, opts.input) else {
-            // Gone again between the list and the open: wait for it.
-            continue;
+        let session = match monitor::open_for(&port.path, monitor::DEFAULT_BAUD, opts.input) {
+            Ok(s) => {
+                open_failing = None;
+                s
+            }
+            // A port that is listed but refuses this user is not going away:
+            // waiting on it would be silent forever.
+            Err(e) if denied(&e) => return Err(e),
+            Err(e) => {
+                // Gone again between the list and the open (a reset): wait
+                // for it. A port that stays listed and still cannot be
+                // opened is not a reset, so the error is given.
+                let since = *open_failing.get_or_insert_with(Instant::now);
+                if since.elapsed() >= OPEN_GIVE_UP {
+                    return Err(e);
+                }
+                continue;
+            }
         };
         let fd = session.into_file().into_raw_fd();
         // SAFETY: `fd` was just taken out of an open `File` with
@@ -192,7 +237,8 @@ pub fn run(opts: &Options) -> Result<bool> {
         let mut dev = unsafe { TTYPort::from_raw_fd(fd) };
         dev.set_timeout(READ_WAIT)
             .with_context(|| format!("cannot set a read timeout on `{}`", port.path.display()))?;
-        eprintln!("opened {}", port.describe());
+        drop(wait.take());
+        ui::errln!("opened {}", ui::em(port.describe()));
         // Typed while the console was away: the app that reads it may not
         // have started yet, and the firmware drops what came before it
         // (wit/console.wit), so say it is dropped rather than send it late.
@@ -200,9 +246,12 @@ pub fn run(opts: &Options) -> Result<bool> {
             pending.extend(rx.try_iter().flatten());
         }
         if !pending.is_empty() {
-            eprintln!(
-                "(dropped {} bytes typed while the console was away)",
-                pending.len()
+            ui::errln!(
+                "{}",
+                ui::warn(format_args!(
+                    "(dropped {} bytes typed while the console was away)",
+                    pending.len()
+                ))
             );
             pending.clear();
         }
@@ -266,24 +315,52 @@ pub fn run(opts: &Options) -> Result<bool> {
                 Err(_) => break,
             }
         }
-        eprintln!("console gone (the board reset?); waiting for it to come back");
+        ui::errln!(
+            "{}",
+            ui::warn("console gone (the board reset?); waiting for it to come back")
+        );
     };
+    drop(wait.take());
     sink.finish()?;
 
     let reason = match stopped {
         Stopped::Idle => "went silent",
         Stopped::Timeout => "hit the time limit",
     };
-    eprintln!("{reason}: {bytes} B / {lines} lines");
+    ui::errln!("{reason}: {bytes} B / {lines} lines");
+    ui::record(
+        "capture",
+        &Capture {
+            source: "console",
+            bytes,
+            lines,
+            stopped,
+            usable: lines > 0,
+        },
+    );
     if lines == 0 {
-        eprintln!(
-            "  no line at all. Suspect one of: firmware without the USB console\n  \
+        ui::errln!(
+            "{}",
+            ui::warn(
+                "  no line at all. Suspect one of: firmware without the USB console\n  \
              (ports/rp2350 and the ESP ports have it; ports/rp2040 does not),\n  \
              or a board that is not running"
+            )
         );
         return Ok(false);
     }
     Ok(true)
+}
+
+/// The `capture` field of the `--json` document, in the shape of
+/// `monitor`'s, with lines in place of trace lines.
+#[derive(serde::Serialize)]
+struct Capture {
+    source: &'static str,
+    bytes: usize,
+    lines: usize,
+    stopped: Stopped,
+    usable: bool,
 }
 
 #[cfg(test)]
@@ -319,6 +396,18 @@ mod tests {
                 serial,
             ),
         ]
+    }
+
+    #[test]
+    fn only_a_refused_open_is_given_up_at_once() {
+        let open = |kind| {
+            Err::<(), _>(std::io::Error::from(kind))
+                .context("cannot open `/dev/x`")
+                .unwrap_err()
+        };
+        assert!(denied(&open(std::io::ErrorKind::PermissionDenied)));
+        // Gone between the list and the open (a reset): waited for.
+        assert!(!denied(&open(std::io::ErrorKind::NotFound)));
     }
 
     #[test]

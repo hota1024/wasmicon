@@ -903,3 +903,55 @@ fn fw_build_stores_a_local_build_named_by_its_commit_and_backends() {
     let (ok, out) = run(&["fw", "build", "--board", "rp2350", "--source", s]);
     assert!(!ok && out.contains("but this wasmicon is"), "{out}");
 }
+
+/// A download through curl (a `file://` source takes the same path as
+/// HTTPS) draws no progress line into a pipe, with or without color: the
+/// progress is for a terminal only (src/ui.rs), so a log gets no carriage
+/// returns and no escapes.
+#[test]
+fn a_download_into_a_pipe_draws_no_progress() {
+    let source = fake_release(
+        "pipe-progress",
+        "0.3.1",
+        &Variant::ALL.map(|v| (&profile::RP2350, v)),
+    );
+    let home = source.parent().expect("parent").join("home");
+    std::fs::create_dir_all(&home).expect("creates");
+    // The URL is `<base>/v<version>/<file>`, as on GitHub Releases.
+    let base = source.parent().expect("parent").join("releases");
+    std::fs::create_dir_all(&base).expect("creates");
+    let _ = std::os::unix::fs::symlink(&source, base.join("v0.3.1"));
+    let url = format!("file://{}", base.display());
+    for color in ["auto", "always"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_wasmicon"))
+            .args([
+                "fw", "install", "0.3.1", "--board", "rp2350", "--color", color,
+            ])
+            .current_dir(&home)
+            .env("WASMICON_HOME", &home)
+            .env("WASMICON_FW_SOURCE", &url)
+            .output()
+            .expect("runs");
+        assert!(out.status.success(), "{out:?}");
+        assert!(!out.stderr.contains(&b'\r'), "{color}: {out:?}");
+        if color == "auto" {
+            assert!(!out.stderr.contains(&0x1b), "{out:?}");
+        }
+        let _ = std::fs::remove_dir_all(home.join("firmware"));
+    }
+
+    // A failed download says what curl said, on the error line.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_wasmicon"))
+        .args(["fw", "install", "0.9.9", "--board", "rp2350"])
+        .current_dir(&home)
+        .env("WASMICON_HOME", &home)
+        .env("WASMICON_FW_SOURCE", &url)
+        .output()
+        .expect("runs");
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{e}");
+    assert!(
+        e.contains("cannot download") && e.contains("curl: ("),
+        "{e}"
+    );
+}

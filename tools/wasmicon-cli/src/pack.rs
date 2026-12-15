@@ -12,6 +12,7 @@
 //! run on that board, into the slot is only noticed when it fails on
 //! hardware.
 
+use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
@@ -37,9 +38,15 @@ pub struct Options {
 /// # Errors
 /// When the input cannot be read or the output cannot be written.
 pub fn run(opts: &Options) -> Result<bool> {
+    // Lossy: a path that is not UTF-8 would make serde fail.
+    ui::record("input", &opts.path.to_string_lossy());
     let wasm = std::fs::read(&opts.path)
         .with_context(|| format!("cannot read `{}`", opts.path.display()))?;
     let image = build(&wasm, opts.jit);
+    ui::record("wasm_len", &wasm.len());
+    ui::record("image_len", &image.len());
+    ui::record("crc32", &crc_of(&image));
+    ui::record("jit", &opts.jit);
 
     // The extension is `.bin`. `picotool load` decides the file type by
     // extension, so a custom name like `.slot` is rejected with "does not
@@ -50,6 +57,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         p.set_extension("bin");
         p
     });
+    ui::record("output", &out.to_string_lossy());
 
     // When the board is known, check that the image fits the slot before
     // writing. Flashing one that does not fit is only noticed when
@@ -59,28 +67,43 @@ pub fn run(opts: &Options) -> Result<bool> {
         Some(name) => Some(resolve_board(name)?),
     };
     if let Some(p) = board {
+        ui::record("board", p.name);
+        ui::record("slot", &p.slot.map(SlotJson::from));
         fits(p, image.len())?;
     }
 
     std::fs::write(&out, &image).with_context(|| format!("cannot write `{}`", out.display()))?;
     let crc = crc_of(&image);
-    println!(
-        "{}  {} B (wasm {} B + header {} B, crc32 {crc:08x})",
-        out.display(),
+    ui::outln!(
+        "{}  {} B {}",
+        ui::em(out.display()),
         image.len(),
-        wasm.len(),
-        slot::HEADER_LEN
+        ui::dim(format_args!(
+            "(wasm {} B + header {} B, crc32 {crc:08x})",
+            wasm.len(),
+            slot::HEADER_LEN
+        ))
     );
     if opts.jit {
         // `pack` never sees the board, so it says what to look for.
-        println!(
-            "  jit: the app asks for the JIT tier; a firmware built without it runs the app interpreted"
+        ui::outln!(
+            "{}",
+            ui::warn(
+                "  jit: the app asks for the JIT tier; a firmware built without it runs the app interpreted"
+            )
         );
-        println!("       (its `wasmicon id` line has ` jit` when it has the tier)");
+        ui::outln!(
+            "{}",
+            ui::dim("       (its `wasmicon id` line has ` jit` when it has the tier)")
+        );
         match board {
-            Some(p) => println!("       build one: {}", crate::deploy::jit_build_command(p)),
-            None => println!(
-                "       build one: cd ports/<board> && cargo build --release --features jit"
+            Some(p) => ui::outln!(
+                "       build one: {}",
+                ui::cmd(crate::deploy::jit_build_command(p))
+            ),
+            None => ui::outln!(
+                "       build one: {}",
+                ui::cmd("cd ports/<board> && cargo build --release --features jit")
             ),
         }
     }
@@ -91,12 +114,71 @@ pub fn run(opts: &Options) -> Result<bool> {
         && let Some(sl) = p.slot
     {
         flash_hint(sl, &out);
-        println!("  `wasmicon deploy` does this in one command, with the wiring table");
-        println!(
-            "  (a table that `deploy` wrote is bound to its app: this image alone runs with no roles)"
+        ui::outln!(
+            "{}",
+            ui::dim("  `wasmicon deploy` does this in one command, with the wiring table")
+        );
+        ui::outln!(
+            "{}",
+            ui::dim(
+                "  (a table that `deploy` wrote is bound to its app: this image alone runs with no roles)"
+            )
         );
     }
     Ok(true)
+}
+
+/// A slot in the `--json` document: where it is in flash, how much it
+/// holds and the tool that writes it. `pack`, `assets` and `deploy` share it.
+#[derive(serde::Serialize)]
+pub struct SlotJson {
+    /// Offset from the start of flash (not picotool's XIP address).
+    pub offset: u32,
+    /// Capacity in bytes.
+    pub len: u32,
+    /// `picotool` or `espflash`.
+    pub flasher: &'static str,
+    /// espflash's `--chip`; `None` for picotool.
+    pub chip: Option<&'static str>,
+}
+
+impl From<profile::Slot> for SlotJson {
+    fn from(sl: profile::Slot) -> Self {
+        let (flasher, chip) = match sl.flasher {
+            Flasher::Picotool => ("picotool", None),
+            Flasher::Espflash { chip } => ("espflash", Some(chip)),
+        };
+        SlotJson {
+            offset: sl.offset,
+            len: sl.len,
+            flasher,
+            chip,
+        }
+    }
+}
+
+/// A region `deploy` writes, in the `--json` document.
+#[derive(serde::Serialize)]
+pub struct RegionJson {
+    /// `app slot` or `config slot`.
+    pub what: &'static str,
+    /// Offset from the start of flash.
+    pub offset: u32,
+    /// Bytes written: `content` padded to whole sectors.
+    pub len: usize,
+    /// Bytes with meaning.
+    pub content: usize,
+}
+
+impl From<&Region> for RegionJson {
+    fn from(r: &Region) -> Self {
+        RegionJson {
+            what: r.what,
+            offset: r.offset,
+            len: r.bytes.len(),
+            content: r.content,
+        }
+    }
 }
 
 /// Prints the flasher command that writes `image` to `sl`. Shared by `pack`
@@ -105,20 +187,37 @@ pub fn flash_hint(sl: profile::Slot, image: &std::path::Path) {
     if matches!(sl.flasher, Flasher::Espflash { .. }) {
         // espflash takes a flash offset. It does `--after hard-reset` by
         // default, so no separate reset is needed.
-        println!(
-            "-> flash: espflash write-bin --port <dev> {:#x} {}",
-            sl.offset,
-            image.display()
+        ui::outln!(
+            "{} flash: {}",
+            ui::step("->"),
+            ui::cmd(format_args!(
+                "espflash write-bin --port <dev> {:#x} {}",
+                sl.offset,
+                image.display()
+            ))
         );
-        println!("  (no button needed; DTR/RTS resets the board)");
+        ui::outln!(
+            "{}",
+            ui::dim("  (no button needed; DTR/RTS resets the board)")
+        );
     } else {
         // picotool's `-o` is an absolute address, not a flash offset.
         // An offset is rejected with "invalid memory range
         // 0x00100000-..." (seen on Pico 2 W;
         // docs/verification-report.md §9). XIP starts at 0x1000_0000.
         let addr = XIP_BASE + u64::from(sl.offset);
-        println!("-> flash: picotool load -o {addr:#x} {}", image.display());
-        println!("  (hold BOOTSEL while plugging in USB first)");
+        ui::outln!(
+            "{} flash: {}",
+            ui::step("->"),
+            ui::cmd(format_args!(
+                "picotool load -o {addr:#x} {}",
+                image.display()
+            ))
+        );
+        ui::outln!(
+            "{}",
+            ui::dim("  (hold BOOTSEL while plugging in USB first)")
+        );
     }
 }
 

@@ -35,6 +35,7 @@ use std::path::PathBuf;
 
 use crate::manifest::Manifest;
 use crate::pack;
+use crate::ui;
 use wasmicon_core::generated::ErrorCode;
 use wasmicon_core::generated::gpio::{Level, PinMode};
 use wasmicon_core::generated::i2c::Speed;
@@ -328,7 +329,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         opts.manifest.as_ref(),
         &asset_checks(opts.manifest.as_ref()),
         crate::fw::store::manifest,
-        &mut |text| print!("{text}"),
+        &mut |text| ui::out!("{text}"),
     )
 }
 
@@ -362,6 +363,10 @@ pub fn report(
     emit(&out);
 
     let common = facts.failures() + missing;
+    ui::record("file", name);
+    ui::record("wasm_len", &wasm.len());
+    ui::record("module", &ModuleJson::of(&facts, assets, common));
+    let mut shown = Vec::new();
     let mut all_ok = common == 0;
     for &board in boards {
         // With a `[firmware]` pin, the pinned build's limits (docs/firmware-manager.md §7).
@@ -377,14 +382,167 @@ pub fn report(
             );
         }
         let mut out = String::from("\n");
-        if let Some(n) = note {
+        if let Some(n) = &note {
             let _ = writeln!(out, "{}: {n}", board.name);
         }
         let fit_fails = verdict_report(&mut out, &v, &facts, common, judged, declared, assets);
         emit(&out);
         all_ok &= v.is_ok() && fit_fails == 0;
+        shown.push(BoardJson::of(&v, note, fit_fails, common));
+        ui::record("boards", &shown);
     }
     Ok(all_ok)
+}
+
+/// The module section of the `--json` document: what holds on every board.
+#[derive(serde::Serialize)]
+struct ModuleJson<'a> {
+    imports: Vec<ImportJson<'a>>,
+    /// `null` when there is a `run` export of the right type, else why not.
+    run_export_error: Option<String>,
+    memory_export: bool,
+    /// The initial pages of the module's memory; `null` without one.
+    memory_pages: Option<u32>,
+    table_elems: Option<u32>,
+    assets: Vec<AssetJson<'a>>,
+    /// Failures that hold on every board (imports, exports, memory, asset
+    /// files).
+    failures: usize,
+}
+
+#[derive(serde::Serialize)]
+struct ImportJson<'a> {
+    module: &'a str,
+    name: &'a str,
+    /// Whether it links.
+    ok: bool,
+    /// `unknown`, `signature`, `not_a_function` or `bad_type_index` when it
+    /// does not; `as_abort` for AssemblyScript's `env.abort`, which links.
+    problem: Option<&'static str>,
+    /// With `signature`: the signature the import table has.
+    want: Option<&'static str>,
+}
+
+#[derive(serde::Serialize)]
+struct AssetJson<'a> {
+    name: &'a str,
+    path: &'a std::path::Path,
+    /// `null` when there is no file there.
+    len: Option<u64>,
+}
+
+impl<'a> ModuleJson<'a> {
+    fn of(f: &'a Facts, assets: &'a [AssetCheck], failures: usize) -> Self {
+        Self {
+            imports: f
+                .imports
+                .iter()
+                .map(|i| {
+                    let (problem, want) = match &i.state {
+                        ImportState::Ok => (None, None),
+                        ImportState::Unknown => (Some("unknown"), None),
+                        ImportState::SigMismatch { want } => (Some("signature"), Some(*want)),
+                        ImportState::AsAbort => (Some("as_abort"), None),
+                        ImportState::NotAFunc => (Some("not_a_function"), None),
+                        ImportState::BadTypeIndex { .. } => (Some("bad_type_index"), None),
+                    };
+                    ImportJson {
+                        module: &i.module,
+                        name: &i.name,
+                        ok: !i.state.is_failure(),
+                        problem,
+                        want,
+                    }
+                })
+                .collect(),
+            run_export_error: match &f.run_export {
+                Some(Ok(())) => None,
+                Some(Err(e)) => Some(e.clone()),
+                None => Some("missing".to_string()),
+            },
+            memory_export: f.has_memory_export,
+            memory_pages: f.mem_pages,
+            table_elems: f.table_elems,
+            assets: assets
+                .iter()
+                .map(|a| AssetJson {
+                    name: &a.name,
+                    path: &a.path,
+                    len: a.len,
+                })
+                .collect(),
+            failures,
+        }
+    }
+}
+
+/// A board of the `--json` document.
+#[derive(serde::Serialize)]
+struct BoardJson {
+    board: &'static str,
+    /// Whether the app runs on this board: its own checks and the module's.
+    ok: bool,
+    /// Which profile was judged, with a `[firmware]` pin.
+    note: Option<String>,
+    /// The stage that failed, or `instantiate` when every stage passed.
+    stage: String,
+    /// The board's page limit when validate passed.
+    page_limit: Option<u32>,
+    validate_error: Option<String>,
+    unimplemented: Vec<String>,
+    missing_declared_roles: Vec<String>,
+    display: Option<Outcome<String>>,
+    touch: Option<Outcome<String>>,
+    uart: Option<Outcome<String>>,
+    /// With `[runtime] jit`: the compiled code's size, or why it does not fit.
+    jit: Option<Outcome<usize>>,
+    /// The app slot and assets slot checks that failed.
+    fit_failures: usize,
+}
+
+/// A check that gives a value or a reason.
+#[derive(serde::Serialize)]
+struct Outcome<T> {
+    ok: bool,
+    value: Option<T>,
+    error: Option<String>,
+}
+
+impl<T: Clone> Outcome<T> {
+    fn of(r: Option<&std::result::Result<T, String>>) -> Option<Self> {
+        r.map(|r| match r {
+            Ok(v) => Self {
+                ok: true,
+                value: Some(v.clone()),
+                error: None,
+            },
+            Err(e) => Self {
+                ok: false,
+                value: None,
+                error: Some(e.clone()),
+            },
+        })
+    }
+}
+
+impl BoardJson {
+    fn of(v: &Verdict, note: Option<String>, fit_failures: usize, common: usize) -> Self {
+        Self {
+            board: v.board,
+            ok: common == 0 && v.is_ok() && fit_failures == 0,
+            note,
+            stage: v.stage.label().to_string(),
+            page_limit: v.validate.as_ref().ok().copied(),
+            validate_error: v.validate.as_ref().err().cloned(),
+            unimplemented: v.unimplemented.clone(),
+            missing_declared_roles: v.missing_declared_roles.clone(),
+            display: Outcome::of(v.display.as_ref()),
+            touch: Outcome::of(v.touch.as_ref()),
+            uart: Outcome::of(v.uart.as_ref()),
+            jit: Outcome::of(v.jit.as_ref()),
+            fit_failures,
+        }
+    }
 }
 
 /// Decodes and extracts the board-independent facts.
@@ -614,6 +772,66 @@ pub fn instantiate_tier(
     p: &Profile,
     jit: bool,
 ) -> std::result::Result<Option<usize>, (Stage, String)> {
+    // Without the `memory.grow` probe: `check`, `deploy` and Studio call
+    // this for every board and only want the verdict.
+    measure(wasm, p, jit, false).map(|u| u.compiled)
+}
+
+/// How much of a board's arena an app takes when it starts, measured by
+/// `instantiate_tier`'s own sequence (`wasmicon slots` draws it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArenaUse {
+    /// The board's arena (`Profile::arena`).
+    pub capacity: usize,
+    /// The copy of the app on a board that reads its slot into RAM
+    /// (`SlotRead::Copy`), else 0.
+    pub app_copy: usize,
+    /// Everything else taken before linear memory: the decoded module, the
+    /// validate tables, `Exec`'s stacks, the JIT code.
+    pub runtime: usize,
+    /// Linear memory's initial pages, in bytes.
+    pub memory: usize,
+    /// How many pages `memory.grow` can still add: tried on the instantiated
+    /// memory itself, so the rest of the arena, the board's
+    /// `max_memory_pages` and the module's own maximum all count. 0 without
+    /// a memory.
+    pub grow_pages: u32,
+    /// The JIT code's size when `jit` was set (part of `runtime`).
+    pub compiled: Option<usize>,
+}
+
+impl ArenaUse {
+    /// Bytes in use once the app has started.
+    #[must_use]
+    pub fn used(&self) -> usize {
+        self.app_copy + self.runtime + self.memory
+    }
+}
+
+/// `instantiate_tier`, also returning what the arena holds at the start.
+/// Linear memory takes the rest of the arena, so the arena is measured
+/// before `instantiate`; the table and the globals `instantiate` allocates
+/// first (a few bytes per element) are not counted in `runtime`, but they
+/// are in `grow_pages`.
+///
+/// # Errors
+/// As `instantiate_with`.
+pub fn arena_use(
+    wasm: &[u8],
+    p: &Profile,
+    jit: bool,
+) -> std::result::Result<ArenaUse, (Stage, String)> {
+    measure(wasm, p, jit, true)
+}
+
+/// `arena_use`; `grow_pages` is only probed with `grow` (else 0), since the
+/// probe grows memory a page at a time to the end of the arena.
+fn measure(
+    wasm: &[u8],
+    p: &Profile,
+    jit: bool,
+    grow: bool,
+) -> std::result::Result<ArenaUse, (Stage, String)> {
     let mut buf = vec![0u8; p.arena];
     let mut scratch_buf = vec![0u8; p.scratch];
     let mut arena = Arena::new(&mut buf);
@@ -625,11 +843,14 @@ pub fn instantiate_tier(
     // is reproduced here. Without this the headroom is overestimated by the
     // app's size, producing exactly the "`check` passes but instantiate fails
     // on hardware" that this function exists to prevent.
-    if p.slot.is_some_and(|sl| sl.read == SlotRead::Copy) {
+    let app_copy = if p.slot.is_some_and(|sl| sl.read == SlotRead::Copy) {
         arena
             .alloc_bytes(wasm.len())
             .map_err(|e| (Stage::Instantiate, reason(e)))?;
-    }
+        wasm.len()
+    } else {
+        0
+    };
 
     let m = decode::decode(wasm, &mut arena).map_err(|e| (Stage::Decode, reason(e)))?;
     let v = validate::validate(&m, &p.config, &mut arena, &mut scratch)
@@ -649,11 +870,35 @@ pub fn instantiate_tier(
     // `unimplemented` row: on the board it is a link error
     // (docs/device-layer.md §6), and one row says so instead of two.
     let mut hal = Hal::new(LinkBoard, false).with_roles(wasmicon_host::hal::host_roles());
+    let runtime = arena.used() - app_copy;
+    let memory = m
+        .mems
+        .first()
+        // Saturating: on wasm32 (Studio) a 65536-page module would overflow.
+        .map_or(0, |l| {
+            (l.min as usize).saturating_mul(wasmicon_core::instance::PAGE_SIZE)
+        });
     // Linear memory is taken from the rest of the arena here. If it does not
     // fit, this fails the same way hardware does (which is the point).
-    let _inst = instantiate(m, v, &p.config, &mut arena, &mut hal)
+    let mut inst = instantiate(m, v, &p.config, &mut arena, &mut hal)
         .map_err(|e| (Stage::Instantiate, reason(e)))?;
-    Ok(compiled)
+    // The runtime's own `memory.grow`, a page at a time, decides how far the
+    // app can grow; nothing here restates its limits.
+    let grow_pages = inst.memory.as_mut().filter(|_| grow).map_or(0, |mem| {
+        let mut n = 0;
+        while mem.grow(1).is_some() {
+            n += 1;
+        }
+        n
+    });
+    Ok(ArenaUse {
+        capacity: p.arena,
+        app_copy,
+        runtime,
+        memory,
+        grow_pages,
+        compiled,
+    })
 }
 
 /// The board `instantiate_tier` links against. `instantiate` resolves the
@@ -828,7 +1073,7 @@ fn module_report(
     declared: Option<&[String]>,
     assets: &[AssetCheck],
 ) -> usize {
-    let _ = writeln!(out, "{name}  {} B", thousands(wasm.len()));
+    let _ = writeln!(out, "{}  {} B", ui::em(name), thousands(wasm.len()));
     out.push('\n');
 
     row(
@@ -876,7 +1121,11 @@ fn module_report(
                 }
                 ImportState::Ok | ImportState::AsAbort => continue,
             };
-            let _ = writeln!(out, "         - {}/{}  {what}", i.module, i.name);
+            let _ = writeln!(
+                out,
+                "         - {}  {what}",
+                ui::bad(format_args!("{}/{}", i.module, i.name))
+            );
         }
     }
 
@@ -950,7 +1199,7 @@ fn module_report(
             let _ = writeln!(
                 out,
                 "         - {}  not found at {}",
-                a.name,
+                ui::bad(&a.name),
                 a.path.display()
             );
         }
@@ -961,7 +1210,11 @@ fn module_report(
     // ones are board-specific.
     let common = f.failures() + missing.len();
     if common > 0 {
-        let _ = writeln!(out, "-> fails on every board ({common} failures)");
+        let _ = writeln!(
+            out,
+            "{}",
+            ui::bad(format_args!("-> fails on every board ({common} failures)"))
+        );
     }
     missing.len()
 }
@@ -978,7 +1231,7 @@ fn verdict_report(
     declared: Option<&[String]>,
     assets: &[AssetCheck],
 ) -> usize {
-    let _ = writeln!(out, "[{}]", v.board);
+    let _ = writeln!(out, "{}", ui::step(format_args!("[{}]", v.board)));
 
     match (&v.validate, f.mem_pages) {
         // A module without a memory definition is not "0 pages fit" (the
@@ -1130,12 +1383,25 @@ fn verdict_report(
     }
 
     let _ = match (v.fails() + fit_fails, common) {
-        (0, 0) => writeln!(out, "-> pass"),
-        (0, n) => writeln!(out, "-> fail ({n} common to every board; reported above)"),
-        (m, 0) => writeln!(out, "-> fail ({m} on this board)"),
+        (0, 0) => writeln!(out, "{}", ui::good("-> pass")),
+        (0, n) => writeln!(
+            out,
+            "{}",
+            ui::bad(format_args!(
+                "-> fail ({n} common to every board; reported above)"
+            ))
+        ),
+        (m, 0) => writeln!(
+            out,
+            "{}",
+            ui::bad(format_args!("-> fail ({m} on this board)"))
+        ),
         (m, n) => writeln!(
             out,
-            "-> fail ({m} on this board + {n} common to every board)"
+            "{}",
+            ui::bad(format_args!(
+                "-> fail ({m} on this board + {n} common to every board)"
+            ))
         ),
     };
     fit_fails
@@ -1144,12 +1410,24 @@ fn verdict_report(
 /// Aligns the columns. `{:<n}` counts characters, not terminal columns;
 /// `display_width` keeps the alignment correct if a wide character ever
 /// appears in a cell.
+///
+/// The note is the last column, so it is the only one styled here: an `ok`
+/// and a `<- fails ...` marker, the two a reader scans the report for.
+/// Styling a padded cell would let the escapes count as columns.
 fn row(out: &mut String, label: &str, value: &str, note: &str) {
     if note.is_empty() {
         let _ = writeln!(out, "{}{value}", pad(label, 9));
-    } else {
-        let _ = writeln!(out, "{}{}{note}", pad(label, 9), pad(value, 44));
+        return;
     }
+    let _ = write!(out, "{}{}", pad(label, 9), pad(value, 44));
+    let _ = if note == "ok" {
+        writeln!(out, "{}", ui::good(note))
+    } else if let Some(at) = note.find("<- fails") {
+        let (before, marker) = note.split_at(at);
+        writeln!(out, "{before}{}", ui::bad(marker))
+    } else {
+        writeln!(out, "{note}")
+    };
 }
 
 /// Pads with spaces to width `w`, always leaving at least one space (a value
@@ -1185,7 +1463,7 @@ fn is_wide(c: char) -> bool {
         | 0xFFE0..=0xFFE6)
 }
 
-fn thousands(n: usize) -> String {
+pub(crate) fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {

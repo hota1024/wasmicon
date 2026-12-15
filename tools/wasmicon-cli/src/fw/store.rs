@@ -9,9 +9,25 @@
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
+use crate::ui;
+
+use super::BuildJson;
 use super::manifest::{Build, Manifest};
+
+/// A build `fw install` installed, in its `--json` document.
+#[derive(serde::Serialize)]
+struct InstalledJson {
+    #[serde(flatten)]
+    build: BuildJson,
+    /// Fetched by this run; `false` for one that was installed already.
+    downloaded: bool,
+    /// The file matched the manifest's SHA-256, a fetched one before it was
+    /// kept and one installed already when it was looked at again. Always
+    /// `true`: a file that does not match fails the command.
+    verified: bool,
+}
 
 /// Where releases are downloaded from: `<base>/v<version>/<file>`.
 pub const RELEASES: &str = "https://github.com/hota1024/wasmicon/releases/download";
@@ -46,8 +62,9 @@ pub fn check_version(v: &str) -> Result<()> {
 }
 
 /// Fetches `name` of release `version` into `dest`: from a local directory
-/// when `WASMICON_FW_SOURCE` names one, else over HTTPS with `curl`.
-fn fetch(version: &str, name: &str, dest: &Path) -> Result<()> {
+/// when `WASMICON_FW_SOURCE` names one, else over HTTPS with `curl`. `size`
+/// (from the manifest) is the length of the progress bar on a terminal.
+fn fetch(version: &str, name: &str, dest: &Path, size: Option<u64>) -> Result<()> {
     let source = std::env::var("WASMICON_FW_SOURCE").ok();
     if let Some(dir) = source.as_deref().filter(|s| !s.contains("://")) {
         std::fs::copy(Path::new(dir).join(name), dest)
@@ -56,15 +73,44 @@ fn fetch(version: &str, name: &str, dest: &Path) -> Result<()> {
     }
     let base = source.as_deref().unwrap_or(RELEASES);
     let url = format!("{base}/v{version}/{name}");
-    let ok = Command::new("curl")
+    let progress = ui::progress(&format!("downloading {name}"), size);
+    // curl's own message is taken, not passed through: on a terminal it
+    // would be written into the progress line.
+    let mut child = Command::new("curl")
         .args(["-fsSL", "--retry", "2", "-o"])
         .arg(dest)
         .arg(&url)
-        .status()
-        .context("cannot start curl (run `wasmicon doctor`)")?
-        .success();
-    if !ok {
-        bail!("cannot download `{url}`");
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("cannot start curl (run `wasmicon doctor`)")?;
+    // What curl said is only for the error below. Read while it runs: a
+    // pipe holds only so much, and curl writing more would wait on it
+    // forever while this waits on curl.
+    let said = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut said = String::new();
+            let _ = std::io::Read::read_to_string(&mut e, &mut said);
+            said
+        })
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait().context("cannot wait for curl")? {
+            break status;
+        }
+        if progress.is_drawn() {
+            progress.set(std::fs::metadata(dest).map_or(0, |m| m.len()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let said = said.and_then(|t| t.join().ok()).unwrap_or_default();
+    drop(progress);
+    if !status.success() {
+        let said = said.trim();
+        if said.is_empty() {
+            bail!("cannot download `{url}`");
+        }
+        bail!("cannot download `{url}`: {said}");
     }
     Ok(())
 }
@@ -111,13 +157,14 @@ pub fn installed(version: &str, b: &Build) -> Result<Option<PathBuf>> {
 /// # Errors
 /// When a download fails, a file does not match, or nothing is selected.
 pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build>> {
+    ui::record("version", version);
     check_version(version)?;
     let dir = root()?.join(version);
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create `{}`", dir.display()))?;
     // A release's manifest is replaced whole, not changed, so it needs no
     // lock; the `.part` names are this process's own.
     let tmp = part(&dir, "manifest.toml");
-    fetch(version, "manifest.toml", &tmp)?;
+    fetch(version, "manifest.toml", &tmp, None)?;
     let text = std::fs::read_to_string(&tmp)?;
     let m = Manifest::parse(&text)?;
     if m.version != version {
@@ -128,12 +175,23 @@ pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build
     if chosen.is_empty() {
         bail!("release {version} has no build that matches");
     }
+    // Recorded again after each build, so a failure keeps the ones before.
+    let mut done: Vec<InstalledJson> = Vec::new();
+    let mut note = |b: &Build, downloaded: bool| {
+        done.push(InstalledJson {
+            build: BuildJson::of(&b.entry, &dir.join(&b.entry.file)),
+            downloaded,
+            verified: true,
+        });
+        ui::record("builds", &done);
+    };
     for b in &chosen {
         if installed(version, b).ok().flatten().is_some() {
+            note(b, false);
             continue;
         }
         let part = part(&dir, &b.entry.file);
-        fetch(version, &b.entry.file, &part)?;
+        fetch(version, &b.entry.file, &part, Some(b.entry.size))?;
         let got = super::sha256_file(&part)?;
         if got != b.entry.sha256 {
             let _ = std::fs::remove_file(&part);
@@ -144,6 +202,7 @@ pub fn install(version: &str, pick: impl Fn(&Build) -> bool) -> Result<Vec<Build
             );
         }
         std::fs::rename(&part, dir.join(&b.entry.file))?;
+        note(b, true);
     }
     Ok(chosen)
 }
@@ -209,14 +268,19 @@ impl Drop for Lock {
 /// toolchain) is refused unless `replace`: the board may run the old one,
 /// and the RTT capture reads the stored ELF. The new manifest is written
 /// and checked before either file is renamed into place, so a failure
-/// before the renames leaves the store as it was. Returns the stored file
-/// and its size.
+/// before the renames leaves the store as it was. Returns the stored file,
+/// its size and its SHA-256.
 ///
 /// # Errors
 /// When the store cannot be written, a manifest of `version` is there but
 /// cannot be read or is of another version, or the build is there with
 /// other bytes and `replace` is not set.
-pub fn add(version: &str, mut b: Build, file: &Path, replace: bool) -> Result<(PathBuf, u64)> {
+pub fn add(
+    version: &str,
+    mut b: Build,
+    file: &Path,
+    replace: bool,
+) -> Result<(PathBuf, u64, String)> {
     check_version(version)?;
     let dir = root()?.join(version);
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create `{}`", dir.display()))?;
@@ -252,6 +316,7 @@ pub fn add(version: &str, mut b: Build, file: &Path, replace: bool) -> Result<(P
             );
         }
         let size = b.entry.size;
+        let sha256 = b.entry.sha256.clone();
         m.builds.retain(|x| x.entry.id != b.entry.id);
         m.builds.push(b);
         m.builds.sort_by(|x, y| x.entry.id.cmp(&y.entry.id));
@@ -265,7 +330,7 @@ pub fn add(version: &str, mut b: Build, file: &Path, replace: bool) -> Result<(P
             .with_context(|| format!("cannot write `{}`", dest.display()))?;
         std::fs::rename(&m_part, dir.join("manifest.toml"))
             .with_context(|| format!("cannot write the manifest in `{}`", dir.display()))?;
-        Ok((dest, size))
+        Ok((dest, size, sha256))
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&elf_part);
@@ -274,7 +339,8 @@ pub fn add(version: &str, mut b: Build, file: &Path, replace: bool) -> Result<(P
     written
 }
 
-/// Every installed build, as `(version, build, file)`, sorted by ID.
+/// Every installed build, as `(version, build, file)`, sorted by ID; also
+/// the `builds` of the `--json` document of `fw list`, its only caller.
 ///
 /// # Errors
 /// When the store cannot be read.
@@ -282,6 +348,7 @@ pub fn list() -> Result<Vec<(String, Build, PathBuf)>> {
     let root = root()?;
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(&root) else {
+        ui::record("builds", &Vec::<BuildJson>::new());
         return Ok(out);
     };
     for e in entries.flatten() {
@@ -297,5 +364,10 @@ pub fn list() -> Result<Vec<(String, Build, PathBuf)>> {
         }
     }
     out.sort_by(|a, b| a.1.entry.id.cmp(&b.1.entry.id));
+    let listed: Vec<BuildJson> = out
+        .iter()
+        .map(|(_, b, path)| BuildJson::of(&b.entry, path))
+        .collect();
+    ui::record("builds", &listed);
     Ok(out)
 }

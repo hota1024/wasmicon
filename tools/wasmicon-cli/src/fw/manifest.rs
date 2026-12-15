@@ -173,6 +173,7 @@ impl Manifest {
 /// When a fragment cannot be read, names an unknown profile or another
 /// version, or the manifest cannot be written.
 pub fn write(dir: &Path, version: &str) -> Result<Manifest> {
+    crate::ui::record("version", version);
     let mut builds = Vec::new();
     let mut names: Vec<_> = std::fs::read_dir(dir)
         .with_context(|| format!("cannot read `{}`", dir.display()))?
@@ -207,5 +208,12 @@ pub fn write(dir: &Path, version: &str) -> Result<Manifest> {
     Manifest::parse(&text)?;
     let out = dir.join("manifest.toml");
     std::fs::write(&out, text).with_context(|| format!("cannot write `{}`", out.display()))?;
+    crate::ui::record("manifest", &out.to_string_lossy());
+    let listed: Vec<super::BuildJson> = m
+        .builds
+        .iter()
+        .map(|b| super::BuildJson::of(&b.entry, &dir.join(&b.entry.file)))
+        .collect();
+    crate::ui::record("builds", &listed);
     Ok(m)
 }

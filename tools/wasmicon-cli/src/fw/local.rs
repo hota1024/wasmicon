@@ -19,6 +19,7 @@
 //!   and formats, not from the source built, so only a source of the CLI's
 //!   own version is stored; another version is built by its own CLI.
 
+use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -207,17 +208,30 @@ pub fn fetch_source(version: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(&src).with_context(|| format!("cannot create `{}`", src.display()))?;
     let part = store::part(&src, &tag);
     let _ = std::fs::remove_dir_all(&part);
-    eprintln!("-> fetching {tag} from {repo}");
-    let ok = Command::new("git")
-        .args(["clone", "--quiet", "--depth", "1", "--branch", &tag])
-        .arg(&repo)
-        .arg(&part)
-        .status()
-        .context("cannot start git")?
-        .success();
-    if !ok {
+    ui::errln!("{} fetching {} from {repo}", ui::step("->"), ui::em(&tag));
+    let out = {
+        // Nothing counts bytes here, so the time taken, not a byte count.
+        let _progress = ui::busy(&format!("cloning {tag}"));
+        // git's message is taken, not passed through, so that it is not
+        // written into the progress line; and git may not ask for a
+        // password, which would be hidden under it.
+        Command::new("git")
+            .args(["clone", "--quiet", "--depth", "1", "--branch", &tag])
+            .arg(&repo)
+            .arg(&part)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .context("cannot start git")?
+    };
+    if !out.status.success() {
         let _ = std::fs::remove_dir_all(&part);
-        bail!("cannot fetch the tag `{tag}` of `{repo}`");
+        let said = String::from_utf8_lossy(&out.stderr);
+        let said = said.trim();
+        if said.is_empty() {
+            bail!("cannot fetch the tag `{tag}` of `{repo}`");
+        }
+        bail!("cannot fetch the tag `{tag}` of `{repo}`: {said}");
     }
     if let Err(e) = std::fs::rename(&part, &dir) {
         let _ = std::fs::remove_dir_all(&part);
@@ -265,6 +279,10 @@ pub enum Outcome {
 /// be written.
 pub fn build(opts: &Options) -> Result<Outcome> {
     let p = opts.board;
+    ui::record("board", p.name);
+    ui::record("variant", &opts.variant.name());
+    ui::record("backends", &opts.backends);
+    ui::record("source", &opts.source.to_string_lossy());
     let dir = super::port_of(p).0;
     let have = super::port_version(&opts.source, p)?;
     if let Some(want) = &opts.version
@@ -282,8 +300,11 @@ pub fn build(opts: &Options) -> Result<Outcome> {
     if *dirty {
         let name = format!("{have}+dev");
         let id = super::build_id(&name, p, opts.variant);
+        ui::record("id", &id);
+        ui::record("stored", &false);
         let argv = super::local_argv(p, opts.variant, &opts.backends);
         let elf = super::run_build(&opts.source, p, &id, &name, argv, None)?;
+        ui::record("elf", &elf.to_string_lossy());
         return Ok(Outcome::Dirty { id, elf });
     }
     if have != CLI_VERSION {
@@ -296,6 +317,8 @@ pub fn build(opts: &Options) -> Result<Outcome> {
     }
     let name = build_name(&have, head, &opts.backends)?;
     let id = super::build_id(&name, p, opts.variant);
+    ui::record("id", &id);
+    ui::record("stored", &false);
     let file = super::file_name(&name, p, opts.variant);
     // The ELF is copied out of the port's target as soon as cargo ends,
     // and stored from that copy (`run_build`).
@@ -313,7 +336,7 @@ pub fn build(opts: &Options) -> Result<Outcome> {
                 opts.source.display()
             );
         }
-        let entry = Entry {
+        let mut entry = Entry {
             id: id.clone(),
             profile: p.name.to_string(),
             variant: opts.variant.name(),
@@ -324,15 +347,20 @@ pub fn build(opts: &Options) -> Result<Outcome> {
             git: super::git_describe(&opts.source),
             flash: Vec::new(),
         };
-        store::add(
+        let (path, size, sha256) = store::add(
             &name,
             Build {
-                entry,
+                entry: entry.clone(),
                 facts: facts(p, &opts.backends),
             },
             &stage,
             opts.replace,
-        )
+        )?;
+        entry.size = size;
+        entry.sha256 = sha256;
+        ui::record("stored", &true);
+        ui::record("build", &super::BuildJson::of(&entry, &path));
+        Ok((path, size))
     })();
     let _ = std::fs::remove_file(&stage);
     if stored.is_err() {

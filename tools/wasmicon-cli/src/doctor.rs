@@ -7,6 +7,7 @@
 //! It only reports; the exit code is always 0. What counts as "required"
 //! depends on which board comes next, so it is not decided here.
 
+use crate::ui;
 use anyhow::Result;
 use std::process::Command;
 
@@ -68,6 +69,24 @@ pub fn run() -> Result<bool> {
     let espflash = probe("espflash", &["--version"]);
     let probe_rs = probe("probe-rs", &["--version"]);
     let curl = probe("curl", &["--version"]);
+
+    // `--json`: each tool's version as it reported it (`null` when missing).
+    let tool = |name: &str, v: &Option<String>| Tool {
+        name: name.to_string(),
+        version: v.as_deref().map(|v| strip_name(name, v)),
+    };
+    ui::record(
+        "tools",
+        &[
+            tool("rustc", &rustc),
+            tool("asc", &asc),
+            tool("picotool", &picotool),
+            tool("espflash", &espflash),
+            tool("curl", &curl),
+            tool("probe-rs", &probe_rs),
+        ],
+    );
+    ui::record("wasm32_target", &wasm32);
 
     // Rust apps
     match &rustc {
@@ -132,7 +151,7 @@ pub fn run() -> Result<bool> {
         ),
     }
 
-    println!();
+    ui::outln!();
     let mut boards: Vec<&str> = Vec::new();
     if picotool.is_some() {
         boards.push("rp2040");
@@ -146,23 +165,52 @@ pub fn run() -> Result<bool> {
         boards.push("esp32p4");
         boards.push("esp32p4-psram");
     }
+    ui::record("flashable_boards", &boards);
+    ui::record(
+        "builds",
+        &[
+            ("rust", rustc.is_some() && wasm32),
+            ("assemblyscript", asc.is_some()),
+        ]
+        .into_iter()
+        .filter(|&(_, can)| can)
+        .map(|(lang, _)| lang)
+        .collect::<Vec<_>>(),
+    );
     if boards.is_empty() {
-        println!("-> no board can be flashed from here; apps can still be built, checked and run");
+        ui::outln!(
+            "{} no board can be flashed from here; apps can still be built, checked and run",
+            ui::warn("->")
+        );
     } else {
-        println!("-> boards that can be flashed: {}", boards.join(" / "));
+        ui::outln!(
+            "{} boards that can be flashed: {}",
+            ui::good("->"),
+            boards.join(" / ")
+        );
     }
     if rustc.is_some() && wasm32 {
-        println!("  Rust apps can be built");
+        ui::outln!("  Rust apps can be built");
     }
     if asc.is_some() {
-        println!("  AssemblyScript apps can be built");
+        ui::outln!("  AssemblyScript apps can be built");
     }
     Ok(true)
 }
 
+/// A tool in the `--json` document.
+#[derive(serde::Serialize)]
+struct Tool {
+    name: String,
+    version: Option<String>,
+}
+
 fn line(label: &str, value: &str, ok: bool) {
-    let mark = if ok { "ok  " } else { "--  " };
-    println!("{mark}{label:<10}{value}");
+    if ok {
+        ui::outln!("{}  {label:<10}{value}", ui::good("ok"));
+    } else {
+        ui::outln!("{}  {label:<10}{value}", ui::warn("--"));
+    }
 }
 
 #[cfg(test)]

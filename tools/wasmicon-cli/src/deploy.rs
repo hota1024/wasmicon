@@ -16,6 +16,7 @@
 //! The verdict and the image preparation (`prepare`) are separate from the
 //! flasher call (`run`); the former can be called from tests.
 
+use crate::ui;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -175,6 +176,9 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         bail!("no target board: pass --board or set [defaults] board in wasmicon.toml");
     };
     let board = pack::resolve_board(&name)?;
+    ui::record("board", board.name);
+    // Lossy: a path that is not UTF-8 would make serde fail.
+    ui::record("app", &opts.path.to_string_lossy());
 
     let wasm = std::fs::read(&opts.path)
         .with_context(|| format!("cannot read `{}`", opts.path.display()))?;
@@ -191,6 +195,7 @@ pub fn prepare(opts: &Options) -> Result<Plan> {
         crate::fw::store::manifest,
     )?;
     plan.writes = write_files(&opts.path, plan.slot.flasher, &plan.regions)?;
+    record_plan(&plan);
     Ok(plan)
 }
 
@@ -226,12 +231,16 @@ pub fn decide(
 ) -> Result<Plan> {
     // Never flash what does not run. Declared role names are part of the
     // guarantee (docs/app-workflow.md §4.7).
-    let facts = check::facts(wasm)?;
+    // `check_passed` is recorded at each verdict so that the document of a
+    // deploy that stopped on one tells it from a deploy that stopped on
+    // something else (a pin, the wiring).
+    let facts = check::facts(wasm).inspect_err(|_| ui::record("check_passed", &false))?;
     let declared: Option<&[String]> = manifest
         .filter(|m| !m.pin_roles.is_empty())
         .map(|m| m.pin_roles.as_slice());
     let provided = check::provided_roles(board, manifest);
     if facts.failures() > 0 {
+        ui::record("check_passed", &false);
         bail!(
             "check failed ({} failures common to every board); see `wasmicon check {shown}`",
             facts.failures(),
@@ -243,6 +252,7 @@ pub fn decide(
         crate::fw::judged_profile_from(manifest, board, installed)?;
     let verdict = check::judge(wasm, judged, &facts, declared, &provided, tables);
     if !verdict.is_ok() {
+        ui::record("check_passed", &false);
         bail!(
             "check failed ({} failures on {}); see `wasmicon check {shown} --board {}`",
             verdict.fails(),
@@ -258,12 +268,14 @@ pub fn decide(
     // does.
     let jit = manifest.is_some_and(|m| m.jit);
     if jit && let Err((_, e)) = check::instantiate_tier(wasm, judged, true) {
+        ui::record("check_passed", &false);
         bail!(
             "the JIT tier does not fit on {}: {e}; see `wasmicon check {shown} --board {}`",
             board.name,
             board.name
         );
     }
+    ui::record("check_passed", &true);
     let app = pack::build(wasm, jit);
     let slot = pack::fits(board, app.len())?;
     check_flash_baud(flags.flash_baud, slot.flasher)?;
@@ -398,11 +410,14 @@ pub const UART_FIRMWARE_NOTE: &str = "  note: the uart line needs a firmware who
      if it predates it";
 
 pub fn run(opts: &Options) -> Result<bool> {
+    // Set to `true` once the flasher succeeds, so the document of a deploy
+    // that stopped anywhere before says the write did not complete.
+    ui::record("flashed", &false);
     let plan = prepare(opts)?;
 
     print_summary(&plan, opts);
     for line in detail_lines(&plan) {
-        println!("{line}");
+        ui::outln!("{line}");
     }
 
     let mode = Mode::of(opts, plan.slot.flasher);
@@ -467,26 +482,32 @@ pub fn run(opts: &Options) -> Result<bool> {
                     (halt, monitor::rtt_chip(plan.board), port.as_deref())
                     && !monitor::espflash_reset(chip, p)
                 {
-                    eprintln!("  the board may be left in its bootloader by the read; press RST");
+                    ui::errln!(
+                        "{}",
+                        ui::warn(
+                            "  the board may be left in its bootloader by the read; press RST"
+                        )
+                    );
                 }
                 bail!("{why}");
             }
             (Gate::Go(note), Gate::Go(drivers)) => {
                 if let crate::fw::current::BoardBuild::Build(id) = &board {
-                    println!("  board runs: {id}");
+                    ui::record("board_build", id);
+                    ui::outln!("  board runs: {}", ui::em(id));
                 }
                 if let Some(n) = drivers {
-                    println!("{n}");
+                    ui::outln!("{n}");
                 }
                 if let Some(n) = note {
-                    println!("{n}");
-                    println!(
+                    ui::outln!("{n}");
+                    ui::outln!(
                         "       a firmware built without it runs the app interpreted; build one: {}",
-                        if opts.monitor && !opts.no_run {
+                        ui::cmd(if opts.monitor && !opts.no_run {
                             jit_trace_build_command(plan.board, opts.uart)
                         } else {
                             jit_build_command(plan.board)
-                        }
+                        })
                     );
                 }
             }
@@ -500,7 +521,7 @@ pub fn run(opts: &Options) -> Result<bool> {
     let session = if opts.monitor && !opts.no_run && !mode.shared_port {
         let port = monitor::choose(&monitor::ports(), opts.port.as_deref())?;
         let s = monitor::open(&port, monitor::DEFAULT_BAUD)?;
-        eprintln!("opened {} (before flashing)", s.port().display());
+        ui::errln!("opened {} (before flashing)", ui::em(s.port().display()));
         Some(s)
     } else {
         None
@@ -518,14 +539,18 @@ pub fn run(opts: &Options) -> Result<bool> {
     )? {
         return Ok(false);
     }
+    ui::record("flashed", &true);
 
     if opts.no_run {
-        println!("-> written; the app runs on the next reset");
+        ui::outln!("{} written; the app runs on the next reset", ui::good("->"));
         return Ok(true);
     }
 
     if let Some(target) = &rtt {
-        println!("-> resetting and capturing the trace over RTT:");
+        ui::outln!(
+            "{} resetting and capturing the trace over RTT:",
+            ui::step("->")
+        );
         let taken = monitor::run_rtt(
             target,
             &monitor::Options {
@@ -538,9 +563,12 @@ pub fn run(opts: &Options) -> Result<bool> {
             },
         );
         if taken.is_err() {
-            eprintln!(
-                "  the board may be parked in the bootloader (flashed with --after no-reset).\n  \
+            ui::errln!(
+                "{}",
+                ui::warn(
+                    "  the board may be parked in the bootloader (flashed with --after no-reset).\n  \
                  press RST or run deploy again"
+                )
             );
         }
         // The firmware's own lines go to RTT too, so the boot log's JIT line
@@ -553,7 +581,10 @@ pub fn run(opts: &Options) -> Result<bool> {
         // `espflash monitor` resets through DTR/RTS and then reads. The port
         // is not opened here (an open port makes espflash fail with
         // `Resource busy`).
-        println!("-> handing reset and capture to espflash monitor:");
+        ui::outln!(
+            "{} handing reset and capture to espflash monitor:",
+            ui::step("->")
+        );
         let args = espflash_monitor_args(chip, port.as_deref());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let taken = monitor::capture_cmd_stats(
@@ -573,9 +604,12 @@ pub fn run(opts: &Options) -> Result<bool> {
             // parked in the bootloader. Exiting silently looks like "powered
             // but nothing comes out" (`espflash reset` does not help: it
             // never exits; docs/verification-report.md §10).
-            eprintln!(
-                "  the board is parked in the bootloader (flashed with --after no-reset).\n  \
+            ui::errln!(
+                "{}",
+                ui::warn(
+                    "  the board is parked in the bootloader (flashed with --after no-reset).\n  \
                  press EN or run deploy again"
+                )
             );
         }
         return judge_capture(&plan, &taken?, monitor::Source::UartEsp);
@@ -584,20 +618,31 @@ pub fn run(opts: &Options) -> Result<bool> {
     // Both flashers have started the app by now (`write-bin` resets,
     // `picotool reboot` runs it).
     let Some(session) = session else {
-        println!("-> running. To capture the trace:");
+        ui::outln!("{} running. To capture the trace:", ui::good("->"));
         if mode.shared_port {
             // An ESP32 board traces over RTT (docs/decisions.md A-16).
-            println!(
-                "    wasmicon monitor --board {} -o app.log   # resets the board",
-                plan.board.name
+            ui::outln!(
+                "    {}   {}",
+                ui::cmd(format_args!(
+                    "wasmicon monitor --board {} -o app.log",
+                    plan.board.name
+                )),
+                ui::dim("# resets the board")
             );
         } else {
-            println!("    wasmicon monitor -o app.log   # then reset the board");
+            ui::outln!(
+                "    {}   {}",
+                ui::cmd("wasmicon monitor -o app.log"),
+                ui::dim("# then reset the board")
+            );
         }
-        println!("  next time, deploy --monitor does both in one step");
+        ui::outln!(
+            "{}",
+            ui::dim("  next time, deploy --monitor does both in one step")
+        );
         // The default build has no trace (docs/decisions.md A-20); the app
         // runs on it all the same, so this is only said.
-        println!(
+        ui::outln!(
             "  both need a firmware built with the trace (`wasmicon fw install` with `--variant {}`)",
             crate::fw::Variant {
                 trace: true,
@@ -608,7 +653,7 @@ pub fn run(opts: &Options) -> Result<bool> {
         return Ok(true);
     };
 
-    println!("-> running; capturing the trace:");
+    ui::outln!("{} running; capturing the trace:", ui::step("->"));
     let stats = monitor::capture_stats(
         session,
         &monitor::Options {
@@ -850,17 +895,59 @@ pub fn driver_gate(
 /// # Errors
 /// As `monitor::report`.
 pub fn judge_capture(plan: &Plan, stats: &monitor::Stats, source: monitor::Source) -> Result<bool> {
+    // `monitor::report` records the capture itself.
     let usable = monitor::report(stats, source, plan.jit)?;
+    let ok = usable && !(plan.jit && stats.no_jit);
+    ui::record("capture_ok", &ok);
     if plan.jit && stats.no_jit {
-        eprintln!(
-            "  the app asks for the JIT, but the firmware on {} has none, so it ran interpreted.\n  \
-             Build and flash a firmware with the tier, then deploy again:\n    {}",
-            plan.board.name,
-            jit_trace_build_command(plan.board, source != monitor::Source::Rtt)
+        ui::errln!(
+            "{}\n    {}",
+            ui::warn(format_args!(
+                "  the app asks for the JIT, but the firmware on {} has none, so it ran interpreted.\n  \
+                 Build and flash a firmware with the tier, then deploy again:",
+                plan.board.name
+            )),
+            ui::cmd(jit_trace_build_command(
+                plan.board,
+                source != monitor::Source::Rtt
+            ))
         );
         return Ok(false);
     }
     Ok(usable)
+}
+
+/// A file handed to the flasher, in the `--json` document.
+#[derive(serde::Serialize)]
+struct WriteJson {
+    path: String,
+    /// `None` for a UF2 file, which carries its own addresses.
+    offset: Option<u32>,
+    flash_len: usize,
+}
+
+/// Records the plan, before anything is flashed, so the document of a
+/// deploy that stops at the flasher or the capture still says what it was
+/// about to write.
+fn record_plan(plan: &Plan) {
+    ui::record("wasm_len", &plan.wasm_len);
+    ui::record("image_len", &plan.image_len);
+    ui::record("crc32", &plan.crc);
+    ui::record("jit", &plan.jit);
+    ui::record("slot", &pack::SlotJson::from(plan.slot));
+    let regions: Vec<pack::RegionJson> = plan.regions.iter().map(pack::RegionJson::from).collect();
+    ui::record("regions", &regions);
+    let writes: Vec<WriteJson> = plan
+        .writes
+        .iter()
+        .map(|w| WriteJson {
+            path: w.path.to_string_lossy().into_owned(),
+            offset: w.offset,
+            flash_len: w.flash_len,
+        })
+        .collect();
+    ui::record("files", &writes);
+    ui::record("flash_len", &plan.flash_len());
 }
 
 /// The command that builds a firmware with the JIT tier for `board`, from
@@ -892,21 +979,22 @@ pub fn jit_trace_build_command(board: &Profile, uart: bool) -> String {
 /// Offsets are flash offsets. The absolute address picotool works with
 /// means nothing on the ESP32 boards, which flash by offset.
 fn print_summary(plan: &Plan, opts: &Options) {
-    println!("{}", head_line(plan, &opts.path.display().to_string()));
+    ui::outln!("{}", head_line(plan, &opts.path.display().to_string()));
     let how = match (plan.slot.flasher, plan.writes.len()) {
         (Flasher::Picotool, _) => "one picotool load".to_string(),
         (Flasher::Espflash { .. }, 1) => "one espflash write-bin call".to_string(),
         (Flasher::Espflash { .. }, n) => format!("{n} espflash write-bin calls"),
     };
-    println!("  writes {} B to flash in {how}:", plan.flash_len());
+    ui::outln!("  writes {} B to flash in {how}:", plan.flash_len());
     for r in &plan.regions {
-        println!("{}", region_line(r));
+        ui::outln!("{}", region_line(r));
     }
     let gap = plan.flash_len() - plan.regions.iter().map(|r| r.bytes.len()).sum::<usize>();
     if gap > 0 {
-        println!(
+        ui::outln!(
             "    {:<11} {:>9}  {gap:>6} B of 0xff, so both go in one call",
-            "gap", ""
+            "gap",
+            ""
         );
     }
     let files: Vec<String> = plan
@@ -914,7 +1002,7 @@ fn print_summary(plan: &Plan, opts: &Options) {
         .iter()
         .map(|w| w.path.display().to_string())
         .collect();
-    println!("  files: {}", files.join(", "));
+    ui::outln!("  files: {}", files.join(", "));
 }
 
 /// The first line of the summary: the app, the board, the wasm size and the
@@ -1014,9 +1102,12 @@ fn write_slot(
             let reboot: Vec<&str> = reboot.iter().map(String::as_str).collect();
             let ok = spawn("picotool", &reboot)?;
             if !ok {
-                eprintln!(
-                    "  the app is written but the board is still in BOOTSEL; \
+                ui::errln!(
+                    "{}",
+                    ui::warn(
+                        "  the app is written but the board is still in BOOTSEL; \
                      run `picotool reboot` or deploy again"
+                    )
                 );
             }
             Ok(ok)
@@ -1040,17 +1131,23 @@ fn write_slot(
                         // Partway through the app, the slot fails its CRC and
                         // the firmware parks; before it, the old app and its
                         // table are intact.
-                        eprintln!(
-                            "  nothing past the app was written; the board may be parked in \
+                        ui::errln!(
+                            "{}",
+                            ui::warn(
+                                "  nothing past the app was written; the board may be parked in \
                              its loader. deploy again"
+                            )
                         );
                     } else if i > 0 {
                         // The new app with the previous table: on a reset it
                         // would drive the pins of another app's wiring.
-                        eprintln!(
-                            "  the app is written but its config slot is not. do not reset \
+                        ui::errln!(
+                            "{}",
+                            ui::warn(
+                                "  the app is written but its config slot is not. do not reset \
                              the board (the new app would run with the previous wiring \
                              table); it is parked in its loader. deploy again"
+                            )
                         );
                     }
                     return Ok(false);
@@ -1246,11 +1343,17 @@ fn espflash(args: &[String], flash_baud: Option<u32>) -> Result<bool> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let ok = spawn("espflash", &args)?;
     if !ok {
-        eprintln!("  if several serial ports exist, pick one with --port");
+        ui::errln!(
+            "{}",
+            ui::warn("  if several serial ports exist, pick one with --port")
+        );
         if let Some(b) = flash_baud {
-            eprintln!(
-                "  if it failed partway, the USB-serial bridge may not hold {b} baud; \
+            ui::errln!(
+                "{}",
+                ui::warn(format_args!(
+                    "  if it failed partway, the USB-serial bridge may not hold {b} baud; \
                  try a lower --flash-baud"
+                ))
             );
         }
     }
@@ -1262,11 +1365,14 @@ fn picotool(args: &[String]) -> Result<bool> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let ok = spawn("picotool", &args)?;
     if !ok {
-        eprintln!(
-            "  picotool reaches a board in BOOTSEL, or one running wasmicon firmware\n  \
+        ui::errln!(
+            "{}",
+            ui::warn(
+                "  picotool reaches a board in BOOTSEL, or one running wasmicon firmware\n  \
              with the reset interface. Other firmware: hold BOOTSEL while plugging in\n  \
              USB, then run again. With several Picos connected, pick one with --ser\n  \
              (its USB serial number, which `picotool info -a` lists)"
+            )
         );
     }
     Ok(ok)
@@ -1314,8 +1420,12 @@ pub fn picotool_load_args(
 
 /// Runs an external command. Not found is an error; failure is `false`.
 fn spawn(cmd: &str, args: &[&str]) -> Result<bool> {
-    let status = Command::new(cmd).args(args).status().with_context(|| {
-        format!("cannot start {cmd} (run `wasmicon doctor` to see what is installed)")
-    })?;
+    let status = Command::new(cmd)
+        .args(args)
+        .stdout(crate::ui::child_stdout())
+        .status()
+        .with_context(|| {
+            format!("cannot start {cmd} (run `wasmicon doctor` to see what is installed)")
+        })?;
     Ok(status.success())
 }

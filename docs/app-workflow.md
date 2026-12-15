@@ -804,9 +804,36 @@ offset  size  content
 
 `tools/wasmicon-cli` (root workspace, bin name `wasmicon`). Dependency crates are
 allowed (precedent: anyhow / wit-parser in `wasmicon-gen`). **"Zero dependencies, no
-`alloc`" is a constraint on `runtime/` only**, not on the CLI. Argument parsing
-follows `wasmicon-gen`: hand-written plus a `USAGE` constant. The flashers (picotool /
-espflash / probe-rs) are **invoked, never reimplemented**.
+`alloc`" is a constraint on `runtime/` only**, not on the CLI. The command line is
+declared with clap's derive in `src/main.rs` and turned into each command's own
+`Options`, so the library (which Wasmicon Studio also builds) knows nothing of clap.
+Every command has its own `--help` (`wasmicon <command> --help`). A usage error exits
+with status 2 and names the command it is in; a command that fails exits with 1, and
+so does one that finds no default in `wasmicon.toml` for what the command line left
+out (`tests/cli.rs`). The flashers (picotool / espflash / probe-rs) are **invoked, never
+reimplemented**.
+
+Output is status or data. Status lines (the plan, `-> ...` steps, reports, hints,
+errors) are styled through `anstream`: only on a terminal by default, with
+`--color auto|always|never` on every command and `NO_COLOR` / `CLICOLOR_FORCE` honored.
+Data (a trace on stdout, the bytes relayed from a board, a replay file, a line that
+quotes them) is written raw and never styled, whatever `--color` says, because other
+tools and the trace-equality checks read it (docs/abi-spec.md §9). With no terminal the bytes are
+the same as with no styles at all. A wait of the CLI's own (a firmware download, the
+source fetch of `fw build`, the console wait of `monitor --console`) gets a line that
+redraws itself, only when stderr is a terminal; a wait of espflash, picotool or cargo
+shows their own. `tools/wasmicon-cli/src/ui.rs` holds the rule;
+`tests/color.rs` and the crate's `clippy.toml` (no `std` print macros) check it.
+
+`--json`, on every command, is for a program: stdout then holds one JSON document
+written when the command ends, and nothing else. The document has `command` (as typed:
+`check`, `trace diff`, `fw install`), `ok` (the exit status), `error` when the command
+stopped on one, and the command's own fields with raw values (bytes as integers, board
+names, paths). Everything a person reads goes to stderr instead, the status lines, the
+board's bytes `monitor` relays, and the stdout of a tool wasmicon runs (espflash,
+picotool, cargo); a trace `run` writes is in the document. The document is never
+styled. A usage error (status 2) prints no document: the command did not run.
+`tests/json.rs` checks it.
 
 ### 4.2 Commands
 
@@ -833,6 +860,8 @@ existing thing that does the job today.
 | `trace diff a.log b.log [--ignore text]` | Normalizes and cross-checks. **Prints the first mismatching line** (traces are append-only, so that is closest to the cause). `--ignore` first drops, from both sides, each host call (`>` line and its `<` result) with a line containing the text, for log lines that differ by design (timings); a different number dropped is a mismatch. A log with no trace line whose identity line says `trace=off` is refused as a build without the trace, with the fix (docs/decisions.md A-20); `trace replay` does the same | `verify/diff-traces.sh` (**kept**; a test cross-checks that the CLI gives the same verdict) |
 | `size [target]` | Core code size | `tools/measure-size.sh` |
 | `doctor` | Toolchain check | Nothing |
+| `boards` | Lists the serial devices connected and what each one is, from the USB identity alone: a wasmicon firmware's console or control port (with the board its product string names), an ESP board's own USB-Serial-JTAG (the chip is not told by USB), a USB-serial adapter. Opens no port (opening an ESP chip's USB-Serial-JTAG can reset it) and runs no tool, so a Pico in BOOTSEL and a probe's SWD side are not listed, and the build a board runs is `fw current` | `ls /dev/cu.usb*` |
+| `slots <app.wasm> [--board X]... [--jit \| --no-jit]` | Draws, per board, how much of the app slot (flash) the slot image takes and how much of the arena (RAM) the app takes at the start: the copy of the app on a board that reads its slot into RAM, the runtime's tables and stacks (and the JIT code), and linear memory's initial pages, measured by `check`'s own sequence in a buffer of the board's size and with the `[firmware]` pin's limits, as `check` judges (§4.3). It also says how many pages `memory.grow` can still add, tried on the instantiated memory (the rest of the arena, the board's `max_memory_pages` and the module's maximum all count). `check --board` stays the verdict | Nothing |
 
 `monitor` **does not assume `usbserial`** when it reads UART0. The bridge on the ESP32-S3
 at hand is a CH343 and shows up as `/dev/cu.usbmodem*` (docs/TODO.md §1.1). The RTT

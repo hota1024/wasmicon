@@ -45,7 +45,7 @@ Power-cycle the board to start the app. DONE is at the top right (x from 640).
 
 The trace goes over RTT through the same USB-C, so `--monitor` in place of
 `--no-run` resets the board and captures it with probe-rs (`--elf <file>` for a
-firmware built by hand; see the `deploy` options in `wasmicon --help`). Only a
+firmware built by hand; see `wasmicon deploy --help`). Only a
 firmware built with `--features trace` (or the release's `trace` variant) sends
 a trace; the default build has none (docs/decisions.md A-20). UART0
 carries the log and the firmware's lines; on the Tab5 it reaches only the
