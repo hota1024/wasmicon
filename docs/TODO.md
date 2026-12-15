@@ -688,6 +688,11 @@ Written down for when a fix becomes necessary.
   `roles::parse_body` at boot, and `Limits::settle` falls back to `Wiring::EMPTY` (no roles, default bus
   pins). Such a board needs its app deployed again with the new CLI, which refuses those pins. No users
   have such a table today
+- **A Rust guest that uses `core::fmt` fails a strict MVP validator.** The precompiled `core` of the
+  sysroot is built with `reference-types`, so its `call_indirect`s carry a table index padded to five
+  bytes (docs/abi-spec.md §6.1). The runtime reads it as LEB128 and runs the app; `wasm-tools validate`
+  without `reference-types` rejects it. `apps/crates-rs` is the one sample that formats, and its test
+  validates with `reference-types` added. Removing it from the binary needs `-Zbuild-std` (nightly)
 - **`panic` reasons cannot reach the serial port on hardware**. The board owns the serial port and the panic handler cannot reach it. Runtime failures are caught and printed by `main`, so only bugs in the port itself end up here
 
 ---

@@ -1,0 +1,8 @@
+# App manifest (docs/app-workflow.md §4.7).
+# Needs no wiring: it writes to the console, the board's own USB port
+# (wit/console.wit). `wasmicon deploy` it, then read it with
+# `wasmicon monitor --console`.
+version = 1
+
+[requirements]
+pin-roles = []

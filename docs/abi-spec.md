@@ -198,7 +198,7 @@ MVP + `sign-extension` + `nontrapping-float-to-int` + `bulk-memory` (`memory.cop
 
 Not supported: SIMD, threads/atomics, exception-handling, tail-call, GC, the reference-types extension instructions (`ref.null`, `ref.func`, `table.get/set/grow/size/fill/copy/init`), multi-memory, memory64.
 
-> Note: recent Rust enables `reference-types` and `multivalue` by default on `wasm32-unknown-unknown`. With `reference-types` enabled, the table index of `call_indirect` is encoded as LEB128 (with a single table the value is 0, so the byte sequence is unchanged). The runtime reads the `call_indirect` table index as LEB128 and rejects anything other than 0. On the Rust side, use `-C target-feature=-reference-types`, or `-C target-cpu=mvp` plus the required features added individually with `+` (**the actual flags are defined in `tools/wasmicon-cli/src/flags.rs`, the source of truth**; docs/app-workflow.md §4.4).
+> Note: recent Rust enables `reference-types` and `multivalue` by default on `wasm32-unknown-unknown`. With `reference-types` enabled, the table index of `call_indirect` is encoded as LEB128. The value is 0 with a single table, but the linker may pad it to five bytes (`80 80 80 80 00`), which an MVP decoder rejects. Turning the feature off does not reach the precompiled `core` of the Rust sysroot: a guest that uses `core::fmt` gets padded table indices from it whatever its flags say. The runtime reads the `call_indirect` table index as LEB128 and rejects anything other than 0. On the Rust side, use `-C target-feature=-reference-types`, or `-C target-cpu=mvp` plus the required features added individually with `+` (**the actual flags are defined in `tools/wasmicon-cli/src/flags.rs`, the source of truth**; docs/app-workflow.md §4.4).
 
 ### 6.2 Memory
 
