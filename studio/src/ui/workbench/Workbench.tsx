@@ -1,9 +1,10 @@
 // The workbench: top bar, activity bar, side bar, the dock and the status bar.
 //
 // The frame follows VS Code (so the command palette, views and key bindings
-// are where users expect them), with the board and the Build / Deploy actions in
-// the top bar because every action targets one board. Editors and tool panels
-// live in the dock (dock.tsx), where any tab can be dragged to split the screen.
+// are where users expect them), with the board and the Build / Run / Deploy
+// actions in the top bar because every action targets one board. Editors and
+// tool panels live in the dock (dock.tsx), where any tab can be dragged to
+// split the screen.
 
 import { Allotment } from "allotment";
 import "allotment/dist/style.css";
@@ -154,6 +155,7 @@ function EmptyDock() {
     ["palette.open", "palette:showCommands"],
     ["palette.quickOpen", "palette:goToFile"],
     ["build.run", "build:command.build"],
+    ["device.run", "device:command.run"],
     ["device.deploy", "device:command.deploy"],
     ["view.togglePanel", "common:command.togglePanel"],
   ];

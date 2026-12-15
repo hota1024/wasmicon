@@ -61,6 +61,8 @@ export interface FlashState {
   gesture: GestureKind | null;
   /** The firmware this flash writes (its name as `flashFirmware` got it); null for an app. Kept across a retry. */
   firmware: string | null;
+  /** Whether Run started this deploy, so the Console is opened once the board is written. */
+  run: boolean;
   finishedAt: number | null;
 }
 
@@ -78,12 +80,22 @@ const idle: FlashState = {
   cancellable: true,
   gesture: null,
   firmware: null,
+  run: false,
   finishedAt: null,
 };
 
 export const useFlash = create<FlashState>()(() => ({ ...idle }));
 
 export type FlashMode = "device" | "simulated";
+
+export interface DeployOptions {
+  /**
+   * Runs once the board is written and reset, also when the write finishes
+   * only after the click an RP2350 asks for (`grantAndRetry`). Never after a
+   * simulated deploy, a failure or a cancel.
+   */
+  after?: () => Promise<void>;
+}
 
 /**
  * Which flasher writes `profile`, or the device-namespace error key that says
@@ -115,6 +127,8 @@ const rp2 = new Rp2Flasher();
 let controller: AbortController | null = null;
 /** The last request, so a flash interrupted for a click can run again with it. */
 let lastRequest: FlashRequest | null = null;
+/** What runs once the last request is written (Run opens the Console); kept with it for the retry. */
+let lastAfter: (() => Promise<void>) | null = null;
 
 const set = (p: Partial<FlashState>) => useFlash.setState(p);
 const fail = (error: string, extra: Partial<FlashState> = {}) =>
@@ -130,7 +144,7 @@ export function isFlashing(): boolean {
  * writes its slots and resets the board. Call it straight from the click (or
  * key press) handler.
  */
-export function deployApp(mode: FlashMode = "device"): Promise<void> {
+export function deployApp(mode: FlashMode = "device", options: DeployOptions = {}): Promise<void> {
   if (isFlashing()) return Promise.resolve();
   const { fs } = useProject.getState();
   if (!fs) return Promise.resolve();
@@ -147,8 +161,11 @@ export function deployApp(mode: FlashMode = "device"): Promise<void> {
   // Synchronous up to here: leaseEspPort may call requestPort, which needs this click.
   const flasher: Flasher =
     choice.kind === "simulated" ? new SimulatedFlasher() : choice.kind === "esp" ? new EspFlasher(leaseEspPort()) : rp2;
-  set({ ...idle, status: "building", board, simulated: flasher.simulated });
-  return buildAndFlash(flasher, board);
+  // A simulated write reaches no board, so nothing may follow it as if one had.
+  const after = flasher.simulated ? null : (options.after ?? null);
+  lastAfter = null;
+  set({ ...idle, status: "building", board, simulated: flasher.simulated, run: after !== null });
+  return buildAndFlash(flasher, board, after);
 }
 
 /**
@@ -178,12 +195,13 @@ export function flashFirmware(
     return Promise.resolve();
   }
   lastRequest = { board, regions, firmware: { version: name, bytes: new Uint8Array(0), ...(esp ? { esp } : {}) } };
+  lastAfter = null;
   // The click that started this is recent: leaseEspPort and Rp2Flasher may
   // show the browser's chooser.
   return runFlasher(choice.kind === "esp" ? new EspFlasher(leaseEspPort()) : rp2, lastRequest);
 }
 
-async function buildAndFlash(flasher: Flasher, board: string): Promise<void> {
+async function buildAndFlash(flasher: Flasher, board: string, after: (() => Promise<void>) | null): Promise<void> {
   const { fs } = useProject.getState();
   if (!fs) return fail(i18n.t("device:error.build"));
 
@@ -223,6 +241,7 @@ async function buildAndFlash(flasher: Flasher, board: string): Promise<void> {
   }
 
   lastRequest = { board, regions: plan.regions };
+  lastAfter = after;
   await runFlasher(flasher, lastRequest);
 }
 
@@ -248,6 +267,12 @@ async function runFlasher(flasher: Flasher, req: FlashRequest): Promise<void> {
     }
   } finally {
     controller = null;
+  }
+  // Only a request that was written; a retry after a click comes back here with the same request.
+  if (useFlash.getState().status === "done" && lastRequest === req && lastAfter) {
+    const after = lastAfter;
+    lastAfter = null;
+    await after();
   }
 }
 
@@ -286,6 +311,7 @@ export function cancelFlash(): void {
 useProject.subscribe((s, prev) => {
   if (s.meta?.id !== prev.meta?.id && !isFlashing()) {
     lastRequest = null;
+    lastAfter = null;
     useFlash.setState({ ...idle });
   }
 });

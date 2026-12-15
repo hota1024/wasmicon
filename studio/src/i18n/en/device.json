@@ -1,5 +1,6 @@
 {
   "command": {
+    "run": "Run: Deploy and Open the Console",
     "deploy": "Deploy",
     "deploySimulated": "Deploy (Simulated, No Board)",
     "cancelFlash": "Cancel Writing to the Board"
@@ -7,6 +8,8 @@
   "toolbar": {
     "build": "Build",
     "buildHint": "Compile the project",
+    "run": "Run",
+    "runHint": "Deploy, then open the board's console (wasmicon deploy, then wasmicon monitor --console)",
     "deploy": "Deploy",
     "deploying": "Deploying {{percent}}%",
     "flashingFirmware": "Flashing firmware {{percent}}%",
@@ -21,6 +24,7 @@
     "building": "Building and checking the app...",
     "summary": "What is written",
     "done": "Deployed the app ({{size}}) to {{board}} and reset it.",
+    "doneRun": "Deployed the app ({{size}}) to {{board}} and reset it. Its output shows in the Console once it is connected.",
     "doneFirmware": "Flashed the firmware ({{size}}) to {{board}}.",
     "doneSimulated": "Simulated deploy finished ({{size}}). Nothing was written to {{board}}.",
     "cancelled": "Cancelled.",

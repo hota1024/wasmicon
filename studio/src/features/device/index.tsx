@@ -1,7 +1,8 @@
-// Device feature: the Build and Deploy actions in the top bar, the progress of a write, and the device part of the status bar.
+// Device feature: the Build, Run and Deploy actions in the top bar, the progress of a write, and the device part of the status bar.
 //
 // Deploy is `wasmicon deploy`: it writes the app and config slots for real
-// (./flash.ts) and resets the board. Firmware is written by `flashFirmware`
+// (./flash.ts) and resets the board. Run is Deploy followed by the Console
+// (./run.ts), as `wasmicon monitor --console` after a deploy. Firmware is written by `flashFirmware`
 // (`wasmicon fw flash`), started from the firmware view, and shares the
 // progress shown here. The simulated deploy is a separate command; only it
 // shows the simulated badge, and every place that reports it says nothing
@@ -9,7 +10,7 @@
 
 import { Popover } from "@base-ui/react/popover";
 import { Progress } from "@base-ui/react/progress";
-import { CircleCheck, CircleX, Cpu, FlaskConical, Hammer, LoaderCircle, Plug, Unplug, Usb, Zap } from "lucide-react";
+import { CircleCheck, CircleX, Cpu, FlaskConical, Hammer, LoaderCircle, Play, Plug, Unplug, Usb, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { boardLabel } from "../../core/boards";
@@ -21,6 +22,7 @@ import { Button, IconButton, SimulatedBadge, Tooltip } from "../../ui/primitives
 import { formatBytes, useBuild } from "../build";
 import { useSerial } from "../terminal";
 import { cancelFlash, deployApp, grantAndRetry, isFlashing, useFlash } from "./flash";
+import { runApp } from "./run";
 import s from "./device.module.css";
 
 export { flashFirmware, useFlash } from "./flash";
@@ -83,7 +85,9 @@ function FlashDetails() {
             ? t("device:deploy.doneSimulated", { size: formatBytes(f.size ?? 0), board })
             : f.firmware !== null
               ? t("device:deploy.doneFirmware", { size: formatBytes(f.size ?? 0), board })
-              : t("device:deploy.done", { size: formatBytes(f.size ?? 0), board })}
+              : f.run
+                ? t("device:deploy.doneRun", { size: formatBytes(f.size ?? 0), board })
+                : t("device:deploy.done", { size: formatBytes(f.size ?? 0), board })}
         </div>
       )}
       {f.status === "cancelled" && <div className={s.line}>{t("device:deploy.cancelled")}</div>}
@@ -128,6 +132,7 @@ export function DeviceToolbar() {
   const flash = useFlash((st) => st.status);
   const simulated = useFlash((st) => st.simulated);
   const firmware = useFlash((st) => st.firmware !== null);
+  const run = useFlash((st) => st.run);
   const value = useFlash((st) => percent(st.progress));
   const [open, setOpen] = useState(false);
   const busy = flash === "building" || flash === "flashing";
@@ -148,9 +153,15 @@ export function DeviceToolbar() {
         </Button>
       </Tooltip>
       <Popover.Root open={open} onOpenChange={setOpen}>
+        <Tooltip label={t("device:toolbar.runHint")} shortcut={getCommand("device.run")?.keybinding}>
+          <Button variant="primary" disabled={!hasProject || busy} onClick={() => void runCommand("device.run")}>
+            {busy && run ? <LoaderCircle size={14} className={s.spin} /> : <Play size={14} />}
+            {t("device:toolbar.run")}
+          </Button>
+        </Tooltip>
         <Tooltip label={t("device:toolbar.deployHint")} shortcut={getCommand("device.deploy")?.keybinding}>
-          <Button variant="primary" disabled={!hasProject || busy} onClick={() => void runCommand("device.deploy")}>
-            {busy ? <LoaderCircle size={14} className={s.spin} /> : <Zap size={14} />}
+          <Button disabled={!hasProject || busy} onClick={() => void runCommand("device.deploy")}>
+            {busy && !run ? <LoaderCircle size={14} className={s.spin} /> : <Zap size={14} />}
             {flash !== "flashing"
               ? t("device:toolbar.deploy")
               : firmware
@@ -238,6 +249,17 @@ export function DeviceStatus() {
 
 export function commands(): Command[] {
   return [
+    {
+      id: "device.run",
+      title: "device:command.run",
+      category: "device",
+      keybinding: "F5",
+      // Not `!isFlashing()`: a command whose `when` is false leaves its key to
+      // the browser, and F5 there reloads the page in the middle of a write.
+      // runApp does nothing while a write runs.
+      when: () => useProject.getState().fs !== null,
+      run: runApp,
+    },
     {
       id: "device.deploy",
       title: "device:command.deploy",

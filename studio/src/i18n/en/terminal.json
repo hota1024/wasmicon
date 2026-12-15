@@ -29,7 +29,9 @@
     "unplugged": "The device was disconnected.",
     "lost": "The connection was lost: {{detail}}",
     "reopen": "Could not reconnect after writing to the board: {{detail}}. Press Connect.",
-    "noneChosen": "No port was chosen. The list shows only the USB console of {{detail}}; select the board you have connected, or use the UART tab for another device."
+    "noneChosen": "No port was chosen. The list shows only the USB console of {{detail}}; select the board you have connected, or use the UART tab for another device.",
+    "attachNone": "The app was deployed, but no granted port is the board's USB console, and the browser asks for a port only right after a click. Press Connect.",
+    "attachUnknown": "The app was deployed. Studio does not know the USB console of {{detail}}; press Connect and pick its port."
   },
   "command": {
     "connectConsole": "Connect Console",
