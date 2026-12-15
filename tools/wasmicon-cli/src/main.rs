@@ -15,6 +15,13 @@
 //!
 //! A usage error, from clap or from a conversion, exits with status 2; a
 //! command that fails exits with 1.
+#![allow(
+    rustdoc::broken_intra_doc_links,
+    rustdoc::invalid_html_tags,
+    reason = "the doc comments on the clap types are the `--help` text, written for a \
+              terminal: `[runtime] jit` is a manifest table and `<file>` a value name, \
+              not a link or a tag, and Markdown escapes would show in the help"
+)]
 
 use anyhow::{Context, Result};
 use std::path::PathBuf;
