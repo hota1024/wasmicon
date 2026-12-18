@@ -4202,3 +4202,58 @@ What this does not say:
 - `fw build <version>` without `--source`: the tag fetch was tested only on a local
   repository (`tools/wasmicon-cli/tests/fw.rs`); no release tag exists.
 - A dirty tree on hardware, `--backends none`, the other boards, a panel.
+
+## 84. Firmware size without losing speed, on the Pico 2 WH (2026-12-09)
+
+Question: can the RP2350 firmware shrink while `opt-level = 3` stays (docs/TODO.md §4), and
+does `bench-rs` stay as fast?
+
+Setup:
+
+- **Board:** a Pico 2 WH on its USB, with a Raspberry Pi Debug Probe on UART0. No roles, so
+  `bench-rs` skipped `gpio-write`.
+- **Firmware:** the default release build (`notrace`) of `main` at `103330d`, and of three
+  changes on top of it, each flashed with `picotool load -F -x`. The size is `.text` +
+  `.rodata` + `.data` and the boot blocks, from `llvm-size`.
+
+Results:
+
+1. **Where the image goes** (`main`, 196,724 B): `wasmicon_core` 57 KB, `wasmicon_port` 44 KB,
+   the board crate 45 KB; the largest functions are `main` with the boot code inlined
+   (35 KB), `Resolver::call` (15 KB), `interp::numeric` and `interp::run` (23 KB). The whole
+   firmware at `opt-level` 2 / `s` / `z` is 208,356 / 137,944 / 125,744 B. A package override
+   to `s` cannot keep the interpreter at 3: on the board crate the fat LTO pass runs at `s`
+   and `interp::run` shrinks too; on `usb-device` and `usbd-serial` the image grew 304 B.
+2. **Static data in flash.** `usb::QUEUE` (8,216 B) and `usb::STATE` (1,508 B) were in `.data`,
+   so the image carried their initial bytes: `LineStart::new()` is `true`, and `None` of
+   `Option<State>` is a nonzero niche value. Two changes put them in `.bss`:
+   - A: `LineStart` holds "a line is open" instead, so it starts as zero (-8,216 B).
+   - B: `STATE` holds a `#[repr(u8)]` enum whose empty variant is tag 0 (-1,612 B).
+3. **`bench-rs`, two runs of two rounds per build**, per call in µs (compute items in s):
+
+   | Build | loop / fib / sieve / life | `now-us` | `spi-write-1` | `spi-write-98` |
+   |---|---|---|---|---|
+   | `main` | 9.061 / 1.053 / 2.831 / 1.098 | 13.97 | 20.08 | 99.77 |
+   | A | not read | 13.92 | 23.50 | 103.37 |
+   | B | not read | 13.91 | 20.09 | 99.82 |
+   | A + B | 9.062 / 1.053 / 2.831 / 1.097 | 16.52 | 27.07 | 103.38 |
+
+   Every round agreed within 0.5%. The interpreter's functions had the same size in every
+   build; what moved was where things lie: `Resolver::call` starts at `0x1000f07c` / `f08c`
+   / `f018` / `f004`, and with A the arena starts 8 KiB lower (`0x20001000`). The slowdowns
+   do not add up (`now-us` is slower only with both), so they come from the layout, not from
+   the code A and B change. Which part of the layout (the XIP cache, the arena's address)
+   was not found.
+4. **Behavior.** With A + B in a `trace` build, `console-echo-rs` typed at over the USB
+   console (`hello`, `abc` with its line end a second later, `quit`) gave the same USB console
+   output as `main`, and the same trace over the Debug Probe (`wasmicon trace diff`: 48 lines
+   match). With B alone, every `bench-rs` line came through the USB console.
+
+B alone was kept. The board was left on B's `notrace` build with `bench-rs`.
+
+What this does not say:
+
+- Why the layout moves host calls by up to 35%: any change to the firmware can do the same,
+  so a `bench-rs` difference in host calls between two builds is not by itself the cost of
+  the change between them.
+- A's speed with another layout, `gpio-write`, the trace build's speed, the other boards.
